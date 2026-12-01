@@ -16,7 +16,7 @@ Implement the plan, spec, or tickets in a Java, Kotlin, or mixed JVM repository.
    - Pure domain unit tests using in-memory fakes over mocks.
    - Property-based tests (`jqwik` for Java, `kotest-property` for Kotlin) for parsers, codecs, math, and state transitions.
    - Integration/E2E tests (Testcontainers + WireMock) for every new or changed entry point.
-   For mechanical edits spanning more than 2 files, **build-the-lever**: write a rerunnable script/recipe and run it instead of editing file by file. Done when every slice is green.
+   For mechanical edits spanning more than 2 files, **build-the-lever**: write a rerunnable script/recipe and run it instead of editing file by file. For a concrete Kotlin slice showing fakes, named args, `runTest`, and structured concurrency together, see [examples/kotlin-outside-in-slice.md](examples/kotlin-outside-in-slice.md). Done when every slice is green.
 4. **Deterministic proof gates.** Run the full test suite, then run in order:
    - `$S/test-proof.py` → must exit `0` (`fresh: yes`, `0 failed`, `0 skipped`).
    - `$S/jvm-invariant-gate.py --base $FIXED_POINT` → must exit `0` (`0 blockers`).

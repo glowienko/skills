@@ -16,6 +16,8 @@ via multiset diffing, matching static-gate.py):
   7. javax-on-boot3+           javax.{persistence,validation,servlet}.* import on Boot 3+
   8. removed-security-adapter  WebSecurityConfigurerAdapter usage on Boot 3+
   9. junit4-on-boot3+          org.junit.Test / RunWith in tests on Boot 3+
+ 10. global-scope-usage        GlobalScope.launch/async/produce/actor/future in prod Kotlin
+ 11. runblocking-in-suspend    runBlocking called inside a suspend fun in prod Kotlin
 
 Exit codes:
   0  PASS (0 new blockers)
@@ -70,6 +72,17 @@ JAVAX_BOOT3_IMPORT_RE = re.compile(
 REMOVED_SECURITY_ADAPTER_RE = re.compile(r"\bWebSecurityConfigurerAdapter\b")
 JUNIT4_IMPORT_RE = re.compile(
     r"^\s*import\s+(?:static\s+)?(org\.junit\.Test\b|org\.junit\.runner\.RunWith\b)"
+)
+GLOBAL_SCOPE_RE = re.compile(
+    r"\bGlobalScope\s*\.\s*(?:launch|async|produce|actor|future)\b"
+)
+SUSPEND_FUN_RE = re.compile(
+    r"\bsuspend\s+(?:(?:public|private|protected|internal|override|open|final|abstract|inline|tailrec|operator|infix|external|expect|actual)\s+)*fun\b"
+)
+RUN_BLOCKING_RE = re.compile(r"\brunBlocking\s*(?:<(?:[^<>]|<[^<>]*>)+>\s*)?[({]")
+NEW_DECL_LINE_RE = re.compile(
+    r"(?:(?:public|private|protected|internal|override|open|final|abstract|sealed|data|value|inline|suspend|companion)\s+)*"
+    r"(?:fun|val|var|class|interface|object|typealias|constructor|init)\b"
 )
 
 
@@ -173,6 +186,130 @@ def strip_comments(text: str) -> str:
         return tok
 
     return COMMENT_OR_STRING_RE.sub(_repl, text)
+
+
+def strip_comments_and_strings(text: str) -> str:
+    """Replace comments and string/char literals with spaces while preserving line numbers."""
+    return COMMENT_OR_STRING_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
+
+
+def _find_suspend_body_span(code: str, after_fun_pos: int) -> tuple[int, int] | None:
+    """Locate (start, end) character span of a `suspend fun` body, or None if abstract/no-body."""
+    n = len(code)
+    pos = after_fun_pos
+    paren_depth = 0
+    seen_paren = False
+
+    while pos < n:
+        ch = code[pos]
+        if ch == "(":
+            paren_depth += 1
+            seen_paren = True
+        elif ch == ")":
+            paren_depth -= 1
+            if seen_paren and paren_depth == 0:
+                pos += 1
+                break
+        elif not seen_paren and ch in "{};":
+            return None
+        pos += 1
+    else:
+        return None
+
+    while pos < n:
+        ch = code[pos]
+        if ch == "{":
+            body_start = pos
+            depth = 1
+            pos += 1
+            while pos < n and depth > 0:
+                if code[pos] == "{":
+                    depth += 1
+                elif code[pos] == "}":
+                    depth -= 1
+                pos += 1
+            return body_start, pos
+        if ch == "=":
+            body_start = pos + 1
+            pos += 1
+            brace_depth = 0
+            p_depth = 0
+            saw_non_ws = False
+            while pos < n:
+                c = code[pos]
+                if c == "{":
+                    brace_depth += 1
+                    saw_non_ws = True
+                elif c == "}":
+                    if brace_depth == 0:
+                        break
+                    brace_depth -= 1
+                elif c == "(":
+                    p_depth += 1
+                    saw_non_ws = True
+                elif c == ")":
+                    p_depth = max(0, p_depth - 1)
+                elif c == ";" and brace_depth == 0 and p_depth == 0:
+                    break
+                elif c == "\n" and brace_depth == 0 and p_depth == 0 and saw_non_ws:
+                    look = pos + 1
+                    while look < n and code[look] in " \t\r":
+                        look += 1
+                    if look < n and code[look] in ".?{":
+                        pos += 1
+                        continue
+                    break
+                elif not c.isspace():
+                    saw_non_ws = True
+                pos += 1
+            return body_start, pos
+        if ch in "};":
+            return None
+        if ch == "\n":
+            look = pos + 1
+            while look < n and code[look] in " \t\r":
+                look += 1
+            if look < n and (code[look] == "@" or NEW_DECL_LINE_RE.match(code, look) is not None):
+                return None
+        pos += 1
+    return None
+
+
+def scan_kotlin_coroutines(content: str) -> list[tuple[int, str, str]]:
+    """Scan non-test Kotlin source for GlobalScope usage and runBlocking inside suspend fun."""
+    code = strip_comments_and_strings(content)
+    out: list[tuple[int, str, str]] = []
+
+    for m in GLOBAL_SCOPE_RE.finditer(code):
+        lineno = code.count("\n", 0, m.start()) + 1
+        out.append(
+            (
+                lineno,
+                "global-scope-usage",
+                "GlobalScope breaks structured concurrency; use coroutineScope or an injected lifecycle-bound CoroutineScope",
+            )
+        )
+
+    seen_rb: set[int] = set()
+    for fm in SUSPEND_FUN_RE.finditer(code):
+        span = _find_suspend_body_span(code, fm.end())
+        if span is None:
+            continue
+        body_start, body_end = span
+        for rbm in RUN_BLOCKING_RE.finditer(code, body_start, body_end):
+            if rbm.start() in seen_rb:
+                continue
+            seen_rb.add(rbm.start())
+            lineno = code.count("\n", 0, rbm.start()) + 1
+            out.append(
+                (
+                    lineno,
+                    "runblocking-in-suspend",
+                    "runBlocking inside a suspend function blocks the coroutine thread; use coroutineScope or withContext instead",
+                )
+            )
+
+    return out
 
 
 def is_test_path(rel_path: str) -> bool:
@@ -379,6 +516,10 @@ def scan_jvm_file(
     # 6. Mock-only test
     if test_file and VERIFY_CALL_RE.search(cleaned) and not ASSERT_CALL_RE.search(cleaned):
         out.append((1, "mock-only-test", "test calls verify()/Mockito.verify with zero assertions"))
+
+    # 10-11. Kotlin coroutine invariants (production code)
+    if is_kt and not test_file:
+        out.extend(scan_kotlin_coroutines(content))
 
     return out
 

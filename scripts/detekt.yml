@@ -21,3 +21,7 @@ style:
     active: false
   ThrowsCount:
     active: false
+
+coroutines:
+  GlobalCoroutineUsage:  # breaks structured concurrency (works without type resolution)
+    active: true

@@ -24,7 +24,7 @@ Reject hand-typed test summaries. If `test-proof.py` output is missing, `fresh: 
 - Carry over any `jvm-invariant-gate.py` and `static-gate.py` findings verbatim; leave formatting and complexity to those gates.
 - Java + Kotlin + Spring failure modes:
   - Persistence: N+1 queries from lazy loads in loops, missing pagination/limits, unsafe schema migrations, `@Transactional` proxy self-invocation or wrong rollback/propagation rules (verify version-specific Spring behavior via Context7/docs when unsure).
-  - Concurrency: shared mutable state, unbounded executors, blocking calls on coroutine/event-loop threads, Kotlin `runBlocking` inside suspend code, broken structured concurrency, swallowed `CancellationException` (and `synchronized` around I/O on Java < 24).
+  - Concurrency: shared mutable state, unbounded executors, blocking calls on coroutine/event-loop threads (or `suspend` functions blocking caller threads without `withContext`), Kotlin `GlobalScope` or `runBlocking` inside `suspend` code, `async(start = CoroutineStart.LAZY)` awaited sequentially, swallowed `CancellationException`, lost `ThreadLocal`/`MDC`/tracing context across suspension points (and `synchronized` around I/O on Java < 24).
   - Configuration & versions: newly added config keys, `@Value` placeholders, or version-sensitive framework APIs not matching the repo's pinned Spring Boot/Java/Kotlin version (verify via Context7 when available or official docs/metadata).
   - Interop & types: unchecked platform-null leaks across Java/Kotlin boundaries, mutable DTOs/entities leaking across domain/adapter seams.
   - Security: new endpoints missing authz/security config, actuator endpoints exposed beyond health/info, secrets or PII in logs.

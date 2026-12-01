@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic unit tests for scripts/jvm-invariant-gate.py (all 6 rules, positive & negative)."""
+"""Deterministic unit tests for scripts/jvm-invariant-gate.py (all 11 rules, positive & negative)."""
 import shutil
 import subprocess
 import sys
@@ -241,6 +241,84 @@ class JvmInvariantGateTests(unittest.TestCase):
         res = self._run()
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("[transactional-on-private]", res.stdout)
+
+    def test_global_scope_usage_blocks_prod_kotlin_and_allows_structured_or_tests(self) -> None:
+        self._write(
+            "src/main/kotlin/com/acme/Worker.kt",
+            "import kotlinx.coroutines.GlobalScope\n"
+            "import kotlinx.coroutines.async\n"
+            "import kotlinx.coroutines.launch\n"
+            "class Worker {\n"
+            "    fun fire() {\n"
+            "        GlobalScope.launch { work() }\n"
+            "        GlobalScope.async { 1 }\n"
+            "    }\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("[global-scope-usage]"), 2)
+
+        # Replace with structured coroutineScope + comment/string mention (must pass)
+        self._write(
+            "src/main/kotlin/com/acme/Worker.kt",
+            "import kotlinx.coroutines.coroutineScope\n"
+            "import kotlinx.coroutines.launch\n"
+            "class Worker {\n"
+            "    // Never use GlobalScope.launch here\n"
+            "    val doc = \"avoid GlobalScope.async\"\n"
+            "    suspend fun fire() = coroutineScope {\n"
+            "        launch { work() }\n"
+            "    }\n"
+            "}\n",
+        )
+        self._write(
+            "src/test/kotlin/com/acme/WorkerTest.kt",
+            "class WorkerTest {\n"
+            "    @Test fun ok() { GlobalScope.launch { }; assertEquals(1, 1) }\n"
+            "}\n",
+        )
+        res2 = self._run()
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+
+    def test_runblocking_in_suspend_blocks_block_and_expr_bodies(self) -> None:
+        self._write(
+            "src/main/kotlin/com/acme/BadCoroutines.kt",
+            "class BadCoroutines {\n"
+            "    suspend fun blockBody(id: Long, retry: Boolean = false): Int {\n"
+            "        return runBlocking { fetch(id) }\n"
+            "    }\n"
+            "    suspend fun exprBody(id: Long): Int =\n"
+            "        runBlocking { fetch(id) }\n"
+            "    suspend fun chainedExpr(ids: List<Long>): List<Int> =\n"
+            "        ids.map { it + 1 }\n"
+            "            .let { runBlocking<List<Int>> { fetchAll(it) } }\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("[runblocking-in-suspend]"), 3)
+
+    def test_runblocking_outside_suspend_and_interface_declarations_pass(self) -> None:
+        self._write(
+            "src/main/kotlin/com/acme/GoodCoroutines.kt",
+            "interface SyncBridge {\n"
+            "    suspend fun fetch(id: Long): Int\n"
+            "    fun fetchBlocking(id: Long): Int = runBlocking { fetch(id) }\n"
+            "}\n"
+            "fun main() = runBlocking {\n"
+            "    println(\"ok\")\n"
+            "}\n"
+            "class SafeService {\n"
+            "    suspend fun load(id: Long): Int {\n"
+            "        val note = \"do not call runBlocking { }\"\n"
+            "        val runBlockingFlag = false\n"
+            "        return coroutineScope { fetch(id) }\n"
+            "    }\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
 
 if __name__ == "__main__":
