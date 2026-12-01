@@ -35,22 +35,10 @@ Run `<skill-dir>/scripts/sonar-issues.sh` from the repository root (where `<skil
 
 The script requires `SONAR_HOST` (or `--host`) and a Sonar token (`SONAR_TOKEN`, `.sonar-token`, or `~/.sonar-token`). It paginates, verifies the project, and returns only `OPEN` and `CONFIRMED` issues by default; pass `--status` to widen. Run `--help` for all options.
 
-Each issue in the `--json` snapshot carries the fields the ledger needs:
+Each issue in `--json` carries `key`, `rule`, `component`, `line`, `severity`, and `message`:
 
 ```json
-{
-  "total": 3,
-  "issues": [
-    {
-      "key": "AX1",
-      "rule": "java:S112",
-      "component": "org_vehicle:src/VehicleService.kt",
-      "line": 41,
-      "severity": "MAJOR",
-      "message": "Define and throw a dedicated exception."
-    }
-  ]
-}
+{"total": 3, "issues": [{"key": "AX1", "rule": "java:S112", "component": "org_vehicle:src/VehicleService.kt", "line": 41, "severity": "MAJOR", "message": "Define and throw a dedicated exception."}]}
 ```
 
 Handle failures by evidence:

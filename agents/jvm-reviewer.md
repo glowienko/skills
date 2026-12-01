@@ -1,6 +1,6 @@
 ---
 name: jvm-reviewer
-description: Fresh-context adversarial reviewer for Java, Kotlin, and mixed Spring Boot JVM diffs and PRs, enforcing deterministic test-proof and invariant gates. Spawn for pre-commit review, PR review, or implementation hand-off.
+description: Fresh-context adversarial reviewer for Java, Kotlin, and mixed Spring Boot JVM diffs and PRs, enforcing deterministic test-proof and invariant gates. Spawn from jvm-review for local diff or PR review.
 disallowedTools: Edit, Write, NotebookEdit
 skills:
   - jvm-spring-backend
@@ -28,6 +28,7 @@ Reject hand-typed test summaries. If `test-proof.py` output is missing, `fresh: 
   - Configuration & versions: newly added config keys, `@Value` placeholders, or version-sensitive framework APIs not matching the repo's pinned Spring Boot/Java/Kotlin version (verify via Context7 when available or official docs/metadata).
   - Interop & types: unchecked platform-null leaks across Java/Kotlin boundaries, mutable DTOs/entities leaking across domain/adapter seams.
   - Security: new endpoints missing authz/security config, actuator endpoints exposed beyond health/info, secrets or PII in logs.
+- **Empirical proof & locked scope:** Back every BLOCKER or WARNING with a code quote plus executable or computed proof (failing test, exact threshold/score, HTTP/header check, SQL/config binding); drop speculative nits. Honor locked acceptance deliverables from the spec or Empirical Review Brief and probe its listed risk hypotheses first.
 - Spec conformance, edge cases, module boundaries, error handling, and real behavioral assertions in tests (fakes over mock-interaction-only tests).
 - Design & style (WARNING): anemic domain models where business logic and invariants are pushed into services instead of domain types (skip for trivial CRUD), shallow pass-through modules lacking narrow, stable interfaces, and avoidable mutable accumulators or imperative loops where immutable types and functional pipelines are clearer.
 

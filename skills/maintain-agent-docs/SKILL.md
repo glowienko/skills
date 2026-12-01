@@ -1,6 +1,7 @@
 ---
 name: maintain-agent-docs
-description: "Maintains AGENTS.md and architectural memory: enforces the non-derivable write-back contract, detects AGENTS.md drift (wiki gaps), verifies links and line budgets (wiki verify), and loads all docs/adr/ decisions (list-adrs.sh)."
+description: Maintains existing AGENTS.md files and docs/adr/ architectural memory through drift checks, integrity verification, and non-derivable write-back. Not for bootstrapping a new AGENTS.md from scratch (setup-agent-docs).
+compatibility: Requires git and python3.
 disable-model-invocation: true
 argument-hint: '[gaps | verify | adrs | write-back fact]'
 ---
@@ -31,7 +32,7 @@ A repo-specific contract goes into that repo's `AGENTS.md`; a cross-repo fact go
 ## Gap check (`wiki gaps`)
 
 ```bash
-python3 <skill-dir>/scripts/wiki gaps --since 14d --root ~/Projects
+python3 <skill-dir>/scripts/wiki gaps --since 14d --root <projects-root>
 ```
 
 Lists repos with contract-touching commits (domain, ports, adapters, migrations, ADRs) after their last `AGENTS.md` edit. Silence means none. Read the output as a prompt to backfill, not a defect list. Narrow with `--repos a,b` or `--repo PATH`.

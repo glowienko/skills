@@ -1,6 +1,6 @@
 ---
 name: sharpen-problem
-description: "Shapes a fuzzy, stuck, or underspecified problem before planning or coding: reframes into canonical domain terms with verified citations (Mode A) and sharpens scope, primary sources, exact commands, and a binary correctness oracle (Mode B)."
+description: Reframes fuzzy or stuck engineering problems into canonical domain terms and locks scope, primary sources, and a binary correctness oracle before planning. Not for reviewing an existing plan or ADR (refine-plan).
 disable-model-invocation: true
 argument-hint: '[reframe|sharpen] <problem statement, ticket, or design question>'
 ---
@@ -17,8 +17,8 @@ Choose the mode from what is missing (or run Mode A then Mode B):
 
 1. **Capture the raw framing.** Restate the problem, constraints, and why it feels stuck in 2–3 sentences. Done when constraints and symptom are separated.
 2. **Map to home-discipline terminology.** Name the formal problem class, canonical invariants, and known failure modes (e.g. idempotency key + transactional outbox, linearizability vs eventual consistency, backpressure / Little's law). Done when canonical terms and invariants are named.
-3. **Cross-pollinate 2–3 neighboring fields.** Find how adjacent disciplines solve the same structural problem (e.g. distributed systems, database recovery, control theory, queueing theory, compilers, double-entry ledgers) and note what transfers vs what breaks.
-4. **Verify primary citations.** Back every named theorem, paper, RFC, or standard with a primary source read directly via tools (author, title, year/RFC, URL/section). Tag anything you cannot verify directly as `unverified`.
+3. **Cross-pollinate 2–3 neighboring fields.** Find how adjacent disciplines solve the same structural problem (e.g. distributed systems, database recovery, control theory, queueing theory, compilers, double-entry ledgers) and note what transfers vs what breaks. Done when 2–3 transfers and limits are stated.
+4. **Verify primary citations.** Back every named theorem, paper, RFC, or standard with a primary source read directly via tools (author, title, year/RFC, URL/section). Tag anything you cannot verify directly as `unverified`. Done when every citation is verified or tagged.
 5. **Emit:** **Reframed problem** (2–3 sentences), **Domain & neighboring-field map** (table with verified citations), and **Unlocked design options** (2–3 concrete approaches with trade-offs).
 
 ## Mode B: Sharpen scope, sources, and oracle

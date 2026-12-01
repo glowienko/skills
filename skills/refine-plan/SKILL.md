@@ -1,6 +1,6 @@
 ---
 name: refine-plan
-description: Adversarial review of an ADR or plan before coding. Hands the verdict to plan-refiner, then optionally writes a refined draft.
+description: Adversarially reviews an ADR or implementation plan before coding to surface gaps, risks, and underspecified interfaces. Not for framing a vague problem from scratch (sharpen-problem).
 disable-model-invocation: true
 argument-hint: <plan or ADR path>
 ---
@@ -9,7 +9,7 @@ argument-hint: <plan or ADR path>
 
 ## Steps
 
-1. **Locate the plan.** Use the argument; else the newest `docs/adr/` record matching the branch; else plans in `.scratch/` or `plans/`; else ask. Then locate the spec: issue refs in the plan (`#123`), a spec/PRD in `docs/`, `specs/`, or `.scratch/`, else ask. With no spec, the plan is the only artifact and spec coverage is skipped. Done when the plan path and the spec (or "none") are recorded.
+1. **Locate the plan.** Use the argument; else the newest `docs/adr/` record matching the branch; else plans in `.scratch/` or `plans/`; else ask. Confirm the plan file exists and is non-empty before continuing. Then locate the spec: issue refs in the plan (`#123`), a spec/PRD in `docs/`, `specs/`, or `.scratch/`, else ask. With no spec, the plan is the only artifact and spec coverage is skipped. Done when a non-empty plan path and the spec (or "none") are recorded.
 2. **Verdict.** Dispatch a fresh-context `plan-refiner` with the full plan text, the spec text (or "no formal spec"), and "Phase 1: verdict only." Present its report.
 3. **Route by verdict.**
    - APPROVED: ready for `jvm-implement` (or implementation).

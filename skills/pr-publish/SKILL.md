@@ -15,6 +15,7 @@ compatibility: Requires git, gh (authenticated), and jq.
    - If the repo has a `pull_request_template.md` (root, `.github/`, or `docs/`): fill it. Keep each template heading verbatim, put your sections under them as deeper headings, replace placeholder lines, and tick checklist items only when true.
    - If no template exists: write a concise summary, motivation, changes, and test evidence.
    - Include the ticket key from the branch name in the title when present. For a stacked PR, name the parent PR and merge order.
+   Done when the body file is written outside tracked paths with all headings filled.
 3. **Dry run**: `pr-publish.sh <repo-dir> --title "<title>" --body-file <file> [--base <parent-branch>] --dry-run`. Done when no `REFUSED:` line appears and the `pr:` line matches intent (the open PR URL for an update, or `new draft PR`). On `REFUSED:`, fix the named cause and rerun.
 4. **Publish**: run the same command without `--dry-run`. Pass `--ready` when the user asked for a review-ready PR rather than a draft. Done when the last line is the PR URL; report that URL to the user.
 5. **Watch CI (when asked to verify/make CI green)**: run `<skill-dir>/scripts/pr-ci-watch.sh <pr-url>` (keeps macOS awake via `caffeinate`, aligned with `release-watch.sh`).

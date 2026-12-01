@@ -23,7 +23,7 @@ Apply proportionally to domain complexity (trivial CRUD or pass-through glue nee
 - Prefer rich domain model over anemic one: where business invariants or state transitions exist, place behavior and validation on domain entities/value objects instead of dumping business logic into procedural services; services orchestrate I/O and transactions.
 - Deep modules: favor few cohesive modules with narrow, stable interfaces hiding substantial complexity over shallow pass-through wrappers, fragmented helpers, or leaky abstractions.
 - One level of abstraction per function. Law of Demeter: talk to collaborators, not to their internals.
-- No duplication and no comments: names and types carry intent. A comment is allowed only for a *why* the code cannot express.
+- Self-documenting code without duplication: let names, types, and shared abstractions carry intent; write a comment only for a non-obvious *why* the code cannot express.
 - Persistence technology, package layout, and SQL conventions come from the repo's `AGENTS.md`. Where it is silent, use a flat hexagonal layout: ports (outbound interfaces such as `LocationClient`, `*Repository`) in `domain/`, never a separate `ports/` package; `adapters/inbound/<tech>` (kafka, rest) and `adapters/outbound/<tech>` (rest, db, kafka); Spring wiring in `infrastructure/config/`. Direction is who starts the call, not which way data flows: a REST client that receives data is still outbound. Name adapter packages by direction plus technology; `consumer`/`sync`/`async` are ambiguous. Restructuring recipe and pitfalls: [references/package-restructure.md](references/package-restructure.md).
 - Remove template leftovers that cannot fire, e.g. a `@ControllerAdvice` in a service with no controllers.
 

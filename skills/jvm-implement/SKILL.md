@@ -1,6 +1,6 @@
 ---
 name: jvm-implement
-description: Implements a plan, spec, or tickets in a Java, Kotlin, or mixed Maven/Gradle repo outside-in behind deterministic test-proof, invariant, and fresh-context review gates.
+description: Implements a plan, ADR, spec, or ticket in a Java, Kotlin, or mixed Maven/Gradle repo behind deterministic proof gates and in-session adversarial self-audit. External review runs via handover-to-review and jvm-review.
 compatibility: Requires git, python3, and Maven or Gradle (optional detekt and ktlint when Kotlin files change).
 disable-model-invocation: true
 argument-hint: <plan, ADR, spec, or ticket>
@@ -23,12 +23,18 @@ Implement the plan, spec, or tickets in a Java, Kotlin, or mixed JVM repository.
    - `$S/spring-props-gate.py --base $FIXED_POINT` → must exit `0` (`0 blockers`; validates changed `application*.yml`/`.properties` against real `spring-configuration-metadata.json` and rejects duplicate YAML keys).
    - `$S/static-gate.py --base $FIXED_POINT --fix` (when any `.kt`/`.kts` file changed) → must exit `0` (`0 blockers`).
    Done when every applicable gate exits `0`.
-5. **Fresh-context review.** Dispatch one fresh-context `jvm-reviewer` with the spec, `FIXED_POINT`, and verbatim outputs of `test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, and `static-gate.py` (when Kotlin changed). Fix every `BLOCKER`, rerun affected gates, and rerun `jvm-reviewer` once. Done when verdict is `APPROVE` or `APPROVE WITH WARNINGS`.
+5. **Adversarial self-audit & behavioral E2E (zero extra session).** Audit the diff in place before hand-off; add any missing tests or ADR amendments and rerun Step 4 gates if any file changes:
+   - **Terminal failure symmetry:** For retries, failover, or fallbacks, test the *terminal* failure case (all endpoints 429/503, blank 200 body, 404 endpoint) to prove it lands on the intended outcome without burning attempts.
+   - **Backlog-scale loop termination:** For any queue, drain, or poll loop, require a unit test with `N > batchSize` under deferral/backoff proving the loop exits instead of spinning.
+   - **Heuristic negative pairs:** Every fuzzy matcher, classifier, or threshold ships with adversarial false-positive negative tests alongside happy paths.
+   - **Behavioral E2E over presence-only checks:** Assert actual HTTP status + `Content-Type`, persisted DB/API state after action, and failure recovery (presence-only checks do not count).
+   - **ADR / `AGENTS.md` drift check:** Verify new resilience or architecture behavior matches `docs/adr/` and `AGENTS.md`; amend the ADR in the same change when intentionally departing.
+   Done when every applicable check is proven by green tests (explicit N/A otherwise) and Step 4 gates exit `0` with `fresh: yes`.
 6. **Knowledge backfill.** Apply `maintain-agent-docs` (read its `SKILL.md` directly if model-invocation is disabled): record any non-derivable decision a future session cannot recover from code or `git log` in `AGENTS.md`.
 
 ## Hand-off (no-prose)
 
-Hand off only when `test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, `static-gate.py` (if `.kt`/`.kts` touched) all exit `0`, and `jvm-reviewer` returns zero BLOCKERs. Otherwise emit the failing or `BLOCKED` gate output verbatim.
+Hand off only when Step 4 gates exit `0` (`fresh: yes`) and Step 5 self-audit passes with no unverified edits. Otherwise emit the failing gate output verbatim.
 
 Emit only these machine blocks and a proposed commit message (no prose recap):
 - `git diff --stat $FIXED_POINT`
@@ -36,5 +42,6 @@ Emit only these machine blocks and a proposed commit message (no prose recap):
 - Verbatim `jvm-invariant-gate.py` output (`JVM-INVARIANTS: PASS ...`)
 - Verbatim `spring-props-gate.py` output (`SPRING-PROPS: PASS ...`)
 - Verbatim `static-gate.py` output (when `.kt`/`.kts` touched)
-- `jvm-reviewer` verdict block
 - Proposed commit message (`<KEY> <what>`)
+
+External review happens in a separate session via `handover-to-review` → `/jvm-review`.

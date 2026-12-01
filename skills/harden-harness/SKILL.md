@@ -1,6 +1,6 @@
 ---
 name: harden-harness
-description: Converts bugs, review findings, or session friction into permanent mechanical guardrails with red/green proof and routes durable (over 6 months) learnings to their single source of truth (AGENTS.md or exact SKILL.md).
+description: Converts bugs, review findings, or session friction into permanent mechanical guardrails or durable harness updates. Use after fixing a defect or at session end to prevent repeat failures; not for routine AGENTS.md maintenance (maintain-agent-docs).
 disable-model-invocation: true
 argument-hint: '[correct <failure> | reflect [focus area]]'
 ---
@@ -28,7 +28,7 @@ Steps:
 2. **Select rung** from the ladder above and state why higher rungs do not fit.
 3. **Prove red.** Run the new rule/test against a broken or synthetic-violation variant; confirm non-zero exit and log it via `$S/evidence-log.sh --file .scratch/evidence.tsv --phase red ...`.
 4. **Prove green.** Restore or fix production code, run the full check suite, and confirm exit `0`.
-5. **Update `AGENTS.md` under `## Enforcement`:** add `| Invariant | Enforced by | Negative test |` pointing to the exact rule/test file.
+5. **Update `AGENTS.md` under `## Enforcement`:** add `| Invariant | Enforced by | Negative test |` pointing to the exact rule/test file. Done when red/green proof is logged and the enforcement row matches disk.
 
 ## Mode B: Session retro (durable learnings)
 
@@ -45,4 +45,4 @@ Route every surviving learning to **exactly one home**:
 | Skill workflow step, command, or pitfall | Patch the exact `SKILL.md` (prune stale lines to stay `<= 120` lines) |
 | Repo-specific non-derivable contract | Apply `maintain-agent-docs` (read its `SKILL.md` directly if model-invocation is disabled) |
 
-Steps: mine session friction → apply durability filter → route & apply edits → run the repo's test/lint suite (e.g. `./tests/run-all.sh`) → emit `Learning | Destination | Change | Verification`.
+Steps: mine session friction → apply durability filter → route & apply edits → run the repo's test/lint suite (e.g. `./tests/run-all.sh`) → emit `Learning | Destination | Change | Verification`. Done when every routed edit passes verification.

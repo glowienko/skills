@@ -92,7 +92,10 @@ jvm-implement (outside-in Red → Green, Java/Kotlin/mixed)
    ├─► jvm-invariant-gate.py  (diff-scoped Java + Kotlin BLOCKER invariants)
    ├─► spring-props-gate.py   (diff-scoped Spring Boot YAML/properties metadata & dup-key gate)
    ├─► static-gate.py --fix   (diff-scoped detekt + ktlint when Kotlin touched)
-   └─► jvm-reviewer           (fresh context, Edit/Write disabled, BLOCKED without proof)
+   └─► adversarial self-audit (zero extra session: terminal failures, loop termination, negative pairs, behavioral E2E, ADR drift)
+   │
+   ▼
+handover-to-review ──► jvm-review (separate session: fresh-context jvm-reviewer, Edit/Write disabled, BLOCKED without proof)
    │
    ▼
 formal-verify / maintain-agent-docs / harden-harness
@@ -125,8 +128,9 @@ Human Push Gate ──► pr-publish.sh + pr-ci-watch.sh ──► gh-release-wo
 | Skill | What it does |
 |---|---|
 | `jvm-spring-backend` | Single source of house rules for Java, Kotlin & Spring Boot (hexagonal/DDD, rich domain model, deep modules, FP/immutability, testing, versioned doc/Spring-property verification via Context7) + `references/kotlin.md`, `references/java.md`, `references/package-restructure.md`. |
-| `jvm-implement` | Java, Kotlin, or mixed Maven/Gradle outside-in Red → Green workflow with eager verification ladder, build-the-lever, `test-proof.py`, `jvm-invariant-gate.py`, and fresh-context `jvm-reviewer` hand-off. |
-| `jvm-review` | Local diff or remote GitHub PR review for Java/Kotlin JVM repos with invariant/static/test gates and hunk-validated inline PR comments (`pr-review.py`). |
+| `jvm-implement` | Java, Kotlin, or mixed Maven/Gradle outside-in Red → Green workflow with eager verification ladder, build-the-lever, deterministic proof gates (`test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, `static-gate.py`), and zero-extra-session adversarial self-audit. |
+| `handover-to-review` | Generates a copy-pasteable Empirical Review Brief (acceptance spec, concrete risk hypotheses, empirical-proof rules, scope boundary) to hand off an implementation session to a separate `/jvm-review` session. |
+| `jvm-review` | Local diff or remote GitHub PR review for Java/Kotlin JVM repos with invariant/static/test gates, Empirical Review Brief / executable-proof checks, and hunk-validated inline PR comments (`pr-review.py`). |
 | `refine-plan` | Adversarial pre-coding review of an ADR or implementation plan via the `plan-refiner` subagent (routes fuzzy framing/oracles to `sharpen-problem`). |
 | `setup-agent-docs` | Bootstraps a root `AGENTS.md` + `CLAUDE.md` symlink (`init-agent-repo.py`) or creates a folder-scoped `AGENTS.md` + `CLAUDE.md` symlink for evolving subsystems. |
 | `maintain-agent-docs` | Owns the non-derivable `AGENTS.md` write-back contract, drift detector (`scripts/wiki gaps`), integrity verifier (`scripts/wiki verify`), and ADR loader (`scripts/list-adrs.sh`). |

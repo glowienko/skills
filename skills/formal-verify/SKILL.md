@@ -1,6 +1,6 @@
 ---
 name: formal-verify
-description: Creates, maintains, and visualizes project-local formal verification (TLA+/TLC with Mermaid state diagrams and counterexample traces, jqwik/kotest-property, or Lincheck) with red-first proof and drift detection.
+description: Creates, maintains, and visualizes project-local formal verification (TLA+/TLC, jqwik/kotest-property, Lincheck) with red-first proof and drift checks. Use for critical protocols, state machines, or concurrency invariants beyond normal unit tests.
 compatibility: Requires git, python3, and a verification runner (TLA+ TLC, jqwik/kotest-property, or Lincheck).
 disable-model-invocation: true
 argument-hint: <create|maintain|visualize> <target module, project skill path, or Spec.tla>
@@ -26,8 +26,8 @@ Build, maintain, or visualize deterministic formal verification suites that prov
 
 ## Mode A: Create
 
-1. **Scope.** List the exact source files and state safety/liveness properties in one sentence each with an observable failure condition.
-2. **Select & author.** Write the TLA+ spec (`.tla` + `.cfg`), property test, or Lincheck test until it compiles/parses cleanly.
+1. **Scope.** List the exact source files and state safety/liveness properties in one sentence each with an observable failure condition. Done when covered files and failure conditions are locked.
+2. **Select & author.** Write the TLA+ spec (`.tla` + `.cfg`), property test, or Lincheck test until it compiles/parses cleanly. Done when the checker parses/compiles with exit `0`.
 3. **Prove red.** Introduce a minimal synthetic fault, run the checker, confirm a counterexample/failure, record via `$S/evidence-log.sh --file .scratch/evidence.tsv --phase red ...`, and revert the fault.
 4. **Prove green.** Run against real code and confirm exit `0` with zero violations.
 5. **Emit project-local skill.** Write `.agents/skills/verify-<area>/SKILL.md` with frontmatter (`name`, `description`, `metadata:\n  sync_sha: "<HEAD>"`), `## Covered files`, exact run command, and invariant list. Done when `$S/verify-drift.sh --skill <path>` exits `0`.

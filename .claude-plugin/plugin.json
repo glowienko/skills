@@ -25,6 +25,7 @@
   "skills": [
     "./skills/jvm-spring-backend",
     "./skills/jvm-implement",
+    "./skills/handover-to-review",
     "./skills/jvm-review",
     "./skills/formal-verify",
     "./skills/create-service-verifier",

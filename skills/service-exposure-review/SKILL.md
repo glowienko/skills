@@ -1,6 +1,7 @@
 ---
 name: service-exposure-review
 description: Code-first review of Kubernetes ingress, network policy, and Spring Security endpoint exposure. Use when a ticket or PR proposes removing an ingress, adding a loopback/admin port, restricting endpoints to port-forward only, or asking whether extra security config is needed. Not for runtime pod or log debugging (k8s-kubectl).
+compatibility: Optional kubectl for read-only live cluster verification.
 ---
 
 # Service exposure review
@@ -9,16 +10,16 @@ Give a direct verdict backed by evidence from application code, Helm values, cha
 
 ## Procedure
 
-1. **Inventory endpoints.** Search application source for security and HTTP mappings:
+1. **Inventory endpoints.** Search application source (`src/main` or monorepo `*/src/main`) for security and HTTP mappings:
    ```bash
-   grep -rIn --include=*.kt --include=*.java -E "PreAuthorize|SecurityFilterChain|@(Get|Post|Put|Delete|Patch)Mapping|RequestMapping|addAdditionalTomcatConnectors" src/main
+   grep -rIn --include='*.kt' --include='*.java' --exclude-dir={.git,target,build,test} -E "PreAuthorize|SecurityFilterChain|@(Get|Post|Put|Delete|Patch)Mapping|RequestMapping|addAdditionalTomcatConnectors" .
    ```
-   Record each endpoint's path, HTTP method, and required authority/scope.
+   Record each endpoint's path, HTTP method, and required authority/scope. Done when every HTTP mapping is cataloged.
 2. **Find callers.** Before labelling any endpoint "admin", search the workspace for the service name and endpoint path (excluding `.git`, `target`, `build`):
    ```bash
    grep -rIn --exclude-dir={.git,target,build} -E "<svc-name>|<endpoint-path>" .
    ```
-   An endpoint called by another service's scheduled job or batch worker is an integration endpoint, not an operator-only admin endpoint — binding it to loopback breaks that caller.
+   An endpoint called by another service's scheduled job or batch worker is an integration endpoint, not an operator-only admin endpoint — binding it to loopback breaks that caller. Done when in-cluster and scheduled callers are confirmed or ruled out.
 3. **Inspect Helm values & chart templates.** Check `helm/values.yml` and per-environment values files for:
    - `ingress.enabled` / `ingress.hosts` (note: commenting out `hosts` alone may leave `ingress.enabled: true` from base values — always set `ingress.enabled: false` explicitly)
    - Network policies (`NetworkPolicy` or `CiliumNetworkPolicy` ingress rules restricting which pods may reach the app port)
