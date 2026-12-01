@@ -28,8 +28,25 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 SKIP_DIRS = {".git", "target", "build", "node_modules", ".idea", ".gradle", ".scratch", "out", ".mvn"}
-BUILD_FILES = {"pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"}
+BUILD_FILES = {
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "settings.gradle",
+    "settings.gradle.kts",
+    "libs.versions.toml",
+}
 SOURCE_EXTS = {".java", ".kt", ".kts", ".groovy", ".scala"}
+JVM_SRC_SUBDIRS = {"main", "test", "it", "integrationTest", "functionalTest", "unitTest", "testFixtures"}
+
+
+def is_jvm_src_dir(rel_parts: tuple[str, ...]) -> bool:
+    """True when rel_parts is inside a JVM source/resource tree (e.g. src/main/... or backend/src/test/...),
+    avoiding false staleness from non-JVM monorepo trees like frontend/src/features/."""
+    for i in range(len(rel_parts) - 1):
+        if rel_parts[i] == "src" and rel_parts[i + 1] in JVM_SRC_SUBDIRS:
+            return True
+    return False
 
 
 def find_reports(root: Path) -> list[Path]:
@@ -73,10 +90,10 @@ def newest_source_file(root: Path) -> tuple[float, Path | None]:
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         p = Path(dirpath)
         rel_parts = p.relative_to(root).parts
-        in_src = "src" in rel_parts
+        in_jvm_src = is_jvm_src_dir(rel_parts)
         for fname in filenames:
             fpath = p / fname
-            if in_src or fname in BUILD_FILES or fpath.suffix in SOURCE_EXTS:
+            if in_jvm_src or fname in BUILD_FILES or fpath.suffix in SOURCE_EXTS:
                 try:
                     mtime = fpath.stat().st_mtime
                 except OSError:

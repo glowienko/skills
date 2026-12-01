@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # build-commands.sh — discover build commands, languages, and pinned JVM/Spring versions for a Maven or Gradle repo.
-# 1. Checks AGENTS.md then CLAUDE.md for documented build/test commands (source of truth).
-# 2. Falls back to auto-detecting Maven (./mvnw, pom.xml) or Gradle (./gradlew, build.gradle[.kts]).
-# 3. Emits LANGUAGES and best-effort JAVA_VERSION / KOTLIN_VERSION / SPRING_BOOT_VERSION from build files.
+# 1. Discovers Maven (mvnw, pom.xml) or Gradle (gradlew, build.gradle[.kts]) at repo root or nested monorepo dirs.
+# 2. Checks AGENTS.md then CLAUDE.md for documented build/test commands (source of truth).
+# 3. Emits BUILD_TOOL, optional BUILD_DIR (monorepos), LANGUAGES, and JAVA_VERSION / KOTLIN_VERSION / SPRING_BOOT_VERSION.
 # Exit 0 on discovery, exit 3 when neither documented commands nor a known build file exist.
 set -euo pipefail
 
@@ -14,35 +14,89 @@ fi
 root="${1:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 [[ -d "$root" ]] || { echo "ERROR: directory not found: $root" >&2; exit 2; }
 
-detect_tool() {
-  if [[ -f "$root/mvnw" || -f "$root/pom.xml" ]]; then
+build_dir="$root"
+rel_build_dir=""
+
+detect_tool_in_dir() {
+  local d="$1"
+  if [[ -f "$d/mvnw" || -f "$d/pom.xml" ]]; then
     echo "maven"
-  elif [[ -f "$root/gradlew" || -f "$root/build.gradle.kts" || -f "$root/build.gradle" ]]; then
+  elif [[ -f "$d/gradlew" || -f "$d/build.gradle.kts" || -f "$d/build.gradle" ]]; then
     echo "gradle"
   else
     echo "unknown"
   fi
 }
 
+discover_build_root() {
+  local root_tool
+  root_tool="$(detect_tool_in_dir "$root")"
+  if [[ "$root_tool" != "unknown" ]]; then
+    build_dir="$root"
+    rel_build_dir=""
+    tool="$root_tool"
+    return 0
+  fi
+
+  # Monorepo fallback: proactively search nested dirs (up to depth 3) for Maven/Gradle build roots.
+  local best_dir="" best_tool="unknown" best_score=999999
+  local f dir rel depth slashes t prio score
+  while IFS= read -r f; do
+    [[ -n "$f" ]] || continue
+    dir="$(dirname "$f")"
+    rel="${dir#"$root"/}"
+    [[ "$rel" == "$dir" ]] && continue
+    slashes="${rel//[^\/]/}"
+    depth=$(( ${#slashes} + 1 ))
+    t="$(detect_tool_in_dir "$dir")"
+    [[ "$t" == "unknown" ]] && continue
+
+    # Prefer shallower dirs, then dirs with wrapper/settings, then common backend names.
+    prio=50
+    if [[ -f "$dir/gradlew" || -f "$dir/mvnw" || -f "$dir/settings.gradle.kts" || -f "$dir/settings.gradle" ]]; then
+      prio=$((prio - 20))
+    fi
+    case "$(basename "$dir")" in
+      backend|server|api|service|jvm) prio=$((prio - 10)) ;;
+    esac
+    score=$(( depth * 100 + prio ))
+    if [[ "$score" -lt "$best_score" || ( "$score" -eq "$best_score" && "$rel" < "${best_dir#"$root"/}" ) ]]; then
+      best_score="$score"
+      best_dir="$dir"
+      best_tool="$t"
+    fi
+  done < <(
+    find "$root" \
+      \( -name .git -o -name node_modules -o -name build -o -name target -o -name .gradle -o -name .idea -o -name dist -o -name out -o -name .worktrees -o -name .scratch \) -prune \
+      -o -maxdepth 4 -type f \( -name pom.xml -o -name build.gradle.kts -o -name build.gradle -o -name mvnw -o -name gradlew \) -print 2>/dev/null | LC_ALL=C sort
+  )
+
+  if [[ "$best_tool" != "unknown" && -n "$best_dir" ]]; then
+    build_dir="$best_dir"
+    rel_build_dir="${best_dir#"$root"/}"
+  fi
+  tool="$best_tool"
+}
+
 detect_languages() {
   local has_java=0 has_kotlin=0
-  if [[ -d "$root/src/main/kotlin" || -d "$root/src/test/kotlin" ]]; then
+  if [[ -d "$build_dir/src/main/kotlin" || -d "$build_dir/src/test/kotlin" ]]; then
     has_kotlin=1
-  elif find "$root" -maxdepth 4 \( -path '*/src/main/kotlin' -o -path '*/src/test/kotlin' \) -type d -print -quit 2>/dev/null | grep -q .; then
+  elif find "$build_dir" -maxdepth 4 \( -path '*/src/main/kotlin' -o -path '*/src/test/kotlin' \) -type d -print -quit 2>/dev/null | grep -q .; then
     has_kotlin=1
-  elif [[ -d "$root/src" ]] && find "$root/src" -maxdepth 6 -name '*.kt' -print -quit 2>/dev/null | grep -q .; then
+  elif [[ -d "$build_dir/src" ]] && find "$build_dir/src" -maxdepth 6 -name '*.kt' -print -quit 2>/dev/null | grep -q .; then
     has_kotlin=1
-  elif [[ -f "$root/pom.xml" ]] && grep -qE 'kotlin-maven-plugin|kotlin-stdlib' "$root/pom.xml" 2>/dev/null; then
+  elif [[ -f "$build_dir/pom.xml" ]] && grep -qE 'kotlin-maven-plugin|kotlin-stdlib' "$build_dir/pom.xml" 2>/dev/null; then
     has_kotlin=1
-  elif [[ -f "$root/build.gradle.kts" || -f "$root/build.gradle" ]] && grep -qE 'org\.jetbrains\.kotlin|kotlin\("jvm"\)' "$root"/build.gradle* 2>/dev/null; then
+  elif [[ -f "$build_dir/build.gradle.kts" || -f "$build_dir/build.gradle" ]] && grep -qE 'org\.jetbrains\.kotlin|kotlin\("jvm"\)' "$build_dir"/build.gradle* 2>/dev/null; then
     has_kotlin=1
   fi
 
-  if [[ -d "$root/src/main/java" || -d "$root/src/test/java" ]]; then
+  if [[ -d "$build_dir/src/main/java" || -d "$build_dir/src/test/java" ]]; then
     has_java=1
-  elif find "$root" -maxdepth 4 \( -path '*/src/main/java' -o -path '*/src/test/java' \) -type d -print -quit 2>/dev/null | grep -q .; then
+  elif find "$build_dir" -maxdepth 4 \( -path '*/src/main/java' -o -path '*/src/test/java' \) -type d -print -quit 2>/dev/null | grep -q .; then
     has_java=1
-  elif [[ -d "$root/src" ]] && find "$root/src" -maxdepth 6 -name '*.java' -print -quit 2>/dev/null | grep -q .; then
+  elif [[ -d "$build_dir/src" ]] && find "$build_dir/src" -maxdepth 6 -name '*.java' -print -quit 2>/dev/null | grep -q .; then
     has_java=1
   fi
 
@@ -119,11 +173,11 @@ pom_boot_version_walk() {
 
 detect_versions() {
   local java_ver="" kotlin_ver="" boot_ver=""
-  local pom="$root/pom.xml"
+  local pom="$build_dir/pom.xml"
   local gradle_file=""
-  [[ -f "$root/build.gradle.kts" ]] && gradle_file="$root/build.gradle.kts"
-  [[ -z "$gradle_file" && -f "$root/build.gradle" ]] && gradle_file="$root/build.gradle"
-  local catalog="$root/gradle/libs.versions.toml"
+  [[ -f "$build_dir/build.gradle.kts" ]] && gradle_file="$build_dir/build.gradle.kts"
+  [[ -z "$gradle_file" && -f "$build_dir/build.gradle" ]] && gradle_file="$build_dir/build.gradle"
+  local catalog="$build_dir/gradle/libs.versions.toml"
 
   if [[ -f "$pom" ]]; then
     java_ver=$(awk '/<(java\.version|maven\.compiler\.release|maven\.compiler\.source)>/{sub(/.*<(java\.version|maven\.compiler\.release|maven\.compiler\.source)>/,""); sub(/<\/[^>]+>.*/,""); gsub(/[[:space:]]/,""); print; exit}' "$pom")
@@ -142,8 +196,12 @@ detect_versions() {
     [[ -z "$boot_ver" ]] && boot_ver=$(sed -nE 's/^[[:space:]]*spring[-_]?[bB]oot[[:space:]]*=[[:space:]]*["'\'']([^"'\'']+)["'\''].*/\1/p' "$catalog" | awk 'NR==1 { print }')
   fi
 
-  if [[ -z "$java_ver" && -f "$root/.java-version" ]]; then
+  if [[ -z "$java_ver" && -f "$build_dir/.java-version" ]]; then
+    java_ver=$(awk 'NR==1 { gsub(/[[:space:]]/, ""); print }' "$build_dir/.java-version")
+  elif [[ -z "$java_ver" && -f "$root/.java-version" ]]; then
     java_ver=$(awk 'NR==1 { gsub(/[[:space:]]/, ""); print }' "$root/.java-version")
+  elif [[ -z "$java_ver" && -f "$build_dir/.sdkmanrc" ]]; then
+    java_ver=$(sed -nE 's/^java=([0-9]+(\.[0-9]+)*).*/\1/p' "$build_dir/.sdkmanrc" | awk 'NR==1 { print }')
   elif [[ -z "$java_ver" && -f "$root/.sdkmanrc" ]]; then
     java_ver=$(sed -nE 's/^java=([0-9]+(\.[0-9]+)*).*/\1/p' "$root/.sdkmanrc" | awk 'NR==1 { print }')
   fi
@@ -154,7 +212,44 @@ detect_versions() {
   return 0
 }
 
-tool="$(detect_tool)"
+emit_auto_commands() {
+  local cmd
+  case "$tool" in
+    maven)
+      if [[ -n "$rel_build_dir" ]]; then
+        if [[ -x "$build_dir/mvnw" || -f "$build_dir/mvnw" ]]; then
+          cmd="./$rel_build_dir/mvnw -f $rel_build_dir/pom.xml"
+        else
+          cmd="mvn -f $rel_build_dir/pom.xml"
+        fi
+      else
+        cmd="mvn"
+        [[ -x "$root/mvnw" || -f "$root/mvnw" ]] && cmd="./mvnw"
+      fi
+      echo "  # Targeted test: $cmd test -Dtest=<TestClass>"
+      echo "  # Unit tests:    $cmd test"
+      echo "  # Full verify:   $cmd verify"
+      ;;
+    gradle)
+      if [[ -n "$rel_build_dir" ]]; then
+        if [[ -x "$build_dir/gradlew" || -f "$build_dir/gradlew" ]]; then
+          cmd="./$rel_build_dir/gradlew -p $rel_build_dir"
+        else
+          cmd="gradle -p $rel_build_dir"
+        fi
+      else
+        cmd="gradle"
+        [[ -x "$root/gradlew" || -f "$root/gradlew" ]] && cmd="./gradlew"
+      fi
+      echo "  # Targeted test: $cmd test --tests \"*<TestClass>*\""
+      echo "  # Unit tests:    $cmd test"
+      echo "  # Full check:    $cmd check"
+      ;;
+  esac
+}
+
+tool=""
+discover_build_root
 langs="$(detect_languages)"
 
 for doc in AGENTS.md CLAUDE.md; do
@@ -163,43 +258,32 @@ for doc in AGENTS.md CLAUDE.md; do
   out=$(awk -v doc="$doc" '
     /^[[:space:]]*(```|~~~)/ { fence=!fence; next }
     !fence && /^#+ / { heading=$0 }
-    /(^|[`[:space:]])((\.\/)?mvnw?|(\.\/)?gradlew?)[[:space:]]/ {
+    /(^|[`[:space:]])((\.\/)?([A-Za-z0-9._-]+\/)*(mvnw?|gradlew?)|(\.\/)?scripts\/verify\.sh)([[:space:]`]|$)/ {
       if (heading != last) { print doc ": " heading; last = heading }
       print "  " $0
       n++
     }
     END { exit n == 0 }' "$f") || continue
   echo "BUILD_TOOL=$tool"
+  [[ -n "$rel_build_dir" ]] && echo "BUILD_DIR=$rel_build_dir"
   echo "LANGUAGES=$langs"
   detect_versions
   echo "SOURCE=$doc"
   echo "$out"
+  if [[ "$tool" != "unknown" ]] && ! printf '%s\n' "$out" | grep -qE '(mvnw?|gradlew?)[[:space:]][^`]*\b(test|verify|check)\b'; then
+    emit_auto_commands
+  fi
   exit 0
 done
 
 case "$tool" in
-  maven)
-    cmd="mvn"
-    [[ -x "$root/mvnw" || -f "$root/mvnw" ]] && cmd="./mvnw"
-    echo "BUILD_TOOL=maven"
+  maven|gradle)
+    echo "BUILD_TOOL=$tool"
+    [[ -n "$rel_build_dir" ]] && echo "BUILD_DIR=$rel_build_dir"
     echo "LANGUAGES=$langs"
     detect_versions
     echo "SOURCE=auto-detected"
-    echo "  # Targeted test: $cmd test -Dtest=<TestClass>"
-    echo "  # Unit tests:    $cmd test"
-    echo "  # Full verify:   $cmd verify"
-    exit 0
-    ;;
-  gradle)
-    cmd="gradle"
-    [[ -x "$root/gradlew" || -f "$root/gradlew" ]] && cmd="./gradlew"
-    echo "BUILD_TOOL=gradle"
-    echo "LANGUAGES=$langs"
-    detect_versions
-    echo "SOURCE=auto-detected"
-    echo "  # Targeted test: $cmd test --tests \"*<TestClass>*\""
-    echo "  # Unit tests:    $cmd test"
-    echo "  # Full check:    $cmd check"
+    emit_auto_commands
     exit 0
     ;;
   *)

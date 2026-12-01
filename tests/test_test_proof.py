@@ -148,6 +148,45 @@ class TestProofTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("0 executed tests", res.stderr)
 
+    def test_monorepo_frontend_edit_does_not_stale_jvm_reports(self):
+        rpt = self.repo / "backend" / "build" / "test-results" / "unitTest" / "TEST-AtlasTest.xml"
+        write_xml(rpt, tests=10)
+        os.utime(rpt, (1_700_000_100, 1_700_000_100))
+
+        fe = self.repo / "frontend" / "src" / "features" / "App.tsx"
+        fe.parent.mkdir(parents=True)
+        fe.write_text("export const App = () => null;\n", encoding="utf-8")
+        os.utime(fe, (1_700_000_200, 1_700_000_200))
+
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("TESTS: 10 passed, 0 failed, 0 skipped | fresh: yes |", res.stdout)
+
+    def test_monorepo_jvm_resource_and_catalog_edits_mark_stale(self):
+        rpt = self.repo / "backend" / "build" / "test-results" / "unitTest" / "TEST-AtlasTest.xml"
+        write_xml(rpt, tests=10)
+        os.utime(rpt, (1_700_000_100, 1_700_000_100))
+
+        cfg = self.repo / "backend" / "src" / "main" / "resources" / "application.yml"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text("server:\n  port: 8080\n", encoding="utf-8")
+        os.utime(cfg, (1_700_000_200, 1_700_000_200))
+
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("STALE: backend/src/main/resources/application.yml", res.stderr)
+
+        # Reset resource mtime, bump libs.versions.toml
+        os.utime(cfg, (1_700_000_050, 1_700_000_050))
+        toml = self.repo / "backend" / "gradle" / "libs.versions.toml"
+        toml.parent.mkdir(parents=True)
+        toml.write_text('[versions]\nspring-boot = "4.1.3"\n', encoding="utf-8")
+        os.utime(toml, (1_700_000_250, 1_700_000_250))
+
+        res2 = self._run()
+        self.assertEqual(res2.returncode, 1)
+        self.assertIn("STALE: backend/gradle/libs.versions.toml", res2.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

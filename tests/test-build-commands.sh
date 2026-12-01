@@ -139,5 +139,56 @@ else
   failed=$((failed + 1))
 fi
 
+# 9. Monorepo Gradle auto-discovery under backend/ (with libs.versions.toml)
+D9="$TMP/monorepo-gradle"
+mkdir -p "$D9/backend/src/main/java" "$D9/backend/gradle" "$D9/frontend/src"
+touch "$D9/backend/gradlew" "$D9/frontend/package.json"
+cat > "$D9/backend/build.gradle.kts" <<'EOF'
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+EOF
+cat > "$D9/backend/gradle/libs.versions.toml" <<'EOF'
+[versions]
+spring-boot = "4.1.3"
+EOF
+assert_match "monorepo Gradle detects BUILD_TOOL=gradle" 0 "BUILD_TOOL=gradle" "$D9"
+assert_match "monorepo Gradle detects BUILD_DIR=backend" 0 "BUILD_DIR=backend" "$D9"
+assert_match "monorepo Gradle detects LANGUAGES=java" 0 "LANGUAGES=java" "$D9"
+assert_match "monorepo Gradle detects JAVA_VERSION=25" 0 "JAVA_VERSION=25" "$D9"
+assert_match "monorepo Gradle detects SPRING_BOOT_VERSION=4.1.3" 0 "SPRING_BOOT_VERSION=4.1.3" "$D9"
+assert_match "monorepo Gradle emits ./backend/gradlew -p backend check" 0 "./backend/gradlew -p backend check" "$D9"
+
+# 10. Monorepo Gradle with AGENTS.md wrapping verify.sh + format-only gradlew
+D10="$TMP/monorepo-gradle-docs"
+cp -R "$D9/." "$D10/"
+cat > "$D10/AGENTS.md" <<'EOF'
+## Commands
+- Fast loop: `./scripts/verify.sh --fast`
+- Full gate: `./scripts/verify.sh`
+- Format: `./backend/gradlew -p backend spotlessApply`
+EOF
+assert_match "monorepo AGENTS.md sets SOURCE=AGENTS.md" 0 "SOURCE=AGENTS.md" "$D10"
+assert_match "monorepo AGENTS.md extracts ./scripts/verify.sh" 0 "./scripts/verify.sh --fast" "$D10"
+assert_match "monorepo AGENTS.md appends Gradle test hint when only spotlessApply documented" 0 "./backend/gradlew -p backend check" "$D10"
+
+# 11. Monorepo Maven auto-discovery under services/orders/
+D11="$TMP/monorepo-maven"
+mkdir -p "$D11/services/orders/src/main/kotlin" "$D11/web/src"
+touch "$D11/services/orders/mvnw"
+cat > "$D11/services/orders/pom.xml" <<'EOF'
+<project>
+  <properties>
+    <java.version>21</java.version>
+    <kotlin.version>2.1.20</kotlin.version>
+  </properties>
+</project>
+EOF
+assert_match "monorepo Maven detects BUILD_TOOL=maven" 0 "BUILD_TOOL=maven" "$D11"
+assert_match "monorepo Maven detects BUILD_DIR=services/orders" 0 "BUILD_DIR=services/orders" "$D11"
+assert_match "monorepo Maven emits nested mvnw -f command" 0 "./services/orders/mvnw -f services/orders/pom.xml verify" "$D11"
+
 echo "$passed tests passed, $failed failed"
 [[ "$failed" -eq 0 ]]
