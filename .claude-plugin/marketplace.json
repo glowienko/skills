@@ -1,0 +1,17 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "glowienko",
+  "description": "Deterministic agent skills, fresh-context adversarial subagents, and static/test gates for Kotlin/Spring Boot, GitHub release workflows, SonarQube, and Kubernetes/Argo CD.",
+  "owner": {
+    "name": "glowienko",
+    "url": "https://github.com/glowienko"
+  },
+  "plugins": [
+    {
+      "name": "skills",
+      "description": "Production harness-engineering skills and subagents for Kotlin/Spring Boot, GitHub, SonarQube, Kubernetes, and Argo CD.",
+      "source": "./",
+      "category": "development"
+    }
+  ]
+}

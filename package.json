@@ -1,0 +1,50 @@
+{
+  "name": "@glowienko/skills",
+  "version": "0.1.0",
+  "description": "Deterministic agent skills, fresh-context subagents, and static/test gates for Kotlin/Spring Boot, GitHub workflows, SonarQube, and Kubernetes/Argo CD.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "skills": "./bin/cli.mjs"
+  },
+  "files": [
+    "bin/",
+    "skills/",
+    "agents/",
+    "scripts/",
+    ".claude-plugin/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "./tests/run-all.sh",
+    "doctor": "node ./bin/cli.mjs doctor"
+  },
+  "keywords": [
+    "ai-agents",
+    "agent-skills",
+    "claude-code",
+    "hermes-agent",
+    "codex",
+    "harness-engineering",
+    "java",
+    "kotlin",
+    "jvm",
+    "spring-boot",
+    "hexagonal-architecture",
+    "ddd",
+    "tdd",
+    "code-review",
+    "kubernetes",
+    "argocd",
+    "sonarqube"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/glowienko/skills.git"
+  },
+  "author": "glowienko"
+}

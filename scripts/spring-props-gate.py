@@ -1,0 +1,964 @@
+#!/usr/bin/env python3
+"""
+spring-props-gate.py: Diff-scoped Spring Boot property verification gate.
+
+Validates added/changed keys in Spring Boot application*.yml/.yaml/.properties and
+bootstrap*.yml/.yaml/.properties against the real META-INF/spring-configuration-metadata.json
+shipped inside the project's resolved Spring Boot JARs (Maven ~/.m2 or Gradle cache) and
+compiled project classes (target/classes, build/classes).
+
+Usage:
+  spring-props-gate.py --base REF [--metadata PATH ...] [--boot-version VER] [--strict]
+  spring-props-gate.py --all [--metadata PATH ...] [--boot-version VER] [--strict]
+
+Checks (diff-scoped against REF unless --all):
+  1. duplicate-yaml-key            (BLOCKER) Duplicate sibling key in same YAML mapping/doc
+  2. deprecated-error-property     (BLOCKER) Property removed/error-deprecated in this Boot version
+  3. unknown-spring-property       (BLOCKER) Key in a loaded metadata namespace not in metadata
+  4. literal-secret-in-config      (BLOCKER) Hardcoded secret/password/token in src/main/resources
+  5. unknown/deprecated @Value     (BLOCKER) @Value("${...}") referencing invalid/removed Spring key
+  6. deprecated-warning-property   (WARNING) Property warning-deprecated in this Boot version
+
+Exit codes:
+  0  PASS (0 new blockers)
+  1  FAIL (>= 1 new blockers)
+  2  ERROR (git error, invalid arguments, or --strict with missing metadata)
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import difflib
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+CONFIG_FILE_RE = re.compile(
+    r"^(?:application|bootstrap)(?:-[A-Za-z0-9_.-]+)?\.(?:ya?ml|properties)$",
+    re.IGNORECASE,
+)
+LOCAL_OR_DEV_CONFIG_RE = re.compile(
+    r"^(?:application|bootstrap)-(?:local|dev|test|it|ci|sandbox|stub)[A-Za-z0-9_.-]*\.(?:ya?ml|properties)$",
+    re.IGNORECASE,
+)
+SECRET_LEAF_KEYS = {
+    "password",
+    "passwd",
+    "secret",
+    "clientsecret",
+    "apikey",
+    "privatekey",
+    "accesskey",
+    "signingkey",
+    "passphrase",
+    "token",
+    "authtoken",
+    "accesstoken",
+    "bearertoken",
+    "refreshtoken",
+}
+SAFE_SECRET_VALUE_RE = re.compile(
+    r"^(?:\$\{.*\}|ENC\(.*\)|vault:|sm://|gcp-secret:|azure-keyvault:|classpath:|file:|true|false|null|~|\d+|\*+|__[A-Za-z0-9_.-]+__|<[^>]+>)$",
+    re.IGNORECASE,
+)
+JVM_EXTS = {".java", ".kt", ".kts"}
+SKIP_DIRS = {
+    ".git",
+    ".hg",
+    ".svn",
+    ".idea",
+    ".gradle",
+    ".mvn",
+    ".vscode",
+    ".worktrees",
+    ".claude",
+    ".scratch",
+    "target",
+    "build",
+    "out",
+    "dist",
+    "node_modules",
+}
+SPRING_VALUE_ANNO_RE = re.compile(
+    r"""@Value\s*\(\s*(?:value\s*=\s*)?"[^"]*?\\?\$\{\s*([A-Za-z0-9_.\-\[\]]+?)\s*(?::[^}]*)?\}[^"]*?"\s*\)"""
+)
+CONFIG_PROPS_PREFIX_RE = re.compile(
+    r"""@ConfigurationProperties\s*\(\s*(?:(?:prefix|value)\s*=\s*)?"([A-Za-z0-9_.-]+)"\s*\)"""
+)
+CONDITIONAL_ON_PROP_RE = re.compile(
+    r"""@ConditionalOnProperty\s*\(([^)]*)\)""",
+    re.DOTALL,
+)
+ARRAY_INDEX_RE = re.compile(r"\[\d*\]")
+YAML_BLOCK_SCALAR_RE = re.compile(r"^[|>][+-]?\d*[+-]?$")
+YAML_KEY_RE = re.compile(r"""^(?P<indent>[ \t]*)(?P<list>-\s+)?(?P<key>"[^"]+"|'[^']+'|[^:#\n]+?)\s*:(?P<rest>(?:\s.*|$))""")
+PROP_SEP_RE = re.compile(r"(?<!\\)[=:]")
+MODULAR_SPRING_UMBRELLAS = (
+    ("spring", "security", "oauth2"),
+    ("spring", "data"),
+    ("spring", "cloud"),
+    ("spring", "ai"),
+    ("spring", "jpa"),
+    ("management", "health"),
+    ("management",),
+)
+
+
+def git(*args: str, cwd: Path | None = None) -> str:
+    return subprocess.run(
+        ["git", *args],
+        cwd=str(cwd) if cwd else None,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
+def normalize_key(key: str) -> str:
+    """Apply Spring Boot relaxed binding canonicalization."""
+    cleaned = ARRAY_INDEX_RE.sub("", key.strip())
+    parts = [re.sub(r"[-_]", "", seg).lower() for seg in cleaned.split(".") if seg]
+    return ".".join(parts)
+
+
+def is_spring_config_file(rel_path: str) -> bool:
+    p = Path(rel_path)
+    return bool(CONFIG_FILE_RE.match(p.name))
+
+
+def strip_yaml_comment(rest: str) -> str:
+    in_single = False
+    in_double = False
+    for i, ch in enumerate(rest):
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if i == 0 or rest[i - 1].isspace():
+                return rest[:i].rstrip()
+    return rest.rstrip()
+
+
+def parse_yaml_keys(text: str) -> tuple[list[tuple[int, str, str]], list[tuple[int, str]]]:
+    """
+    Extract (line_no, dotted_key, raw_value) leaves and (line_no, duplicate_full_key) from a Spring YAML file.
+    Stdlib-only indentation parser supporting multi-doc (`---`), quoted keys, lists, and block scalars.
+    """
+    leaves: list[tuple[int, str, str]] = []
+    duplicates: list[tuple[int, str]] = []
+
+    # Stack entries: (indent, key_segment, seen_child_norm_keys)
+    stack: list[tuple[int, str, set[str]]] = []
+    root_seen: set[str] = set()
+    in_block_scalar_indent: int | None = None
+
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+
+        # Compute indentation (tabs count as 2 spaces for safety)
+        expanded = raw_line.expandtabs(2)
+        indent = len(expanded) - len(expanded.lstrip(" "))
+
+        if in_block_scalar_indent is not None:
+            if indent > in_block_scalar_indent:
+                continue
+            in_block_scalar_indent = None
+
+        if stripped in ("---", "..."):
+            stack.clear()
+            root_seen.clear()
+            continue
+
+        # Skip pure list scalar items (`- foo`, `- "file:/etc/..."`, `- 'a:b' # comment`)
+        if stripped == "-":
+            continue
+        if stripped.startswith("- "):
+            item_body = strip_yaml_comment(stripped[2:]).strip()
+            if (item_body.startswith('"') and item_body.endswith('"')) or (
+                item_body.startswith("'") and item_body.endswith("'")
+            ):
+                continue
+            if not re.search(r":(?:\s|$)", item_body):
+                continue
+
+        m = YAML_KEY_RE.match(expanded)
+        if not m:
+            continue
+
+        key_raw = m.group("key").strip()
+        if (key_raw.startswith('"') and key_raw.endswith('"')) or (
+            key_raw.startswith("'") and key_raw.endswith("'")
+        ):
+            key_seg = key_raw[1:-1]
+        else:
+            key_seg = key_raw
+
+        if not key_seg or key_seg == "<<":
+            continue
+
+        is_list_item = bool(m.group("list"))
+        effective_indent = indent + (len(m.group("list")) if is_list_item else 0)
+        rest = strip_yaml_comment(m.group("rest")).strip()
+
+        # Pop stack to parent indentation (for list items, pop to the `-` indent so previous item's scope ends)
+        pop_indent = indent if is_list_item else effective_indent
+        while stack and stack[-1][0] >= pop_indent:
+            stack.pop()
+
+        parent_prefix = ".".join(item[1] for item in stack if item[1])
+        full_key = f"{parent_prefix}.{key_seg}" if parent_prefix else key_seg
+        norm_seg = normalize_key(key_seg)
+
+        if is_list_item:
+            # Start a fresh sibling-key scope for this list item object
+            stack.append((indent, "", {norm_seg}))
+        else:
+            seen_set = stack[-1][2] if stack else root_seen
+            if norm_seg in seen_set:
+                duplicates.append((lineno, full_key))
+            else:
+                seen_set.add(norm_seg)
+
+        if YAML_BLOCK_SCALAR_RE.match(rest):
+            in_block_scalar_indent = effective_indent
+            leaves.append((lineno, full_key, ""))
+        elif rest == "" or rest.startswith("&") or rest.startswith("!"):
+            # Container mapping/sequence starts here
+            stack.append((effective_indent, key_seg, set()))
+        else:
+            # Scalar or inline value
+            val = rest
+            if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+                val = val[1:-1]
+            leaves.append((lineno, full_key, val.strip()))
+
+    return leaves, duplicates
+
+
+def parse_properties_keys(text: str) -> list[tuple[int, str, str]]:
+    """Extract (line_no, key, raw_value) from a Java .properties file."""
+    leaves: list[tuple[int, str, str]] = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        lineno = i + 1
+        line = lines[i].lstrip()
+        # Handle trailing backslash continuation
+        while line.endswith("\\") and i + 1 < len(lines):
+            i += 1
+            line = line[:-1] + lines[i].lstrip()
+        i += 1
+        if not line or line.startswith("#") or line.startswith("!"):
+            continue
+        m = PROP_SEP_RE.search(line)
+        if m:
+            key = line[: m.start()].strip()
+            val = line[m.end() :].strip()
+        else:
+            parts = line.split(None, 1)
+            key = parts[0].strip()
+            val = parts[1].strip() if len(parts) > 1 else ""
+        key = key.replace("\\:", ":").replace("\\=", "=")
+        if key:
+            leaves.append((lineno, key, val))
+    return leaves
+
+
+def _boot_version_from_pom_text(txt: str) -> str | None:
+    m = re.search(
+        r"<artifactId>spring-boot-(?:starter-parent|dependencies)</artifactId>\s*<version>([^<]+)</version>",
+        txt,
+    )
+    if m and not m.group(1).strip().startswith("${"):
+        return m.group(1).strip()
+    m = re.search(r"<spring-boot\.version>([^<]+)</spring-boot\.version>", txt)
+    if m and not m.group(1).strip().startswith("${"):
+        return m.group(1).strip()
+    return None
+
+
+def _parent_gav_from_pom_text(txt: str) -> tuple[str, str, str] | None:
+    pm = re.search(r"<parent>([\s\S]*?)</parent>", txt)
+    if not pm:
+        return None
+    block = pm.group(1)
+    gm = re.search(r"<groupId>([^<]+)</groupId>", block)
+    am = re.search(r"<artifactId>([^<]+)</artifactId>", block)
+    vm = re.search(r"<version>([^<]+)</version>", block)
+    if not (gm and am and vm):
+        return None
+    g, a, v = gm.group(1).strip(), am.group(1).strip(), vm.group(1).strip()
+    if v.startswith("${"):
+        return None
+    return g, a, v
+
+
+def _version_tuple(ver: str) -> tuple[int, ...]:
+    return tuple(int(p) for p in re.findall(r"\d+", ver))
+
+
+def _resolve_m2_pom(group_id: str, artifact_id: str, version: str) -> Path | None:
+    artifact_dir = Path.home() / ".m2" / "repository" / Path(*group_id.split(".")) / artifact_id
+    exact = artifact_dir / version / f"{artifact_id}-{version}.pom"
+    if exact.is_file():
+        return exact
+    # Fall back to highest cached same-major.minor POM in ~/.m2 (e.g. 2026.4.4 -> 2026.4.3)
+    mm = re.match(r"^(\d+\.\d+)\.", version)
+    if not mm or not artifact_dir.is_dir():
+        return None
+    prefix = mm.group(1) + "."
+    candidates: list[tuple[tuple[int, ...], Path]] = []
+    for child in artifact_dir.iterdir():
+        if child.is_dir() and child.name.startswith(prefix):
+            pom = child / f"{artifact_id}-{child.name}.pom"
+            if pom.is_file():
+                candidates.append((_version_tuple(child.name), pom))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+def detect_spring_boot_version(repo_root: Path) -> str | None:
+    """Detect pinned Spring Boot version from pom.xml (walking parent POMs in ~/.m2), Gradle, or libs.versions.toml."""
+    pom = repo_root / "pom.xml"
+    if pom.is_file():
+        cur_pom: Path | None = pom
+        for _ in range(6):
+            if cur_pom is None or not cur_pom.is_file():
+                break
+            txt = cur_pom.read_text(encoding="utf-8", errors="ignore")
+            found = _boot_version_from_pom_text(txt)
+            if found:
+                return found
+            gav = _parent_gav_from_pom_text(txt)
+            if not gav:
+                break
+            g, a, v = gav
+            cur_pom = _resolve_m2_pom(g, a, v)
+
+    for name in ("build.gradle.kts", "build.gradle"):
+        gf = repo_root / name
+        if gf.is_file():
+            txt = gf.read_text(encoding="utf-8", errors="ignore")
+            m = re.search(r"""org\.springframework\.boot["']?\s*\)?\s*version\s*["']([^"']+)["']""", txt)
+            if m:
+                return m.group(1).strip()
+
+    catalog = repo_root / "gradle" / "libs.versions.toml"
+    if catalog.is_file():
+        txt = catalog.read_text(encoding="utf-8", errors="ignore")
+        m = re.search(r"""spring[-_]?boot\s*=\s*["']([^"']+)["']""", txt, re.IGNORECASE)
+        if m:
+            return m.group(1).strip()
+
+    return None
+
+
+class MetadataIndex:
+    """Index of Spring Boot configuration metadata for fast relaxed-binding lookup."""
+
+    def __init__(self) -> None:
+        self.props: dict[str, dict] = {}  # normalized_name -> compact deprecation dict
+        self.canonical_names_by_root: dict[str, set[str]] = collections.defaultdict(set)
+        self.map_prefixes: set[str] = set()
+        self.reflective_group_prefixes: set[str] = set()
+        self.owned_top_namespaces: set[str] = set()  # e.g. server, management, logging
+        self.owned_spring_subnamespaces: set[str] = set()  # e.g. spring.datasource, spring.jpa
+        self.sources_loaded: int = 0
+
+    def load_dict(self, data: dict) -> None:
+        self.sources_loaded += 1
+        groups = data.get("groups") or []
+        props = data.get("properties") or []
+
+        for prop in props:
+            name = prop.get("name")
+            if not name:
+                continue
+            norm = normalize_key(name)
+            entry: dict = {}
+            if prop.get("deprecated"):
+                entry["deprecated"] = True
+            if prop.get("deprecation"):
+                entry["deprecation"] = prop["deprecation"]
+            # Prefer non-deprecated entry if seen twice
+            if norm not in self.props or (not entry.get("deprecated") and self.props[norm].get("deprecated")):
+                self.props[norm] = entry
+            self.canonical_names_by_root[norm.split(".", 1)[0]].add(name)
+
+            ptype = prop.get("type") or ""
+            if (
+                ptype.startswith("java.util.Map")
+                or ptype.startswith("java.util.Properties")
+                or ptype == "java.lang.Object"
+            ):
+                self.map_prefixes.add(norm)
+
+            self._register_namespace(norm)
+
+        for grp in groups:
+            gname = grp.get("name")
+            if not gname:
+                continue
+            gnorm = normalize_key(gname)
+            gtype = grp.get("type") or ""
+            if gtype == "java.lang.Object" or gtype.startswith("java.util.Map"):
+                self.reflective_group_prefixes.add(gnorm)
+            self._register_namespace(gnorm)
+
+    def load_cache_blob(self, blob: dict) -> None:
+        self.sources_loaded += int(blob.get("sources_loaded", 0))
+        for k, v in (blob.get("props") or {}).items():
+            if k not in self.props or (not v.get("deprecated") and self.props[k].get("deprecated")):
+                self.props[k] = v
+        for root, names in (blob.get("canonical_names_by_root") or {}).items():
+            self.canonical_names_by_root[root].update(names)
+        self.map_prefixes.update(blob.get("map_prefixes") or [])
+        self.reflective_group_prefixes.update(blob.get("reflective_group_prefixes") or [])
+        self.owned_top_namespaces.update(blob.get("owned_top_namespaces") or [])
+        self.owned_spring_subnamespaces.update(blob.get("owned_spring_subnamespaces") or [])
+
+    def to_cache_blob(self) -> dict:
+        return {
+            "sources_loaded": self.sources_loaded,
+            "props": self.props,
+            "canonical_names_by_root": {k: sorted(v) for k, v in self.canonical_names_by_root.items()},
+            "map_prefixes": sorted(self.map_prefixes),
+            "reflective_group_prefixes": sorted(self.reflective_group_prefixes),
+            "owned_top_namespaces": sorted(self.owned_top_namespaces),
+            "owned_spring_subnamespaces": sorted(self.owned_spring_subnamespaces),
+        }
+
+    def _register_namespace(self, norm: str) -> None:
+        parts = norm.split(".")
+        if not parts:
+            return
+        if parts[0] in ("spring", "management"):
+            for umbrella in MODULAR_SPRING_UMBRELLAS:
+                ulen = len(umbrella)
+                if len(parts) > ulen and tuple(parts[:ulen]) == umbrella:
+                    self.owned_spring_subnamespaces.add(".".join(parts[: ulen + 1]))
+                    return
+            if parts[0] == "spring" and len(parts) >= 2:
+                self.owned_spring_subnamespaces.add(f"spring.{parts[1]}")
+        elif parts[0] in ("server", "logging"):
+            self.owned_top_namespaces.add(parts[0])
+
+    def load_path(self, path: Path) -> None:
+        if path.is_dir():
+            for child in sorted(path.rglob("*spring-configuration-metadata.json")):
+                self.load_path(child)
+            return
+        if not path.is_file():
+            return
+        if path.suffix == ".json":
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                self.load_dict(data)
+            except (OSError, json.JSONDecodeError):
+                pass
+        elif path.suffix == ".jar":
+            if path.name.endswith(("-sources.jar", "-javadoc.jar", "-tests.jar")):
+                return
+            try:
+                with zipfile.ZipFile(path) as zf:
+                    names = set(zf.namelist())
+                    for meta_name in (
+                        "META-INF/spring-configuration-metadata.json",
+                        "META-INF/additional-spring-configuration-metadata.json",
+                    ):
+                        if meta_name in names:
+                            data = json.loads(zf.read(meta_name).decode("utf-8"))
+                            self.load_dict(data)
+            except (OSError, zipfile.BadZipFile, json.JSONDecodeError, KeyError):
+                pass
+
+    def is_namespace_owned(self, norm_key: str) -> bool:
+        parts = norm_key.split(".")
+        if not parts:
+            return False
+        if parts[0] in self.owned_top_namespaces:
+            return True
+        if parts[0] in ("spring", "management"):
+            for umbrella in MODULAR_SPRING_UMBRELLAS:
+                ulen = len(umbrella)
+                if len(parts) > ulen and tuple(parts[:ulen]) == umbrella:
+                    return ".".join(parts[: ulen + 1]) in self.owned_spring_subnamespaces
+            if parts[0] == "spring" and len(parts) >= 2:
+                return f"spring.{parts[1]}" in self.owned_spring_subnamespaces
+        return False
+
+    def is_under_map_or_reflective_prefix(self, norm_key: str) -> bool:
+        parts = norm_key.split(".")
+        for i in range(1, len(parts) + 1):
+            prefix = ".".join(parts[:i])
+            if prefix in self.map_prefixes or prefix in self.reflective_group_prefixes:
+                return True
+        return False
+
+    def suggest(self, raw_key: str) -> list[str]:
+        root = normalize_key(raw_key).split(".", 1)[0]
+        pool = self.canonical_names_by_root.get(root)
+        if not pool:
+            return []
+        parts = raw_key.split(".")
+        if len(parts) >= 2:
+            prefix2 = f"{parts[0]}.{parts[1]}."
+            narrowed = [n for n in pool if n.startswith(prefix2)]
+            if narrowed:
+                hits = difflib.get_close_matches(raw_key, narrowed, n=3, cutoff=0.65)
+                if hits:
+                    return hits
+        return difflib.get_close_matches(raw_key, pool, n=3, cutoff=0.65)
+
+
+def _load_boot_jars_cached(ver: str, jars: list[str], idx: MetadataIndex) -> None:
+    if not jars:
+        return
+    fingerprint = f"v3:{len(jars)}:{int(max(os.path.getmtime(j) for j in jars))}"
+    cache_dir = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")) / "glowienko" / "skills"
+    cache_file = cache_dir / f"spring-meta-{ver}.json"
+    if cache_file.is_file():
+        try:
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            if cached.get("fingerprint") == fingerprint:
+                idx.load_cache_blob(cached)
+                return
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    sub = MetadataIndex()
+    for jar in jars:
+        sub.load_path(Path(jar))
+    idx.load_cache_blob(sub.to_cache_blob())
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        blob = sub.to_cache_blob()
+        blob["fingerprint"] = fingerprint
+        cache_file.write_text(json.dumps(blob, separators=(",", ":")), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _find_boot_jars(ver: str) -> tuple[str, list[str]]:
+    home = Path.home()
+    m2_boot = home / ".m2" / "repository" / "org" / "springframework" / "boot"
+    gradle_boot = home / ".gradle" / "caches" / "modules-2" / "files-2.1" / "org.springframework.boot"
+
+    def _jars_for(v: str) -> list[str]:
+        m2_jars = sorted(glob.glob(str(m2_boot / "*" / v / f"*-{v}.jar")))
+        gr_jars = sorted(glob.glob(str(gradle_boot / "*" / v / "*" / "*.jar")))
+        return m2_jars + gr_jars
+
+    jars = _jars_for(ver)
+    if jars:
+        return ver, jars
+
+    # Fall back to highest cached same-major.minor Boot version (e.g. 4.0.6 -> 4.0.2)
+    mm = re.match(r"^(\d+\.\d+)\.", ver)
+    if not mm:
+        return ver, []
+    prefix = mm.group(1) + "."
+    cached_vers: set[str] = set()
+    for base in (m2_boot / "spring-boot-autoconfigure", gradle_boot / "spring-boot-autoconfigure"):
+        if base.is_dir():
+            for child in base.iterdir():
+                if child.is_dir() and child.name.startswith(prefix):
+                    cached_vers.add(child.name)
+    for cand in sorted(cached_vers, key=_version_tuple, reverse=True):
+        cand_jars = _jars_for(cand)
+        if cand_jars:
+            return cand, cand_jars
+    return ver, []
+
+
+def _extract_conditional_props(arg_block: str) -> list[str]:
+    """Extract normalized property keys from @ConditionalOnProperty(...) arguments."""
+    prefix_m = re.search(r"""\bprefix\s*=\s*"([^"]+)\"""", arg_block)
+    prefix = prefix_m.group(1).strip().rstrip(".") if prefix_m else ""
+    names: list[str] = []
+    # Named `name = ...` or `value = ...`
+    for m in re.finditer(r"""\b(?:name|value)\s*=\s*(?:\{|\[)?([^}\])]+)(?:\}|\])?""", arg_block):
+        names.extend(re.findall(r'"([A-Za-z0-9_.-]+)"', m.group(1)))
+    if not names:
+        # Positional first argument(s): @ConditionalOnProperty("spring.mongodb.enabled")
+        first_part = re.split(r"\b(?:havingValue|matchIfMissing|prefix)\s*=", arg_block, maxsplit=1)[0]
+        names.extend(re.findall(r'"([A-Za-z0-9_.-]+)"', first_part))
+    out: list[str] = []
+    for n in names:
+        full = f"{prefix}.{n}" if prefix else n
+        norm = normalize_key(full)
+        if norm:
+            out.append(norm)
+    return out
+
+
+def _scan_repo_custom_props(repo_root: Path, idx: MetadataIndex) -> None:
+    """Scan repo Java/Kotlin files for @ConfigurationProperties and @ConditionalOnProperty."""
+    for root, dirs, files in os.walk(repo_root):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        for f in files:
+            if Path(f).suffix not in (".java", ".kt"):
+                continue
+            p = Path(root) / f
+            try:
+                txt = p.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            if "@ConfigurationProperties" in txt:
+                for m in CONFIG_PROPS_PREFIX_RE.finditer(txt):
+                    norm_p = normalize_key(m.group(1))
+                    if norm_p:
+                        idx.map_prefixes.add(norm_p)
+            if "@ConditionalOnProperty" in txt:
+                for m in CONDITIONAL_ON_PROP_RE.finditer(txt):
+                    for norm_k in _extract_conditional_props(m.group(1)):
+                        idx.props.setdefault(norm_k, {})
+
+
+def discover_metadata(
+    repo_root: Path,
+    explicit_paths: list[str],
+    boot_version: str | None,
+) -> tuple[MetadataIndex, str | None]:
+    idx = MetadataIndex()
+    ver = boot_version
+    if explicit_paths:
+        for p in explicit_paths:
+            idx.load_path(Path(p))
+    else:
+        # 1. Project compiled @ConfigurationProperties metadata (Maven & Gradle)
+        for pattern in (
+            "target/classes/META-INF/*spring-configuration-metadata.json",
+            "*/target/classes/META-INF/*spring-configuration-metadata.json",
+            "build/classes/**/META-INF/*spring-configuration-metadata.json",
+            "*/build/classes/**/META-INF/*spring-configuration-metadata.json",
+        ):
+            for match in glob.glob(str(repo_root / pattern), recursive=True):
+                idx.load_path(Path(match))
+
+        # 2. Resolved Spring Boot JARs for pinned version in ~/.m2 and ~/.gradle (disk-cached per Boot version)
+        ver = boot_version or detect_spring_boot_version(repo_root)
+        if ver:
+            meta_ver, jars = _find_boot_jars(ver)
+            _load_boot_jars_cached(meta_ver, jars, idx)
+
+    # 3. Lazy hook for repo's own @ConfigurationProperties / @ConditionalOnProperty declarations
+    idx._lazy_repo_root = repo_root  # type: ignore[attr-defined]
+    idx._lazy_repo_scanned = False  # type: ignore[attr-defined]
+    return idx, ver
+
+
+def is_prod_config_path(rel_path: str) -> bool:
+    norm = rel_path.replace("\\", "/")
+    if "/test/" in f"/{norm}" or norm.startswith("test/"):
+        return False
+    if LOCAL_OR_DEV_CONFIG_RE.match(Path(rel_path).name):
+        return False
+    return "/main/resources/" in f"/{norm}" or norm.startswith("config/")
+
+
+def is_literal_secret(raw_key: str, raw_val: str) -> bool:
+    val = raw_val.strip()
+    if not val or val in ("{}", "[]") or SAFE_SECRET_VALUE_RE.match(val):
+        return False
+    if "${" in val:
+        return False
+    parts = normalize_key(raw_key).split(".")
+    if not parts:
+        return False
+    return parts[-1] in SECRET_LEAF_KEYS
+
+
+def check_key_against_metadata(
+    lineno: int,
+    raw_key: str,
+    idx: MetadataIndex,
+    unknown_rule: str,
+    dep_err_rule: str,
+    dep_warn_rule: str,
+) -> tuple[tuple[str, int, str, str] | None, tuple[str, int, str, str] | None]:
+    norm = normalize_key(raw_key)
+    if not norm or idx.sources_loaded == 0:
+        return None, None
+
+    if norm in idx.props:
+        prop = idx.props[norm]
+        dep = prop.get("deprecation") or {}
+        if prop.get("deprecated") or dep:
+            level = (dep.get("level") or "warning").lower()
+            repl = dep.get("replacement")
+            reason = dep.get("reason")
+            hint = f" (use '{repl}')" if repl else (f" ({reason})" if reason else "")
+            if level == "error":
+                return (
+                    dep_err_rule,
+                    lineno,
+                    norm,
+                    f"removed/error-deprecated Spring property '{raw_key}'{hint}",
+                ), None
+            return None, (
+                dep_warn_rule,
+                lineno,
+                norm,
+                f"deprecated Spring property '{raw_key}'{hint}",
+            )
+        return None, None
+
+    if idx.is_under_map_or_reflective_prefix(norm):
+        return None, None
+
+    if idx.is_namespace_owned(norm):
+        # Lazily scan repo @ConfigurationProperties / @ConditionalOnProperty only on first candidate unknown key
+        lazy_root = getattr(idx, "_lazy_repo_root", None)
+        if lazy_root is not None and not getattr(idx, "_lazy_repo_scanned", True):
+            idx._lazy_repo_scanned = True  # type: ignore[attr-defined]
+            _scan_repo_custom_props(lazy_root, idx)
+            if norm in idx.props or idx.is_under_map_or_reflective_prefix(norm):
+                return None, None
+        suggestions = idx.suggest(raw_key)
+        hint = f"; did you mean: {', '.join(suggestions)}?" if suggestions else ""
+        return (
+            unknown_rule,
+            lineno,
+            norm,
+            f"unknown Spring Boot property '{raw_key}' not in loaded configuration metadata{hint}",
+        ), None
+
+    return None, None
+
+
+def scan_config_text(
+    rel_path: str, text: str, idx: MetadataIndex
+) -> tuple[list[tuple[str, int, str, str]], list[tuple[str, int, str, str]]]:
+    """Return (blockers, warnings) as lists of (rule, line_no, key, message)."""
+    blockers: list[tuple[str, int, str, str]] = []
+    warnings: list[tuple[str, int, str, str]] = []
+
+    is_yaml = Path(rel_path).suffix.lower() in (".yml", ".yaml")
+    if is_yaml:
+        leaves, duplicates = parse_yaml_keys(text)
+        for lineno, dup_key in duplicates:
+            blockers.append(
+                (
+                    "duplicate-yaml-key",
+                    lineno,
+                    normalize_key(dup_key),
+                    f"duplicate YAML key '{dup_key}' in same mapping (later block silently overwrites earlier one)",
+                )
+            )
+    else:
+        leaves = parse_properties_keys(text)
+
+    check_secrets = is_prod_config_path(rel_path)
+
+    for lineno, raw_key, raw_val in leaves:
+        if check_secrets and is_literal_secret(raw_key, raw_val):
+            blockers.append(
+                (
+                    "literal-secret-in-config",
+                    lineno,
+                    normalize_key(raw_key),
+                    f"hardcoded literal value on sensitive key '{raw_key}' in production config (use '${{ENV_VAR}}' placeholder)",
+                )
+            )
+
+        b, w = check_key_against_metadata(
+            lineno,
+            raw_key,
+            idx,
+            "unknown-spring-property",
+            "deprecated-error-property",
+            "deprecated-warning-property",
+        )
+        if b:
+            blockers.append(b)
+        if w:
+            warnings.append(w)
+
+    return blockers, warnings
+
+
+def scan_jvm_value_annotations(
+    text: str, idx: MetadataIndex
+) -> tuple[list[tuple[str, int, str, str]], list[tuple[str, int, str, str]]]:
+    """Validate @Value("${...}") Spring property references in Java/Kotlin files."""
+    blockers: list[tuple[str, int, str, str]] = []
+    warnings: list[tuple[str, int, str, str]] = []
+    if idx.sources_loaded == 0 or "@Value" not in text:
+        return blockers, warnings
+
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        for m in SPRING_VALUE_ANNO_RE.finditer(line):
+            raw_key = m.group(1)
+            b, w = check_key_against_metadata(
+                lineno,
+                raw_key,
+                idx,
+                "unknown-spring-value-property",
+                "deprecated-error-value-property",
+                "deprecated-warning-value-property",
+            )
+            if b:
+                blockers.append(b)
+            if w:
+                warnings.append(w)
+    return blockers, warnings
+
+
+def changed_target_files(base_ref: str, repo_root: Path) -> tuple[list[str], list[str]]:
+    tracked = git("diff", "--name-only", "--diff-filter=ACMR", base_ref, cwd=repo_root).splitlines()
+    untracked = git("ls-files", "--others", "--exclude-standard", cwd=repo_root).splitlines()
+    all_changed = {f for f in (*tracked, *untracked) if f}
+    cfg = sorted(f for f in all_changed if is_spring_config_file(f))
+    jvm = sorted(f for f in all_changed if Path(f).suffix in JVM_EXTS)
+    return cfg, jvm
+
+
+def all_target_files(repo_root: Path) -> tuple[list[str], list[str]]:
+    cfg: list[str] = []
+    jvm: list[str] = []
+    for root, dirs, files in os.walk(repo_root):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        for f in files:
+            rel = os.path.relpath(os.path.join(root, f), repo_root).replace("\\", "/")
+            if CONFIG_FILE_RE.match(f):
+                cfg.append(rel)
+            elif Path(f).suffix in JVM_EXTS:
+                jvm.append(rel)
+    return sorted(cfg), sorted(jvm)
+
+
+def base_file_text(base_ref: str, rel_path: str, repo_root: Path) -> str | None:
+    proc = subprocess.run(
+        ["git", "show", f"{base_ref}:{rel_path}"],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return None
+    return proc.stdout
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Diff-scoped Spring Boot property verification gate.")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--base", help="Base git ref to diff against (only new issues block)")
+    group.add_argument("--all", action="store_true", help="Scan all Spring config files in repo")
+    parser.add_argument("--repo-root", default=".", help="Repository root directory (default: .)")
+    parser.add_argument("--metadata", action="append", default=[], help="Explicit metadata .json/.jar/dir path (repeatable)")
+    parser.add_argument("--boot-version", default=None, help="Override detected Spring Boot version")
+    parser.add_argument("--strict", action="store_true", help="Exit 2 if Spring config files changed but no metadata found")
+    args = parser.parse_args()
+
+    repo_root = Path(args.repo_root).resolve()
+
+    try:
+        if args.all:
+            cfg_files, jvm_files = all_target_files(repo_root)
+        else:
+            git("rev-parse", "--verify", f"{args.base}^{{commit}}", cwd=repo_root)
+            cfg_files, jvm_files = changed_target_files(args.base, repo_root)
+    except subprocess.CalledProcessError as exc:
+        print(f"SPRING-PROPS: ERROR (git failed: {exc.stderr.strip()})", file=sys.stderr)
+        return 2
+
+    if not cfg_files and not jvm_files:
+        print("SPRING-PROPS: PASS (0 blockers, 0 warnings; no Spring config or JVM files changed)")
+        return 0
+
+    idx, boot_ver = discover_metadata(repo_root, args.metadata, args.boot_version)
+
+    if idx.sources_loaded == 0 and args.strict and cfg_files:
+        print(
+            f"SPRING-PROPS: ERROR (no spring-configuration-metadata.json found for Boot {boot_ver or 'unknown'}; "
+            "run build to populate local Maven/Gradle cache or pass --metadata)",
+            file=sys.stderr,
+        )
+        return 2
+
+    new_blockers: list[tuple[str, int, str, str]] = []
+    new_warnings: list[tuple[str, int, str, str]] = []
+
+    def _diff_collect(
+        rel: str,
+        cur_b: list[tuple[str, int, str, str]],
+        cur_w: list[tuple[str, int, str, str]],
+        old_b: list[tuple[str, int, str, str]],
+        old_w: list[tuple[str, int, str, str]],
+    ) -> None:
+        old_b_counts = collections.Counter((rule, key) for rule, _, key, _ in old_b)
+        for rule, lineno, key, msg in cur_b:
+            if old_b_counts[(rule, key)] > 0:
+                old_b_counts[(rule, key)] -= 1
+            else:
+                new_blockers.append((rel, lineno, rule, msg))
+        old_w_counts = collections.Counter((rule, key) for rule, _, key, _ in old_w)
+        for rule, lineno, key, msg in cur_w:
+            if old_w_counts[(rule, key)] > 0:
+                old_w_counts[(rule, key)] -= 1
+            else:
+                new_warnings.append((rel, lineno, rule, msg))
+
+    for rel in cfg_files:
+        full = repo_root / rel
+        if not full.is_file():
+            continue
+        cur_text = full.read_text(encoding="utf-8", errors="ignore")
+        cur_b, cur_w = scan_config_text(rel, cur_text, idx)
+        if not cur_b and not cur_w:
+            continue
+        if args.all:
+            _diff_collect(rel, cur_b, cur_w, [], [])
+        else:
+            old_text = base_file_text(args.base, rel, repo_root)
+            old_b, old_w = scan_config_text(rel, old_text, idx) if old_text is not None else ([], [])
+            _diff_collect(rel, cur_b, cur_w, old_b, old_w)
+
+    for rel in jvm_files:
+        full = repo_root / rel
+        if not full.is_file():
+            continue
+        cur_text = full.read_text(encoding="utf-8", errors="ignore")
+        cur_b, cur_w = scan_jvm_value_annotations(cur_text, idx)
+        if not cur_b and not cur_w:
+            continue
+        if args.all:
+            _diff_collect(rel, cur_b, cur_w, [], [])
+        else:
+            old_text = base_file_text(args.base, rel, repo_root)
+            old_b, old_w = scan_jvm_value_annotations(old_text, idx) if old_text is not None else ([], [])
+            _diff_collect(rel, cur_b, cur_w, old_b, old_w)
+
+    meta_note = (
+        f"metadata: {idx.sources_loaded} sources ({len(idx.props)} props, Boot {boot_ver or 'explicit'})"
+        if idx.sources_loaded > 0
+        else f"metadata: 0 sources (Boot {boot_ver or 'unknown'} not in cache; YAML duplicate check only)"
+    )
+
+    for rel, lineno, rule, msg in new_blockers:
+        print(f"BLOCKER [{rule}] {rel}:{lineno} — {msg}")
+    for rel, lineno, rule, msg in new_warnings:
+        print(f"WARNING [{rule}] {rel}:{lineno} — {msg}")
+
+    if new_blockers:
+        print(f"SPRING-PROPS: FAIL ({len(new_blockers)} blockers, {len(new_warnings)} warnings; {meta_note})")
+        return 1
+
+    print(f"SPRING-PROPS: PASS (0 blockers, {len(new_warnings)} warnings; {meta_note})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

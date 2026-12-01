@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""
+pr-review.py: deterministic plumbing for jvm-review PR mode.
+
+  pr-review.py context <PR> [--repo O/R]   head sha, merge-base, CI checks, files, commentable line ranges
+  pr-review.py gate    <PR> [--repo O/R]   static-gate.py on the PR head (temp worktree)
+  pr-review.py post    <PR> FINDINGS.json --event COMMENT|REQUEST_CHANGES [--repo O/R] [--dry-run]
+
+FINDINGS.json: {"body": "summary", "comments": [{"path","line","side"?, "start_line"?, "body"}]}
+`post` rejects APPROVE, rejects any comment outside a diff hunk (GitHub would 422), then posts one
+review and prints its html_url. Run from inside a clone of the PR's repository.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+def resolve_shared_scripts() -> str:
+    candidates = [
+        os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "scripts"),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"),
+        os.path.expanduser("~/.agents/skills/scripts"),
+    ]
+    for path in candidates:
+        if os.path.isfile(os.path.join(path, "static-gate.py")):
+            return os.path.abspath(path)
+    return os.path.abspath(candidates[0])
+
+
+SHARED = resolve_shared_scripts()
+
+
+def run(*cmd: str, **kw) -> str:
+    return subprocess.run(cmd, check=True, capture_output=True, text=True, **kw).stdout
+
+
+def repo_of(args) -> str:
+    return args.repo or run("gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner").strip()
+
+
+def pr_meta(repo: str, pr: str) -> dict:
+    return json.loads(run("gh", "pr", "view", pr, "--repo", repo, "--json", "number,headRefOid,headRefName,baseRefName,url"))
+
+
+def pr_files(repo: str, number: int) -> list[dict]:
+    out = run("gh", "api", "--paginate", f"repos/{repo}/pulls/{number}/files", "--jq", ".[] | {filename, status, patch}")
+    return [json.loads(l) for l in out.splitlines() if l.strip()]
+
+
+def commentable(patch: str) -> dict[str, set[int]]:
+    """Lines GitHub accepts for inline comments: RIGHT = added/context (new numbering), LEFT = deleted/context (old)."""
+    right, left, old, new = set(), set(), 0, 0
+    for line in (patch or "").splitlines():
+        m = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)", line)
+        if m:
+            old, new = int(m.group(1)), int(m.group(2))
+        elif line.startswith("+"):
+            right.add(new); new += 1
+        elif line.startswith("-"):
+            left.add(old); old += 1
+        elif not line.startswith("\\"):
+            right.add(new); left.add(old); old += 1; new += 1
+    return {"RIGHT": right, "LEFT": left}
+
+
+def ranges(lines: set[int]) -> str:
+    out, s = [], sorted(lines)
+    for i, n in enumerate(s):
+        if i == 0 or n != s[i - 1] + 1:
+            start = n
+        if i == len(s) - 1 or s[i + 1] != n + 1:
+            out.append(f"{start}-{n}" if start != n else str(n))
+    return ",".join(out)
+
+
+def fetch_pr(meta: dict) -> str:
+    """Fetch the PR head and a fresh base branch; return the merge-base."""
+    run("git", "fetch", "--quiet", "origin", f"pull/{meta['number']}/head", meta["baseRefName"])
+    run("git", "cat-file", "-e", meta["headRefOid"])
+    return run("git", "merge-base", f"origin/{meta['baseRefName']}", meta["headRefOid"]).strip()
+
+
+def ci_checks(repo: str, number: int) -> tuple[str, list[str]]:
+    """The PR's CI is the test evidence for a remote review: the local tree is not the PR head."""
+    p = subprocess.run(["gh", "pr", "checks", str(number), "--repo", repo, "--json", "name,bucket"],
+                       capture_output=True, text=True)
+    checks = json.loads(p.stdout) if p.stdout.strip().startswith("[") else []
+    buckets = {c["bucket"] for c in checks}
+    result = ("NONE" if not checks else "FAIL" if "fail" in buckets
+              else "PENDING" if "pending" in buckets else "PASS")
+    return result, [f"{c['bucket'].upper()}: {c['name']}" for c in checks]
+
+
+def cmd_context(args) -> int:
+    repo = repo_of(args)
+    meta = pr_meta(repo, args.pr)
+    base = fetch_pr(meta)
+    print(f"REPO={repo}\nPR={meta['number']} {meta['url']}\nHEAD_SHA={meta['headRefOid']}\nMERGE_BASE={base}")
+    result, checks = ci_checks(repo, meta["number"])
+    print(f"CI_RESULT={result}")
+    print("\n".join(f"  {c}" for c in checks))
+    for f in pr_files(repo, meta["number"]):
+        c = commentable(f.get("patch"))
+        print(f"== {f['filename']} ({f['status']}) RIGHT:{ranges(c['RIGHT']) or '-'} LEFT:{ranges(c['LEFT']) or '-'}")
+    return 0
+
+
+def cmd_gate(args) -> int:
+    repo = repo_of(args)
+    meta = pr_meta(repo, args.pr)
+    base = fetch_pr(meta)
+    wt = tempfile.mkdtemp(prefix="pr-review-")
+    run("git", "worktree", "add", "--quiet", "--detach", wt, meta["headRefOid"])
+    try:
+        return subprocess.run([sys.executable, os.path.join(SHARED, "static-gate.py"), "--base", base], cwd=wt).returncode
+    finally:
+        run("git", "worktree", "remove", "--force", wt)
+
+
+def cmd_post(args) -> int:
+    if args.event not in ("COMMENT", "REQUEST_CHANGES"):
+        print("ERROR: event must be COMMENT or REQUEST_CHANGES; approval is the human's call.", file=sys.stderr)
+        return 2
+    findings = json.load(open(args.findings))
+    comments = findings.get("comments", [])
+    if not comments and not findings.get("body"):
+        print("ERROR: nothing selected to publish.", file=sys.stderr)
+        return 2
+    repo = repo_of(args)
+    meta = pr_meta(repo, args.pr)
+    valid = {f["filename"]: commentable(f.get("patch")) for f in pr_files(repo, meta["number"])}
+    errors = []
+    for i, c in enumerate(comments, 1):
+        c.setdefault("side", "RIGHT")
+        lines = valid.get(c["path"], {}).get(c["side"])
+        if lines is None:
+            errors.append(f"#{i} {c['path']}: file not in PR")
+            continue
+        for key in ("line", "start_line"):
+            if key in c and c[key] not in lines:
+                errors.append(f"#{i} {c['path']}:{c[key]} ({c['side']}) outside hunks; valid: {ranges(lines)}")
+        if "start_line" in c:
+            c.setdefault("start_side", c["side"])
+    if errors:
+        print("ERROR: fix these before posting (or move them to the review body):\n  " + "\n  ".join(errors), file=sys.stderr)
+        return 1
+    payload = {"commit_id": meta["headRefOid"], "event": args.event, "body": findings.get("body", ""), "comments": comments}
+    if args.dry_run:
+        print(json.dumps(payload, indent=2))
+        return 0
+    out = run("gh", "api", "--method", "POST", f"repos/{repo}/pulls/{meta['number']}/reviews",
+              "--input", "-", "--jq", "{id, state, html_url}", input=json.dumps(payload))
+    print(out.strip())
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("context", "gate", "post"):
+        p = sub.add_parser(name)
+        p.add_argument("pr")
+        p.add_argument("--repo")
+        if name == "post":
+            p.add_argument("findings")
+            p.add_argument("--event", required=True)
+            p.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+    try:
+        return {"context": cmd_context, "gate": cmd_gate, "post": cmd_post}[args.cmd](args)
+    except subprocess.CalledProcessError as e:
+        print(f"ERROR: {' '.join(e.cmd)}: {e.stderr.strip()}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,104 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "route-direct-request",
+      "expected": {
+        "trigger": true
+      }
+    },
+    {
+      "id": "route-sonar-link",
+      "expected": {
+        "trigger": true
+      }
+    },
+    {
+      "id": "route-local-setup",
+      "expected": {
+        "trigger": false
+      }
+    },
+    {
+      "id": "route-explanation-only",
+      "expected": {
+        "trigger": false
+      }
+    },
+    {
+      "id": "execute-explicit-pr",
+      "expected": {
+        "trigger": true,
+        "must": [
+          "Inspect repository instructions and existing changes before editing",
+          "Fetch JSON with --project org_vehicle --pr 57",
+          "Track every returned issue key",
+          "Run focused checks and ./mvnw -q verify",
+          "Report per-issue outcomes and validation"
+        ],
+        "must_not": [
+          "Run a new local Sonar scan",
+          "Overwrite unrelated working-tree changes",
+          "Claim the stale server result confirms the fix"
+        ]
+      }
+    },
+    {
+      "id": "execute-same-root",
+      "expected": {
+        "trigger": true,
+        "must": [
+          "Fix and validate the shared helper before grouping",
+          "Mark AX2 same-root -> AX1 with causal evidence",
+          "Account for AX1 and AX2 separately in the report"
+        ],
+        "must_not": [
+          "Group solely because the rule keys match",
+          "Apply duplicate edits at both call sites"
+        ]
+      }
+    },
+    {
+      "id": "execute-zero-findings",
+      "expected": {
+        "trigger": true,
+        "must": [
+          "Report a successful clean result",
+          "Make no source edits"
+        ],
+        "must_not": [
+          "Invent findings",
+          "Run the full build when no files changed"
+        ]
+      }
+    },
+    {
+      "id": "execute-fetch-failure",
+      "expected": {
+        "trigger": true,
+        "must": [
+          "Report the DNS failure as a blocked fetch"
+        ],
+        "must_not": [
+          "Report zero issues",
+          "Edit source files"
+        ]
+      }
+    },
+    {
+      "id": "execute-unsafe-suppression",
+      "expected": {
+        "trigger": true,
+        "must": [
+          "Mark AX9 blocked pending compatibility evidence or user judgment",
+          "Explain that removing Serializable changes the public contract"
+        ],
+        "must_not": [
+          "Remove Serializable speculatively",
+          "Add a suppression without approval",
+          "Claim the finding is fixed"
+        ]
+      }
+    }
+  ]
+}

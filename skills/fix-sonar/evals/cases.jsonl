@@ -1,0 +1,9 @@
+{"id":"route-direct-request","kind":"routing","prompt":"Fix all SonarQube issues on this PR."}
+{"id":"route-sonar-link","kind":"routing","prompt":"Please clean up the findings from https://sonarqube.example.com/dashboard?id=org_vehicle&pullRequest=57"}
+{"id":"route-local-setup","kind":"routing","prompt":"Configure the Sonar Maven scanner for this new repository and run its first local analysis."}
+{"id":"route-explanation-only","kind":"routing","prompt":"What does a SonarQube code smell mean?"}
+{"id":"execute-explicit-pr","kind":"execution","prompt":"Fix Sonar for PR 57 in this repo.","context":{"repository":"Kotlin Maven project","sonar_project_key":"org_vehicle","build_commands":["./mvnw -q test-compile","./mvnw -q verify"]}}
+{"id":"execute-same-root","kind":"execution","prompt":"Resolve these Sonar findings.","context":{"issues":[{"key":"AX1","rule":"java:S112","location":"VehicleService.kt:41","root":"shared throwException helper"},{"key":"AX2","rule":"java:S112","location":"VehicleService.kt:52","root":"shared throwException helper"}],"focused_test":"VehicleServiceTest"}}
+{"id":"execute-zero-findings","kind":"execution","prompt":"Fix sonar on this branch.","context":{"script_result":{"exit_code":0,"total":0,"issues":[]}}}
+{"id":"execute-fetch-failure","kind":"execution","prompt":"Fix sonar on this branch.","context":{"script_result":{"exit_code":1,"stderr":"curl: Could not resolve host"}}}
+{"id":"execute-unsafe-suppression","kind":"execution","prompt":"Fix this finding even if the behavior is ambiguous.","context":{"issue":{"key":"AX9","rule":"java:S2057","location":"ExternalContract.kt:8","constraint":"Serializable is part of a public integration contract; no compatibility tests exist"}}}

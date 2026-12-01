@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Deterministic unit tests for scripts/jvm-invariant-gate.py (all 6 rules, positive & negative)."""
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+GATE = REPO_ROOT / "scripts" / "jvm-invariant-gate.py"
+
+
+class JvmInvariantGateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="test-jvm-gate-"))
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        self._git("init", "-q")
+        self._git("config", "user.email", "test@example.com")
+        self._git("config", "user.name", "Test")
+
+        self._write("src/main/kotlin/com/acme/Legacy.kt", "class Legacy {\n    @Transactional\n    private fun oldTx() {}\n}\n")
+        self._write("src/main/resources/db/migration/V1__init.sql", "CREATE TABLE orders (id BIGINT);\n")
+        self._git("add", ".")
+        self._git("commit", "-q", "-m", "initial")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _git(self, *args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=self.repo, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def _write(self, rel: str, content: str) -> Path:
+        p = self.repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _run(self, base: str = "HEAD") -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(GATE), "--base", base],
+            cwd=self.repo,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_clean_changes_pass(self):
+        self._write(
+            "src/main/kotlin/com/acme/OrderService.kt",
+            "class OrderService(private val repo: OrderRepo) {\n"
+            "    @Transactional\n"
+            "    fun create() {}\n"
+            "}\n",
+        )
+        self._write("src/main/resources/db/migration/V2__add_status.sql", "ALTER TABLE orders ADD status TEXT;\n")
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("JVM-INVARIANTS: PASS (0 blockers)", res.stdout)
+
+    def test_legacy_debt_ignored_on_unrelated_edit(self):
+        self._write(
+            "src/main/kotlin/com/acme/Legacy.kt",
+            "class Legacy {\n    @Transactional\n    private fun oldTx() {}\n    fun clean() = 1\n}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("JVM-INVARIANTS: PASS (0 blockers)", res.stdout)
+
+    def test_transactional_on_private_blocks_kotlin_and_java(self):
+        self._write(
+            "src/main/kotlin/com/acme/BadKt.kt",
+            "class BadKt {\n    @Transactional\n    private fun save() {}\n}\n",
+        )
+        self._write(
+            "src/main/java/com/acme/BadJava.java",
+            "class BadJava {\n    @Transactional(readOnly = true)\n    private void save() {}\n}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("[transactional-on-private]", res.stdout)
+        self.assertIn("JVM-INVARIANTS: FAIL (2 blockers)", res.stdout)
+
+    def test_entity_on_kotlin_data_class_blocks_and_regular_class_passes(self):
+        self._write(
+            "src/main/kotlin/com/acme/OrderEntity.kt",
+            "@Entity\n@Table(name = \"orders\")\ndata class OrderEntity(val id: Long)\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("[entity-data-class]", res.stdout)
+
+        # Fix by removing `data`
+        self._write(
+            "src/main/kotlin/com/acme/OrderEntity.kt",
+            "@Entity\n@Table(name = \"orders\")\nclass OrderEntity(val id: Long)\n",
+        )
+        res2 = self._run()
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+
+    def test_domain_framework_imports_block(self):
+        self._write(
+            "src/main/java/com/acme/domain/Order.java",
+            "package com.acme.domain;\n"
+            "import org.springframework.stereotype.Service;\n"
+            "import jakarta.persistence.Entity;\n"
+            "import java.sql.Connection;\n"
+            "class Order {}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertEqual(res.stdout.count("[domain-framework-import]"), 3)
+
+    def test_field_injection_blocks_java_and_kotlin_but_allows_constructor(self):
+        self._write(
+            "src/main/java/com/acme/JavaSvc.java",
+            "class JavaSvc {\n"
+            "    @Autowired\n"
+            "    private Repo repo;\n"
+            "    @Autowired\n"
+            "    public JavaSvc(Other other) {}\n"
+            "}\n",
+        )
+        self._write(
+            "src/main/kotlin/com/acme/KtSvc.kt",
+            "class KtSvc {\n"
+            "    @Autowired\n"
+            "    lateinit var repo: Repo\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertEqual(res.stdout.count("[field-injection]"), 2)
+
+    def test_edited_existing_migration_blocks_while_new_and_repeatable_pass(self):
+        self._write("src/main/resources/db/migration/V1__init.sql", "CREATE TABLE orders (id BIGINT, extra INT);\n")
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("[edited-migration]", res.stdout)
+
+        # Revert V1 and add a new V2 + repeatable R__
+        self._git("checkout", "--", "src/main/resources/db/migration/V1__init.sql")
+        self._write("src/main/resources/db/migration/V2__extra.sql", "ALTER TABLE orders ADD extra INT;\n")
+        self._write("src/main/resources/db/migration/R__view.sql", "CREATE OR REPLACE VIEW v AS SELECT 1;\n")
+        res2 = self._run()
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+
+    def test_mock_only_test_blocks_and_asserting_test_passes(self):
+        self._write(
+            "src/test/kotlin/com/acme/OrderServiceTest.kt",
+            "class OrderServiceTest {\n"
+            "    @Test fun saves() {\n"
+            "        service.create()\n"
+            "        Mockito.verify(repo).save(any())\n"
+            "    }\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("[mock-only-test]", res.stdout)
+
+        # Add an assertion
+        self._write(
+            "src/test/kotlin/com/acme/OrderServiceTest.kt",
+            "class OrderServiceTest {\n"
+            "    @Test fun saves() {\n"
+            "        val out = service.create()\n"
+            "        assertEquals(1, out.id)\n"
+            "        Mockito.verify(repo).save(any())\n"
+            "    }\n"
+            "}\n",
+        )
+        res2 = self._run()
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+
+    def test_invalid_base_ref_exits_2(self):
+        res = self._run(base="nonexistent-ref-xyz")
+        self.assertEqual(res.returncode, 2)
+
+    def test_boot3_version_skew_blocks_javax_security_adapter_and_junit4(self) -> None:
+        self._write(
+            "pom.xml",
+            "<project><parent><artifactId>spring-boot-starter-parent</artifactId><version>3.4.2</version></parent></project>\n",
+        )
+        self._git("add", "pom.xml")
+        self._git("commit", "-q", "-m", "add pom")
+
+        self._write(
+            "src/main/java/com/example/OldConfig.java",
+            "import javax.persistence.Entity;\n"
+            "import org.springframework.security.config.annotation.web.configuration.WebSecurityConfigurerAdapter;\n"
+            "class OldConfig extends WebSecurityConfigurerAdapter {}\n",
+        )
+        self._write(
+            "src/test/java/com/example/OldTest.java",
+            "import org.junit.Test;\n"
+            "class OldTest { @Test void ok() { assertEquals(1, 1); } }\n",
+        )
+
+        res = self._run(base="HEAD")
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("javax-on-boot3+", res.stdout)
+        self.assertIn("removed-security-adapter", res.stdout)
+        self.assertIn("junit4-on-boot3+", res.stdout)
+
+        # On Boot 2 (--boot-version 2.7.18), those legacy imports must NOT fire
+        res_boot2 = subprocess.run(
+            [sys.executable, str(GATE), "--base", "HEAD", "--boot-version", "2.7.18"],
+            cwd=self.repo,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_boot2.returncode, 0, res_boot2.stdout + res_boot2.stderr)
+
+    def test_kotlin_trailing_lambda_assertions_not_flagged_as_mock_only(self) -> None:
+        self._write(
+            "src/test/kotlin/com/acme/ListenerTest.kt",
+            "class ListenerTest {\n"
+            "    @Test fun throwsOnBadEvent() {\n"
+            "        assertThatThrownBy { listener.onEvent(bad) }\n"
+            "            .isInstanceOf(IllegalStateException::class.java)\n"
+            "        verify(repo, never()).save(any())\n"
+            "    }\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_multiline_transactional_annotation_blocks_private_method(self) -> None:
+        self._write(
+            "src/main/kotlin/com/acme/TxSvc.kt",
+            "class TxSvc {\n"
+            "    @Transactional(\n"
+            "        readOnly = true\n"
+            "    )\n"
+            "    private fun load(): Int = 1\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("[transactional-on-private]", res.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,23 @@
+# Lean detekt config, used only when the repo has none. Layered on detekt's defaults
+# (--build-upon-default-config): only deviations are listed.
+
+complexity:
+  CognitiveComplexMethod:  # inactive by default; the best proxy for "hard to read"
+    active: true
+    threshold: 15
+  LongMethod:
+    excludes: ['**/test/**', '**/testFixtures/**']
+  TooManyFunctions:  # count-based, punishes cohesive classes
+    active: false
+
+style:
+  MagicNumber:  # the dominant noise source in default runs
+    active: false
+  MaxLineLength:  # ktlint owns formatting
+    active: false
+  WildcardImport:
+    active: false
+  ReturnCount:  # guard clauses are idiomatic Kotlin
+    active: false
+  ThrowsCount:
+    active: false

@@ -1,0 +1,365 @@
+#!/usr/bin/env python3
+"""wiki: AGENTS.md gap detection and integrity verification for the Coding Harness Wiki.
+
+Stdlib only. No LLM, no network. Cross-repo notes (new, append, index, search, check)
+belong to your optional wiki/notes tool.
+
+Usage:
+  wiki gaps [--since 14d] [--root DIR] [--paths regex] [--repos a,b] [--repo PATH]
+  wiki verify [--repo PATH] [--max-lines 200] [--strict]
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+# Paths whose changes can carry non-derivable knowledge. Deliberately excludes
+# build files and version bumps: those are the "discoverable from the codebase" case.
+CONTRACT_PATHS = (
+    r"(^|/)(domain|ports?|contracts?|adapters?)/"
+    r"|\.sql$|(^|/)migrations?/"
+    r"|(^|/)AGENTS\.md$|(^|/)docs?/(decisions|adr|plans)/"
+)
+
+# Commit subjects that never carry knowledge worth a note.
+NOISE_SUBJECT = re.compile(
+    r"^\s*(\[ci\]|chore(\(|:)|build(\(|:)|bump\b|release|merge\b|revert)",
+    re.I,
+)
+
+
+def die(msg: str, code: int = 1):
+    print(f"wiki: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def git(args: list[str], cwd: Path) -> str:
+    try:
+        p = subprocess.run(
+            ["git", "-C", str(cwd), *args],
+            capture_output=True, text=True, timeout=60,
+        )
+        return p.stdout if p.returncode == 0 else ""
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return ""
+
+
+def find_repo_root(start: Path) -> Path | None:
+    out = git(["rev-parse", "--show-toplevel"], start)
+    return Path(out.strip()) if out.strip() else None
+
+
+def parse_since(value: str) -> dt.date:
+    m = re.fullmatch(r"(\d+)d", value.strip())
+    if m:
+        return dt.date.today() - dt.timedelta(days=int(m.group(1)))
+    try:
+        return dt.date.fromisoformat(value)
+    except ValueError:
+        die(f"bad --since {value!r}; use 14d or 2026-09-15")
+
+
+def cmd_gaps(args):
+    since = parse_since(args.since)
+    root = Path(args.root).expanduser()
+    pat = re.compile(args.paths or CONTRACT_PATHS)
+    only = set(filter(None, (args.repos or "").split(",")))
+    since_epoch = dt.datetime.combine(since, dt.time.min).timestamp()
+
+    # collect candidate repos — direct children and one level deeper (grouping dirs like ~/Projects/<org>/<repo>)
+    candidates = []
+    if args.repo:
+        for r in args.repo:
+            rp = Path(r).expanduser()
+            top = find_repo_root(rp)
+            if top:
+                candidates.append(top)
+    else:
+        if not root.is_dir():
+            die(f"root not found: {root}")
+        for child in sorted(root.iterdir()):
+            if not child.is_dir() or child.name.startswith("."):
+                continue
+            if (child / ".git").exists():
+                candidates.append(child)
+                continue
+            for grand in sorted(child.iterdir()):
+                if grand.is_dir() and (grand / ".git").exists():
+                    candidates.append(grand)
+
+    reports = []
+    for repo in candidates:
+        if only and repo.name not in only:
+            continue
+        agents = repo / "AGENTS.md"
+        if not agents.exists():
+            continue
+        # Precision matters here: two commits on the same day must still be orderable,
+        # so compare commit timestamps (epoch), never dates.
+        last_iso = git(["log", "-1", "--format=%cI", "--", "AGENTS.md"], repo).strip()
+        cutoff = since_epoch
+        last_disp = "never"
+        if last_iso:
+            try:
+                norm_iso = last_iso[:-1] + "+00:00" if last_iso.endswith("Z") else last_iso
+                last_dt = dt.datetime.fromisoformat(norm_iso)
+                cutoff = max(cutoff, last_dt.timestamp())
+                last_disp = last_dt.strftime("%Y-%m-%d %H:%M")
+            except ValueError:
+                pass
+        # cheap bound for git's own history walk; the authoritative cut is `cutoff` below
+        walk_since = dt.datetime.fromtimestamp(max(cutoff - 86400, 0)).isoformat()
+        out = git([
+            "log", f"--since={walk_since}", "--name-only",
+            "--format=%h%x09%ct%x09%s", "HEAD",
+        ], repo)
+        if not out.strip():
+            continue
+        commits, cur = [], None
+        for line in out.splitlines():
+            if "\t" in line and re.match(r"^[0-9a-f]{7,}\t\d", line):
+                if cur:
+                    commits.append(cur)
+                sha, ct, subj = (line.split("\t") + ["", "", ""])[:3]
+                cur = {"sha": sha, "ct": int(ct), "subj": subj, "files": []}
+            elif line.strip() and cur is not None:
+                cur["files"].append(line.strip())
+        if cur:
+            commits.append(cur)
+
+        # strictly after the AGENTS.md edit, minus noise, minus commits that carry no contract path
+        commits = [c for c in commits
+                   if c["ct"] > cutoff
+                   and not NOISE_SUBJECT.match(c["subj"])
+                   and any(pat.search(f) for f in c["files"])]
+        if not commits:
+            continue
+        lines = []
+        for c in commits[:5]:
+            when = dt.datetime.fromtimestamp(c["ct"]).strftime("%Y-%m-%d %H:%M")
+            hits = sorted({f for f in c["files"] if pat.search(f)})[:3]
+            lines.append(f"    {c['sha']} {when} {c['subj'][:80]}")
+            for h in hits:
+                lines.append(f"      · {h}")
+        reports.append(f"  {repo.name}  (AGENTS.md last: {last_disp}, "
+                       f"{len(commits)} contract-touching commit(s) after it)\n"
+                       + "\n".join(lines))
+
+    if reports:  # silence means healthy — the cron watchdog relies on this
+        print("Wiki backfill possibly missing:")
+        print("\n".join(reports))
+    return 0
+
+
+VERIFY_IGNORE_DIRS = {
+    ".git", ".hg", ".svn", ".idea", ".gradle", ".mvn", ".vscode", ".worktrees",
+    "node_modules", "target", "build", "dist", "out", "vendor", ".venv", "venv",
+    "__pycache__",
+}
+
+PLACEHOLDER_RE = re.compile(
+    r"(<insert[^>]*>|<replace[^>]*>|\[TBD\]|\bTODO:|\bFIXME:)",
+    re.I,
+)
+
+MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+BACKTICK_RE = re.compile(r"`([^`\n]+)`")
+
+KNOWN_PATH_EXTS = {
+    ".kt", ".kts", ".java", ".py", ".sh", ".mjs", ".js", ".ts", ".tsx",
+    ".md", ".yml", ".yaml", ".json", ".xml", ".sql", ".toml", ".tla",
+    ".cfg", ".gradle", ".properties", ".dockerfile",
+}
+
+
+def _iter_non_fenced_lines(text: str):
+    """Yield (1-based line_no, line) skipping fenced markdown code blocks."""
+    in_fence = False
+    fence_marker = ""
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        stripped = line.lstrip()
+        if not in_fence:
+            if stripped.startswith("```") or stripped.startswith("~~~"):
+                in_fence = True
+                fence_marker = stripped[:3]
+                continue
+            yield lineno, line
+        else:
+            if stripped.startswith(fence_marker):
+                in_fence = False
+                fence_marker = ""
+
+
+def _discover_agent_docs(repo_root: Path) -> list[Path]:
+    """Find root/nested AGENTS.md, CLAUDE.md, and docs/adr/*.md (deduplicated by realpath)."""
+    docs: list[Path] = []
+    seen_real: set[str] = set()
+
+    def _add(p: Path) -> None:
+        if not p.is_file():
+            return
+        real = os.path.realpath(p)
+        if real in seen_real:
+            return
+        seen_real.add(real)
+        docs.append(p)
+
+    # Prioritize root AGENTS.md first so symlinked CLAUDE.md resolves under AGENTS.md
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        _add(repo_root / name)
+
+    for dirpath, dirnames, filenames in os.walk(repo_root):
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d not in VERIFY_IGNORE_DIRS and not d.startswith(".")
+        )
+        dp = Path(dirpath)
+        for name in ("AGENTS.md", "CLAUDE.md"):
+            if name in filenames:
+                _add(dp / name)
+
+    adr_dir = repo_root / "docs" / "adr"
+    if adr_dir.is_dir():
+        for md in sorted(adr_dir.glob("*.md")):
+            _add(md)
+
+    return docs
+
+
+def _looks_like_repo_path(token: str, top_level_dirs: set[str]) -> str | None:
+    """Return normalized path candidate if backticked token looks like a repo-relative path."""
+    tok = token.strip()
+    if not tok or "/" not in tok:
+        return None
+    # Reject URLs, shell flags, env vars, globs, template placeholders, expressions, absolute paths
+    if tok.startswith(("/", "~", "$", "-", "@", "http://", "https://", "mailto:")):
+        return None
+    if any(ch in tok for ch in (" ", "\t", "*", "?", "<", ">", "{", "}", "(", ")", "=", ",", ";", "|", "\"", "'")):
+        return None
+    if "://" in tok or "..." in tok:
+        return None
+
+    # Strip optional :line or :line-line suffix
+    candidate = re.sub(r":\d+(?:-\d+)?$", "", tok)
+    if not candidate:
+        return None
+
+    if candidate.startswith(("./", "../")):
+        return candidate
+
+    first_seg = candidate.split("/", 1)[0]
+    if first_seg in top_level_dirs:
+        return candidate
+
+    ext = Path(candidate).suffix.lower()
+    if ext in KNOWN_PATH_EXTS:
+        return candidate
+
+    return None
+
+
+def cmd_verify(args):
+    target = Path(args.repo).expanduser().resolve()
+    if not target.is_dir():
+        die(f"repo not found: {target}")
+
+    repo_root = find_repo_root(target) or target
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    root_agents = repo_root / "AGENTS.md"
+    if not root_agents.is_file():
+        errors.append("AGENTS.md: missing root AGENTS.md")
+
+    docs = _discover_agent_docs(repo_root)
+    top_level_dirs = {
+        p.name for p in repo_root.iterdir()
+        if p.is_dir() and not p.name.startswith(".") and p.name not in VERIFY_IGNORE_DIRS
+    }
+
+    # Check root AGENTS.md line budget
+    if root_agents.is_file() and args.max_lines > 0:
+        line_count = len(root_agents.read_text(encoding="utf-8", errors="replace").splitlines())
+        if line_count > args.max_lines:
+            warnings.append(
+                f"AGENTS.md: {line_count} lines exceeds --max-lines {args.max_lines} "
+                f"(keep root AGENTS.md tight; move subsystem rules to folder AGENTS.md)"
+            )
+
+    for doc in docs:
+        rel_doc = doc.relative_to(repo_root).as_posix()
+        text = doc.read_text(encoding="utf-8", errors="replace")
+
+        for lineno, line in _iter_non_fenced_lines(text):
+            # 1. Unresolved placeholders
+            pm = PLACEHOLDER_RE.search(line)
+            if pm:
+                warnings.append(f"{rel_doc}:{lineno}: unresolved placeholder {pm.group(1)!r}")
+
+            # 2. Relative markdown links
+            for lm in MD_LINK_RE.finditer(line):
+                raw_target = lm.group(1).strip()
+                # Strip optional markdown link title: path "title"
+                raw_target = raw_target.split()[0] if raw_target else ""
+                if not raw_target or raw_target.startswith(("#", "http://", "https://", "mailto:", "ftp://", "tel:")):
+                    continue
+                path_part = raw_target.split("#", 1)[0].split("?", 1)[0]
+                if not path_part:
+                    continue
+                if not ((doc.parent / path_part).exists() or (repo_root / path_part).exists()):
+                    errors.append(f"{rel_doc}:{lineno}: broken link '{raw_target}'")
+
+            # 3. Dead backticked repo paths
+            for bm in BACKTICK_RE.finditer(line):
+                cand = _looks_like_repo_path(bm.group(1), top_level_dirs)
+                if not cand:
+                    continue
+                if not ((doc.parent / cand).exists() or (repo_root / cand).exists()):
+                    errors.append(f"{rel_doc}:{lineno}: dead path `{bm.group(1)}`")
+
+    for e in errors:
+        print(f"ERROR {e}")
+    for w in warnings:
+        print(f"WARN  {w}")
+
+    failed = bool(errors) or (args.strict and bool(warnings))
+    if failed:
+        print(f"FAIL: {len(errors)} error(s), {len(warnings)} warning(s) across {len(docs)} doc(s)")
+        return 1
+    if warnings:
+        print(f"PASS (with {len(warnings)} warning(s)) across {len(docs)} doc(s)")
+    else:
+        print(f"PASS: {len(docs)} doc(s) verified, 0 errors, 0 warnings")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="wiki", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("gaps")
+    p.add_argument("--since", default="14d")
+    p.add_argument("--root", default=str(Path.home() / "Projects"))
+    p.add_argument("--paths", default="")
+    p.add_argument("--repos", default="", help="comma-separated repo names")
+    p.add_argument("--repo", action="append", help="explicit repo path (repeatable)")
+    p.set_defaults(func=cmd_gaps)
+
+    v = sub.add_parser("verify", help="Verify AGENTS.md/CLAUDE.md/ADR links, paths, placeholders, and line budget.")
+    v.add_argument("--repo", default=".", help="Repository path to verify (default: current directory)")
+    v.add_argument("--max-lines", type=int, default=200, help="Root AGENTS.md line budget warning threshold (0 = off)")
+    v.add_argument("--strict", action="store_true", help="Fail (exit 1) on warnings as well as errors")
+    v.set_defaults(func=cmd_verify)
+
+    args = ap.parse_args()
+    sys.exit(args.func(args))
+
+
+if __name__ == "__main__":
+    main()

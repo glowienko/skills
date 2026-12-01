@@ -1,0 +1,48 @@
+{
+  "name": "skills",
+  "version": "0.1.0",
+  "description": "Deterministic agent skills, fresh-context adversarial subagents, and static/test gates for Kotlin/Spring Boot, GitHub workflows, SonarQube, and Kubernetes/Argo CD.",
+  "author": {
+    "name": "glowienko",
+    "url": "https://github.com/glowienko"
+  },
+  "repository": "https://github.com/glowienko/skills",
+  "license": "MIT",
+  "keywords": [
+    "harness-engineering",
+    "java",
+    "kotlin",
+    "jvm",
+    "spring-boot",
+    "hexagonal-architecture",
+    "ddd",
+    "code-review",
+    "kubernetes",
+    "argocd",
+    "sonarqube",
+    "github"
+  ],
+  "skills": [
+    "./skills/jvm-spring-backend",
+    "./skills/jvm-implement",
+    "./skills/jvm-review",
+    "./skills/formal-verify",
+    "./skills/create-service-verifier",
+    "./skills/sharpen-problem",
+    "./skills/harden-harness",
+    "./skills/refine-plan",
+    "./skills/setup-agent-docs",
+    "./skills/maintain-agent-docs",
+    "./skills/story-workflow",
+    "./skills/pr-publish",
+    "./skills/gh-release-workflow",
+    "./skills/fix-sonar",
+    "./skills/k8s-kubectl",
+    "./skills/argocd-inspect",
+    "./skills/service-exposure-review"
+  ],
+  "agents": [
+    "./agents/jvm-reviewer.md",
+    "./agents/plan-refiner.md"
+  ]
+}

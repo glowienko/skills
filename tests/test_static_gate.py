@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Deterministic unit tests for scripts/static-gate.py (no real detekt/ktlint required)."""
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+STATIC_GATE = REPO_ROOT / "scripts" / "static-gate.py"
+
+
+def make_executable(path: Path, content: str) -> None:
+    path.write_text(content, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+FAKE_DETEKT = """#!/usr/bin/env python3
+import os, sys
+
+mode = os.environ.get("FAKE_DETEKT_MODE", "scan")
+if mode == "crash":
+    print("Internal detekt crash", file=sys.stderr)
+    sys.exit(1)
+
+files = []
+args = sys.argv[1:]
+for i, a in enumerate(args):
+    if a == "--input" and i + 1 < len(args):
+        files = [f for f in args[i + 1].split(",") if f]
+
+findings = []
+for rel in files:
+    if not os.path.isfile(rel):
+        continue
+    for lineno, line in enumerate(open(rel, encoding="utf-8"), 1):
+        if "LEGACY_COMPLEX" in line:
+            findings.append(f"{rel}:{lineno}:1: Method legacy is too complex (15/10). [CognitiveComplexMethod]")
+        if "NEW_COMPLEX" in line:
+            findings.append(f"{rel}:{lineno}:1: Method fresh is too complex (18/10). [CognitiveComplexMethod]")
+        if "MAGIC_NUM" in line:
+            findings.append(f"{rel}:{lineno}:1: Magic number 42. [MagicNumber]")
+
+for f in findings:
+    print(f)
+sys.exit(2 if findings else 0)
+"""
+
+FAKE_KTLINT = """#!/usr/bin/env python3
+import os, sys
+
+files = [a for a in sys.argv[1:] if not a.startswith("-")]
+findings = []
+for rel in files:
+    if not os.path.isfile(rel):
+        continue
+    for lineno, line in enumerate(open(rel, encoding="utf-8"), 1):
+        if "BAD_STYLE" in line:
+            findings.append(f"{rel}:{lineno}:1: Unexpected spacing (standard:no-multi-spaces)")
+
+for f in findings:
+    print(f)
+sys.exit(1 if findings else 0)
+"""
+
+
+class StaticGateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="test-static-gate-"))
+        self.repo = self.tmp / "repo"
+        self.bin_dir = self.tmp / "bin"
+        self.repo.mkdir()
+        self.bin_dir.mkdir()
+
+        make_executable(self.bin_dir / "detekt", FAKE_DETEKT)
+        make_executable(self.bin_dir / "ktlint", FAKE_KTLINT)
+
+        self._git("init", "-q")
+        self._git("config", "user.email", "test@example.com")
+        self._git("config", "user.name", "Test")
+
+        (self.repo / "src").mkdir()
+        (self.repo / "src" / "Service.kt").write_text(
+            "class Service {\n  fun legacy() { /* LEGACY_COMPLEX */ }\n}\n",
+            encoding="utf-8",
+        )
+        self._git("add", ".")
+        self._git("commit", "-q", "-m", "initial")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _git(self, *args: str) -> str:
+        p = subprocess.run(
+            ["git", *args], cwd=self.repo, check=True, capture_output=True, text=True
+        )
+        return p.stdout.strip()
+
+    def _run_gate(self, base="HEAD", extra_env=None, include_tools=True):
+        env = dict(os.environ)
+        if include_tools:
+            env["PATH"] = f"{self.bin_dir}:{env.get('PATH', '')}"
+        else:
+            # Strip any real detekt/ktlint by restricting PATH to minimal dirs without them
+            env["PATH"] = "/usr/bin:/bin"
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            [sys.executable, str(STATIC_GATE), "--base", base],
+            cwd=self.repo,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+    def test_no_kotlin_changes_passes(self):
+        res = self._run_gate()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("STATIC: PASS (no Kotlin files changed)", res.stdout)
+
+    def test_legacy_debt_ignored_on_unrelated_edit(self):
+        (self.repo / "src" / "Service.kt").write_text(
+            "class Service {\n  fun legacy() { /* LEGACY_COMPLEX */ }\n  fun clean() = 1\n}\n",
+            encoding="utf-8",
+        )
+        res = self._run_gate()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("STATIC: PASS (0 blockers, 0 warnings)", res.stdout)
+
+    def test_new_complexity_violation_blocks(self):
+        (self.repo / "src" / "Service.kt").write_text(
+            "class Service {\n  fun legacy() { /* LEGACY_COMPLEX */ }\n  fun fresh() { /* NEW_COMPLEX */ }\n}\n",
+            encoding="utf-8",
+        )
+        res = self._run_gate()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("BLOCKER detekt:", res.stdout)
+        self.assertIn("STATIC: FAIL (1 blockers, 0 warnings)", res.stdout)
+
+    def test_non_blocker_findings_are_warnings_and_pass(self):
+        (self.repo / "src" / "NewFile.kt").write_text(
+            "val x = 42 // MAGIC_NUM BAD_STYLE\n", encoding="utf-8"
+        )
+        res = self._run_gate()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("WARNING detekt:", res.stdout)
+        self.assertIn("WARNING ktlint:", res.stdout)
+        self.assertIn("STATIC: PASS (0 blockers, 2 warnings)", res.stdout)
+
+    def test_tool_crash_exits_2_never_silent_pass(self):
+        (self.repo / "src" / "NewFile.kt").write_text("val ok = 1\n", encoding="utf-8")
+        res = self._run_gate(extra_env={"FAKE_DETEKT_MODE": "crash"})
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("detekt failed", res.stderr)
+
+    def test_missing_tool_exits_2(self):
+        if shutil.which("detekt", path="/usr/bin:/bin"):
+            self.skipTest("detekt present in /usr/bin:/bin")
+        res = self._run_gate(include_tools=False)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("not on PATH", res.stderr)
+
+    def test_discovers_repo_detekt_config(self):
+        (self.repo / "detekt.yml").write_text("complexity:\n  active: true\n", encoding="utf-8")
+        (self.repo / "src" / "NewFile.kt").write_text("val ok = 1\n", encoding="utf-8")
+        res = self._run_gate()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("CONFIG: detekt repo (detekt.yml)", res.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

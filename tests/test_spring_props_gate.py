@@ -1,0 +1,440 @@
+"""Deterministic unit tests for scripts/spring-props-gate.py."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = REPO_ROOT / "scripts" / "spring-props-gate.py"
+
+SAMPLE_METADATA = {
+    "groups": [
+        {"name": "spring.datasource.hikari", "type": "com.zaxxer.hikari.HikariDataSource"},
+        {"name": "spring.jpa", "type": "org.springframework.boot.autoconfigure.orm.jpa.JpaProperties"},
+        {"name": "spring.data.redis", "type": "org.springframework.boot.autoconfigure.data.redis.RedisProperties"},
+        {"name": "server", "type": "org.springframework.boot.autoconfigure.web.ServerProperties"},
+        {"name": "logging", "type": "org.springframework.boot.context.logging.LoggingApplicationListener"},
+    ],
+    "properties": [
+        {"name": "spring.datasource.url", "type": "java.lang.String"},
+        {"name": "spring.datasource.password", "type": "java.lang.String"},
+        {"name": "spring.datasource.hikari.maximum-pool-size", "type": "java.lang.Integer"},
+        {"name": "spring.jpa.show-sql", "type": "java.lang.Boolean"},
+        {"name": "spring.jpa.properties", "type": "java.util.Map<java.lang.String,java.lang.String>"},
+        {"name": "spring.data.redis.host", "type": "java.lang.String"},
+        {
+            "name": "spring.redis.host",
+            "type": "java.lang.String",
+            "deprecated": True,
+            "deprecation": {"level": "error", "replacement": "spring.data.redis.host"},
+        },
+        {"name": "server.port", "type": "java.lang.Integer"},
+        {
+            "name": "server.max-http-header-size",
+            "type": "org.springframework.util.unit.DataSize",
+            "deprecated": True,
+            "deprecation": {"level": "warning", "replacement": "server.max-http-request-header-size"},
+        },
+        {"name": "logging.level", "type": "java.util.Map<java.lang.String,java.lang.String>"},
+    ],
+}
+
+
+def init_git_repo(root: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
+
+
+def git_commit_all(root: Path, msg: str) -> None:
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", msg], cwd=root, check=True)
+
+
+class SpringPropsGateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="spg-test-"))
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        init_git_repo(self.repo)
+        (self.repo / "README.md").write_text("init\n", encoding="utf-8")
+        git_commit_all(self.repo, "init")
+
+        self.meta_file = self.tmp / "spring-configuration-metadata.json"
+        self.meta_file.write_text(json.dumps(SAMPLE_METADATA), encoding="utf-8")
+
+    def run_gate(self, *extra_args: str) -> subprocess.CompletedProcess:
+        cmd = [sys.executable, str(SCRIPT), "--repo-root", str(self.repo), *extra_args]
+        return subprocess.run(cmd, capture_output=True, text=True)
+
+    def test_valid_yaml_relaxed_binding_map_prefixes_and_custom_namespaces_pass(self) -> None:
+        res_dir = self.repo / "src" / "main" / "resources"
+        res_dir.mkdir(parents=True)
+        (res_dir / "application.yml").write_text(
+            "server:\n"
+            "  port: 8080\n"
+            "spring:\n"
+            "  datasource:\n"
+            "    url: jdbc:postgresql://localhost/app\n"
+            "    hikari:\n"
+            "      maximumPoolSize: 20\n"
+            "  jpa:\n"
+            "    show-sql: false\n"
+            "    properties:\n"
+            "      hibernate.dialect: org.hibernate.dialect.PostgreSQLDialect\n"
+            "  cloud:\n"
+            "    openfeign:\n"
+            "      client:\n"
+            "        config: {}\n"
+            "logging:\n"
+            "  level:\n"
+            "    com.example.delivery: DEBUG\n"
+            "app:\n"
+            "  delivery:\n"
+            "    max-retries: 3\n",
+            encoding="utf-8",
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("SPRING-PROPS: PASS", proc.stdout)
+
+    def test_hallucinated_spring_property_blocks_with_suggestion(self) -> None:
+        res_dir = self.repo / "src" / "main" / "resources"
+        res_dir.mkdir(parents=True)
+        (res_dir / "application.yml").write_text(
+            "spring:\n"
+            "  datasource:\n"
+            "    hikari:\n"
+            "      max-pool-size: 20\n",
+            encoding="utf-8",
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("unknown-spring-property", proc.stdout)
+        self.assertIn("spring.datasource.hikari.maximum-pool-size", proc.stdout)
+
+    def test_error_deprecated_property_blocks_with_replacement(self) -> None:
+        res_dir = self.repo / "src" / "main" / "resources"
+        res_dir.mkdir(parents=True)
+        (res_dir / "application.properties").write_text(
+            "spring.redis.host=localhost\n",
+            encoding="utf-8",
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("deprecated-error-property", proc.stdout)
+        self.assertIn("spring.data.redis.host", proc.stdout)
+
+    def test_warning_deprecated_property_warns_and_passes(self) -> None:
+        res_dir = self.repo / "src" / "main" / "resources"
+        res_dir.mkdir(parents=True)
+        (res_dir / "application.yml").write_text(
+            "server:\n"
+            "  max-http-header-size: 16KB\n",
+            encoding="utf-8",
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("WARNING [deprecated-warning-property]", proc.stdout)
+        self.assertIn("server.max-http-request-header-size", proc.stdout)
+
+    def test_duplicate_yaml_key_blocks_while_multidoc_passes(self) -> None:
+        res_dir = self.repo / "src" / "main" / "resources"
+        res_dir.mkdir(parents=True)
+        (res_dir / "application.yml").write_text(
+            "spring:\n"
+            "  jpa:\n"
+            "    show-sql: false\n"
+            "spring:\n"
+            "  datasource:\n"
+            "    url: jdbc:h2:mem:test\n",
+            encoding="utf-8",
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("duplicate-yaml-key", proc.stdout)
+
+        # Multi-document YAML with --- resets scope and must pass
+        (res_dir / "application.yml").write_text(
+            "spring:\n"
+            "  jpa:\n"
+            "    show-sql: false\n"
+            "---\n"
+            "spring:\n"
+            "  datasource:\n"
+            "    url: jdbc:h2:mem:test\n",
+            encoding="utf-8",
+        )
+        proc2 = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
+
+    def test_legacy_debt_ignored_on_unrelated_edit(self) -> None:
+        res_dir = self.repo / "src" / "main" / "resources"
+        res_dir.mkdir(parents=True)
+        (res_dir / "application.yml").write_text(
+            "spring:\n"
+            "  datasource:\n"
+            "    hikari:\n"
+            "      max-pool-size: 10\n",
+            encoding="utf-8",
+        )
+        git_commit_all(self.repo, "legacy bad prop")
+
+        # Add a valid property without fixing the legacy one
+        (res_dir / "application.yml").write_text(
+            "spring:\n"
+            "  datasource:\n"
+            "    hikari:\n"
+            "      max-pool-size: 10\n"
+            "server:\n"
+            "  port: 8081\n",
+            encoding="utf-8",
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_jar_metadata_loading_and_strict_missing_metadata(self) -> None:
+        jar_path = self.tmp / "fake-boot.jar"
+        with zipfile.ZipFile(jar_path, "w") as zf:
+            zf.writestr("META-INF/spring-configuration-metadata.json", json.dumps(SAMPLE_METADATA))
+
+        res_dir = self.repo / "src" / "main" / "resources"
+        res_dir.mkdir(parents=True)
+        (res_dir / "application.yml").write_text("server:\n  bogus-key: 1\n", encoding="utf-8")
+
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(jar_path))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("unknown-spring-property", proc.stdout)
+
+        # --strict with no metadata available exits 2
+        proc_strict = self.run_gate("--base", "HEAD", "--boot-version", "99.99.99", "--strict")
+        self.assertEqual(proc_strict.returncode, 2, proc_strict.stdout + proc_strict.stderr)
+
+    def test_literal_secret_blocks_in_main_but_allows_placeholders_and_local_or_test(self) -> None:
+        main_res = self.repo / "src" / "main" / "resources"
+        test_res = self.repo / "src" / "test" / "resources"
+        main_res.mkdir(parents=True)
+        test_res.mkdir(parents=True)
+
+        # Safe: placeholders in main, literals in local/test
+        (main_res / "application.yml").write_text(
+            "spring:\n"
+            "  datasource:\n"
+            "    password: ${DB_PASSWORD}\n",
+            encoding="utf-8",
+        )
+        (main_res / "application-local.yml").write_text(
+            "spring:\n"
+            "  datasource:\n"
+            "    password: localdevpassword\n",
+            encoding="utf-8",
+        )
+        (test_res / "application.yml").write_text(
+            "spring:\n"
+            "  datasource:\n"
+            "    password: testpassword\n",
+            encoding="utf-8",
+        )
+        proc_ok = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc_ok.returncode, 0, proc_ok.stdout + proc_ok.stderr)
+
+        # Unsafe: literal secret in prod application.yml
+        (main_res / "application.yml").write_text(
+            "app:\n"
+            "  client-secret: super-secret-prod-value\n",
+            encoding="utf-8",
+        )
+        proc_fail = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc_fail.returncode, 1, proc_fail.stdout + proc_fail.stderr)
+        self.assertIn("literal-secret-in-config", proc_fail.stdout)
+
+    def test_spring_value_annotation_validated_in_java_and_kotlin(self) -> None:
+        src = self.repo / "src" / "main" / "kotlin" / "com" / "example"
+        src.mkdir(parents=True)
+        (src / "Cfg.kt").write_text(
+            'class Cfg(\n'
+            '  @Value("\\${spring.datasource.hikari.maximum-pool-size:10}") val ok: Int,\n'
+            '  @Value("\\${app.custom.flag:true}") val custom: Boolean,\n'
+            '  @Value("\\${spring.datasource.hikari.max-pool-size:10}") val bad: Int,\n'
+            '  @Value("\\${spring.redis.host:localhost}") val removed: String,\n'
+            ')\n',
+            encoding="utf-8",
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("unknown-spring-value-property", proc.stdout)
+        self.assertIn("deprecated-error-value-property", proc.stdout)
+        self.assertNotIn("maximum-pool-size", proc.stdout.split("did you mean")[0])
+
+    def test_repo_configuration_properties_prefix_is_recognized(self) -> None:
+        cfg_src = self.repo / "src" / "main" / "kotlin" / "com" / "example"
+        cfg_src.mkdir(parents=True)
+        (cfg_src / "DataSourceConfig.kt").write_text(
+            '@ConfigurationProperties("spring.datasource.postgres")\n'
+            "class PostgresDataSourceConfig\n",
+            encoding="utf-8",
+        )
+        res = self.repo / "src" / "main" / "resources"
+        res.mkdir(parents=True)
+        (res / "application.yml").write_text(
+            "spring:\n"
+            "  datasource:\n"
+            "    postgres:\n"
+            "      jdbc-url: ${POSTGRES_URL}\n",
+            encoding="utf-8",
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_yaml_list_quoted_scalar_with_colon_does_not_false_positive(self) -> None:
+        res = self.repo / "src" / "main" / "resources"
+        res.mkdir(parents=True)
+        (res / "application-prd.yml").write_text(
+            "spring:\n"
+            "  config:\n"
+            "    import:\n"
+            '      - "file:/etc/secrets/app.properties"\n'
+            "      - optional:configtree:/etc/config/\n",
+            encoding="utf-8",
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_yaml_list_of_objects_and_bracketed_map_keys_no_false_duplicates(self) -> None:
+        res = self.repo / "src" / "main" / "resources"
+        res.mkdir(parents=True)
+        (res / "application.yml").write_text(
+            "app:\n"
+            "  batches:\n"
+            "    - batch: PO\n"
+            "      start-hour: 7\n"
+            "    - batch: PA\n"
+            "      start-hour: 13\n"
+            "  metrics:\n"
+            '    "[http.server.requests]": true\n'
+            '    "[packaging.client.requests]": true\n'
+            "  script: |\n"
+            "    key: value\n"
+            "    key: value2\n",
+            encoding="utf-8",
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_conditional_on_property_and_modular_umbrellas(self) -> None:
+        # Metadata owns management.health.db.enabled and spring.jpa.open-in-view,
+        # NOT management.health.circuitbreakers or spring.jpa.hibernate
+        modular_meta = self.tmp / "modular-meta.json"
+        modular_meta.write_text(
+            json.dumps(
+                {
+                    "properties": [
+                        {"name": "management.health.db.enabled", "type": "java.lang.Boolean"},
+                        {"name": "spring.jpa.open-in-view", "type": "java.lang.Boolean"},
+                        {"name": "spring.mongodb.uri", "type": "java.lang.String"},
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        src = self.repo / "src" / "main" / "kotlin" / "com" / "example"
+        src.mkdir(parents=True)
+        (src / "MongoCfg.kt").write_text(
+            '@ConditionalOnProperty("spring.mongodb.enabled", havingValue = "true")\n'
+            "class MongoCfg\n",
+            encoding="utf-8",
+        )
+        res = self.repo / "src" / "main" / "resources"
+        res.mkdir(parents=True)
+        (res / "application.yml").write_text(
+            "spring:\n"
+            "  mongodb:\n"
+            "    enabled: true\n"
+            "  jpa:\n"
+            "    hibernate:\n"
+            "      ddl-auto: none\n"
+            "management:\n"
+            "  health:\n"
+            "    circuitbreakers:\n"
+            "      enabled: true\n"
+            "  endpoints:\n"
+            "    web:\n"
+            "      exposure:\n"
+            "        include: health\n",
+            encoding="utf-8",
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(modular_meta))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_masked_placeholder_secrets_and_skip_dirs(self) -> None:
+        res = self.repo / "src" / "main" / "resources"
+        res.mkdir(parents=True)
+        (res / "application.yml").write_text(
+            "app:\n"
+            "  api-key: '***'\n"
+            "  client-secret: <REDACTED>\n"
+            "  password: __DB_PASSWORD__\n",
+            encoding="utf-8",
+        )
+        # Files in .claude/ and .scratch/ must be ignored under --all
+        scratch_cfg = self.repo / ".scratch" / "application.yaml"
+        scratch_cfg.parent.mkdir(parents=True)
+        scratch_cfg.write_text("server:\n  bogus: 1\n  bogus: 2\n", encoding="utf-8")
+        claude_cfg = self.repo / ".claude" / "worktrees" / "wt" / "src" / "main" / "resources" / "application.yml"
+        claude_cfg.parent.mkdir(parents=True)
+        claude_cfg.write_text("server:\n  bogus: 1\n  bogus: 2\n", encoding="utf-8")
+
+        proc = self.run_gate("--all", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_parent_pom_same_minor_fallback_in_m2(self) -> None:
+        fake_home = self.tmp / "fake-home"
+        m2_parent = (
+            fake_home
+            / ".m2"
+            / "repository"
+            / "com"
+            / "acme"
+            / "acme-parent"
+            / "2026.4.3"
+            / "acme-parent-2026.4.3.pom"
+        )
+        m2_parent.parent.mkdir(parents=True)
+        m2_parent.write_text(
+            "<project><parent>"
+            "<groupId>org.springframework.boot</groupId>"
+            "<artifactId>spring-boot-starter-parent</artifactId>"
+            "<version>4.1.2</version>"
+            "</parent></project>\n",
+            encoding="utf-8",
+        )
+        (self.repo / "pom.xml").write_text(
+            "<project><parent>"
+            "<groupId>com.acme</groupId>"
+            "<artifactId>acme-parent</artifactId>"
+            "<version>2026.4.4</version>"
+            "</parent></project>\n",
+            encoding="utf-8",
+        )
+        res = self.repo / "src" / "main" / "resources"
+        res.mkdir(parents=True)
+        (res / "application.yml").write_text("server:\n  port: 8080\n", encoding="utf-8")
+
+        env = dict(os.environ, HOME=str(fake_home))
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), "--all"],
+            cwd=str(self.repo),
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Boot 4.1.2", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

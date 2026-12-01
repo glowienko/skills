@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""
+test-proof.py: Parse Maven Surefire/Failsafe and Gradle JUnit XML test reports,
+verify freshness against source files, and emit a deterministic proof block.
+
+Usage: test-proof.py [--root DIR] [--allow-skipped]
+
+Scans:
+  - Maven:  **/target/*-reports/TEST-*.xml
+  - Gradle: **/build/test-results/**/TEST-*.xml
+
+Output:
+  TESTS: <N> passed, <F> failed, <S> skipped | fresh: <yes|no> | sha: <head>
+
+Exit codes:
+  0  PASS (tests > 0, failures == 0, errors == 0, skipped == 0 [unless --allow-skipped], fresh)
+  1  FAIL (test failure/error, skipped tests, zero tests, or stale reports)
+  2  ERROR (no reports found, malformed XML, or invalid path)
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+SKIP_DIRS = {".git", "target", "build", "node_modules", ".idea", ".gradle", ".scratch", "out", ".mvn"}
+BUILD_FILES = {"pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"}
+SOURCE_EXTS = {".java", ".kt", ".kts", ".groovy", ".scala"}
+
+
+def find_reports(root: Path) -> list[Path]:
+    """Find Surefire/Failsafe and Gradle JUnit XML report files."""
+    reports: set[Path] = set()
+    for dirpath, dirnames, filenames in os.walk(root):
+        p = Path(dirpath)
+        rel_parts = p.relative_to(root).parts
+        # Prune heavy compiled output directories inside target/ and build/
+        if rel_parts and rel_parts[-1] == "target":
+            dirnames[:] = sorted(d for d in dirnames if d.endswith("-reports"))
+        elif rel_parts and rel_parts[-1] == "build":
+            dirnames[:] = sorted(d for d in dirnames if d == "test-results")
+        else:
+            dirnames[:] = sorted(
+                d for d in dirnames if d not in {".git", "node_modules", ".idea", ".gradle", ".scratch", ".claude", ".worktrees"}
+            )
+        is_maven_report = (
+            len(rel_parts) >= 2
+            and rel_parts[-2] == "target"
+            and rel_parts[-1].endswith("-reports")
+        )
+        is_gradle_report = False
+        for i in range(len(rel_parts) - 1):
+            if rel_parts[i] == "build" and rel_parts[i + 1] == "test-results":
+                is_gradle_report = True
+                break
+        if not (is_maven_report or is_gradle_report):
+            continue
+        for fname in sorted(filenames):
+            if fname.startswith("TEST-") and fname.endswith(".xml"):
+                reports.add(p / fname)
+    return sorted(reports)
+
+
+def newest_source_file(root: Path) -> tuple[float, Path | None]:
+    """Return (mtime, path) of the newest source or build-config file under root."""
+    newest_mtime = 0.0
+    newest_path: Path | None = None
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        p = Path(dirpath)
+        rel_parts = p.relative_to(root).parts
+        in_src = "src" in rel_parts
+        for fname in filenames:
+            fpath = p / fname
+            if in_src or fname in BUILD_FILES or fpath.suffix in SOURCE_EXTS:
+                try:
+                    mtime = fpath.stat().st_mtime
+                except OSError:
+                    continue
+                if mtime > newest_mtime:
+                    newest_mtime = mtime
+                    newest_path = fpath
+    return newest_mtime, newest_path
+
+
+def git_head_sha(root: Path) -> str:
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return res.stdout.strip() or "unknown"
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return "unknown"
+
+
+def parse_report(xml_path: Path) -> tuple[int, int, int, int, list[str]]:
+    """Return (tests, failures, errors, skipped, failing_cases) from a JUnit XML file."""
+    tree = ET.parse(xml_path)
+    root = tree.getroot()
+    if root.tag == "testsuite":
+        suites = [root]
+    elif root.tag == "testsuites":
+        suites = list(root.findall("testsuite"))
+    else:
+        raise ValueError(f"unexpected root element <{root.tag}>")
+
+    tests = failures = errors = skipped = 0
+    failing_cases: list[str] = []
+    for suite in suites:
+        tests += int(suite.attrib.get("tests") or 0)
+        failures += int(suite.attrib.get("failures") or 0)
+        errors += int(suite.attrib.get("errors") or 0)
+        skipped += int(suite.attrib.get("skipped") or suite.attrib.get("ignored") or 0)
+        for tc in suite.findall("testcase"):
+            fail_el = tc.find("failure")
+            err_el = tc.find("error")
+            if fail_el is not None or err_el is not None:
+                cls = tc.attrib.get("classname", "")
+                name = tc.attrib.get("name", "")
+                kind = "ERROR" if err_el is not None else "FAIL"
+                el = err_el if err_el is not None else fail_el
+                msg = (el.attrib.get("message") or "").splitlines()[0] if el is not None else ""
+                label = f"{cls}#{name}" if cls else name
+                failing_cases.append(f"{kind}: {label}" + (f" — {msg}" if msg else ""))
+    return tests, failures, errors, skipped, failing_cases
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--root", default=".", help="Project root to scan (default: current directory)")
+    ap.add_argument("--allow-skipped", action="store_true", help="Allow skipped tests without failing")
+    args = ap.parse_args()
+
+    root = Path(args.root).resolve()
+    if not root.is_dir():
+        print(f"ERROR: root directory does not exist: {root}", file=sys.stderr)
+        return 2
+
+    reports = find_reports(root)
+    if not reports:
+        print(
+            "ERROR: no JUnit XML reports found (checked target/*-reports/TEST-*.xml and build/test-results/**/TEST-*.xml)",
+            file=sys.stderr,
+        )
+        return 2
+
+    total_tests = total_failures = total_errors = total_skipped = 0
+    all_failing: list[str] = []
+    oldest_report_mtime = float("inf")
+    oldest_report: Path | None = None
+
+    for rpt in reports:
+        try:
+            t, f, e, s, failing = parse_report(rpt)
+        except (ET.ParseError, ValueError, OSError) as exc:
+            print(f"ERROR: failed to parse {rpt}: {exc}", file=sys.stderr)
+            return 2
+        total_tests += t
+        total_failures += f
+        total_errors += e
+        total_skipped += s
+        all_failing.extend(failing)
+        mtime = rpt.stat().st_mtime
+        if mtime < oldest_report_mtime:
+            oldest_report_mtime = mtime
+            oldest_report = rpt
+
+    newest_src_mtime, newest_src = newest_source_file(root)
+    fresh = True
+    if newest_src is not None and oldest_report_mtime <= newest_src_mtime:
+        fresh = False
+
+    failed = total_failures + total_errors
+    passed = max(0, total_tests - failed - total_skipped)
+    sha = git_head_sha(root)
+
+    for case in all_failing:
+        print(case)
+    if not fresh and newest_src is not None and oldest_report is not None:
+        print(
+            f"STALE: {newest_src.relative_to(root)} is newer than {oldest_report.relative_to(root)}",
+            file=sys.stderr,
+        )
+
+    print(
+        f"TESTS: {passed} passed, {failed} failed, {total_skipped} skipped"
+        f" | fresh: {'yes' if fresh else 'no'} | sha: {sha}"
+    )
+
+    if not fresh:
+        return 1
+    if total_tests == 0:
+        print("ERROR: test reports contain 0 executed tests", file=sys.stderr)
+        return 1
+    if failed > 0:
+        return 1
+    if total_skipped > 0 and not args.allow_skipped:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
