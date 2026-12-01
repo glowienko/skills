@@ -59,6 +59,24 @@ for md in list(root.glob("skills/*/SKILL.md")) + list(root.glob("agents/*.md")):
 
 print("ok - manifests and frontmatter valid")
 PY
+if command -v ruby >/dev/null 2>&1; then
+  ruby -ryaml -e '
+    files = (Dir.glob("skills/*/SKILL.md") + Dir.glob("agents/*.md")).sort
+    files.each do |f|
+      raw = File.read(f)
+      fm = raw[/\A---\r?\n(.*?)\r?\n---(?:\r?\n|\z)/m, 1]
+      raise "#{f}: missing frontmatter" unless fm
+      data = YAML.safe_load(fm)
+      raise "#{f}: frontmatter must parse as a YAML mapping" unless data.is_a?(Hash)
+      %w[name description compatibility argument-hint].each do |k|
+        if data.key?(k) && !data[k].is_a?(String)
+          raise "#{f}: frontmatter `#{k}` parsed as #{data[k].class}, expected String"
+        end
+      end
+    end
+    puts "ok - strict YAML parser (ruby/libyaml) validated #{files.size} frontmatter files"
+  '
+fi
 
 echo "== 4. Unit tests: fix-sonar =="
 ./skills/fix-sonar/tests/test-skill.sh

@@ -2,7 +2,7 @@
 name: harden-harness
 description: Converts bugs, review findings, or session friction into permanent mechanical guardrails with red/green proof and routes durable (over 6 months) learnings to their single source of truth (AGENTS.md or exact SKILL.md).
 disable-model-invocation: true
-argument-hint: [correct <failure> | reflect [focus area]]
+argument-hint: '[correct <failure> | reflect [focus area]]'
 ---
 
 # Harden Harness

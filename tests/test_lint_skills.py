@@ -152,6 +152,117 @@ class LintSkillsTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("hardcoded install path", res.stdout)
 
+    def test_unquoted_bracket_in_argument_hint_fails(self):
+        self._write(
+            "skills/demo-skill/SKILL.md",
+            "---\n"
+            "name: demo-skill\n"
+            "description: Valid description.\n"
+            "argument-hint: [correct <failure> | reflect [focus area]]\n"
+            "---\nBody\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("reserved indicator `[`", res.stdout)
+
+    def test_unquoted_flow_sequence_in_argument_hint_fails(self):
+        self._write(
+            "skills/demo-skill/SKILL.md",
+            "---\n"
+            "name: demo-skill\n"
+            "description: Valid description.\n"
+            "argument-hint: [gaps | verify | adrs]\n"
+            "---\nBody\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("reserved indicator `[`", res.stdout)
+
+    def test_unquoted_colon_space_in_description_fails(self):
+        self._write(
+            "skills/demo-skill/SKILL.md",
+            "---\n"
+            "name: demo-skill\n"
+            "description: Maintains memory: enforces write-back contract.\n"
+            "---\nBody\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("contains `: ` or trailing `:`", res.stdout)
+
+    def test_quoted_colon_and_brackets_pass(self):
+        self._write(
+            "skills/demo-skill/SKILL.md",
+            "---\n"
+            "name: demo-skill\n"
+            'description: "Maintains memory: enforces write-back contract."\n'
+            "disable-model-invocation: true\n"
+            "argument-hint: '[gaps | verify | adrs]'\n"
+            "---\nBody\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_block_scalar_description_with_colon_passes(self):
+        self._write(
+            "skills/demo-skill/SKILL.md",
+            "---\n"
+            "name: demo-skill\n"
+            "description: >-\n"
+            "  Maintains memory: enforces write-back contract.\n"
+            "---\nBody\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_unquoted_inline_comment_fails(self):
+        self._write(
+            "skills/demo-skill/SKILL.md",
+            "---\n"
+            "name: demo-skill\n"
+            "description: Handles issues #1 and #2.\n"
+            "---\nBody\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("inline comment", res.stdout)
+
+    def test_unterminated_quote_fails(self):
+        self._write(
+            "skills/demo-skill/SKILL.md",
+            '---\nname: demo-skill\ndescription: "unterminated\n---\nBody\n',
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("unterminated double-quoted", res.stdout)
+
+    def test_duplicate_frontmatter_key_fails(self):
+        self._write(
+            "skills/demo-skill/SKILL.md",
+            "---\nname: demo-skill\ndescription: First.\ndescription: Second.\n---\nBody\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("duplicate key `description`", res.stdout)
+
+    def test_invalid_boolean_field_fails(self):
+        self._write(
+            "skills/demo-skill/SKILL.md",
+            "---\nname: demo-skill\ndescription: Desc.\ndisable-model-invocation: maybe\n---\nBody\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("must be YAML boolean", res.stdout)
+
+    def test_invalid_agent_frontmatter_fails(self):
+        self._write(
+            "agents/reviewer.md",
+            "---\nname: reviewer\ndescription: Reviews code: finds bugs.\n---\nPrompt\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("agents/reviewer.md", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

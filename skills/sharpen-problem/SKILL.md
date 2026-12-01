@@ -1,8 +1,8 @@
 ---
 name: sharpen-problem
-description: Shapes a fuzzy, stuck, or underspecified problem before planning or coding: reframes into canonical domain terms with verified citations (Mode A) and sharpens scope, primary sources, exact commands, and a binary correctness oracle (Mode B).
+description: "Shapes a fuzzy, stuck, or underspecified problem before planning or coding: reframes into canonical domain terms with verified citations (Mode A) and sharpens scope, primary sources, exact commands, and a binary correctness oracle (Mode B)."
 disable-model-invocation: true
-argument-hint: [reframe|sharpen] <problem statement, ticket, or design question>
+argument-hint: '[reframe|sharpen] <problem statement, ticket, or design question>'
 ---
 
 # Sharpen Problem

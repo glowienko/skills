@@ -1,8 +1,8 @@
 ---
 name: maintain-agent-docs
-description: Maintains AGENTS.md and architectural memory: enforces the non-derivable write-back contract, detects AGENTS.md drift (wiki gaps), verifies links and line budgets (wiki verify), and loads all docs/adr/ decisions (list-adrs.sh).
+description: "Maintains AGENTS.md and architectural memory: enforces the non-derivable write-back contract, detects AGENTS.md drift (wiki gaps), verifies links and line budgets (wiki verify), and loads all docs/adr/ decisions (list-adrs.sh)."
 disable-model-invocation: true
-argument-hint: [gaps | verify | adrs | write-back fact]
+argument-hint: '[gaps | verify | adrs | write-back fact]'
 ---
 
 # Maintain Agent Docs
