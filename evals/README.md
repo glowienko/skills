@@ -100,5 +100,5 @@ Run `python3 evals/run-evals.py --help` for all CLI flags (`--provider claude-cl
 
 ## Further Reading
 
-- **[EVALS-PLAN.md](EVALS-PLAN.md)** — Design principles, transcript-audit findings, and Phases 2–5 roadmap.
 - **[../tests/test_evals.py](../tests/test_evals.py)** — 28 offline regression tests covering metrics math, negation-aware graders, redaction idempotency, schema validation, retry deadlines, and frontmatter parity.
+- **[results/](results/)** — Committed JSON scorecards and the visual assessment graphic.
