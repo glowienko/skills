@@ -20,7 +20,9 @@ python3 -B -m py_compile \
   skills/maintain-agent-docs/scripts/wiki \
   skills/setup-agent-docs/scripts/init-agent-repo.py \
   skills/formal-verify/scripts/tlc-to-mermaid.py \
+  evals/run-evals.py \
   tests/lint-skills.py \
+  tests/test_evals.py \
   tests/test_static_gate.py \
   tests/test_test_proof.py \
   tests/test_jvm_invariant_gate.py \
@@ -128,6 +130,11 @@ python3 -B -m unittest -v tests/test_init_agent_repo.py
 
 echo "== 20. Unit tests: spring-props-gate.py =="
 python3 -B -m unittest -v tests/test_spring_props_gate.py
+
+echo "== 21. Unit tests: evals harness (offline mock) =="
+python3 -B -m unittest -v tests/test_evals.py
+python3 -B evals/run-evals.py --provider mock --suite all --trials 3 >/dev/null
+echo "ok - evals/run-evals.py mock smoke passed"
 
 echo ""
 echo "ALL CHECKS PASSED"
