@@ -197,7 +197,29 @@ Run the full deterministic test suite (no network calls, no live tools required)
 npm test
 ```
 
-Covers shell syntax (`bash -n`), Python compilation, JSON/frontmatter validation, skill hygiene (`lint-skills.py`), and offline unit tests for `test-proof.py`, `jvm-invariant-gate.py`, `evidence-log.sh`, `verify-drift.sh`, `tlc-to-mermaid.py`, `static-gate.py`, `pr-review.py`, `pr-publish.sh`, `pr-ci-watch.sh`, `build-commands.sh`, `maintain-agent-docs`, `fix-sonar`, and the `npx` CLI.
+Covers shell syntax (`bash -n`), Python compilation, JSON/frontmatter validation, skill hygiene (`lint-skills.py`), and offline unit tests for `test-proof.py`, `jvm-invariant-gate.py`, `evidence-log.sh`, `verify-drift.sh`, `tlc-to-mermaid.py`, `static-gate.py`, `pr-review.py`, `pr-publish.sh`, `pr-ci-watch.sh`, `build-commands.sh`, `maintain-agent-docs`, `fix-sonar`, the `npx` CLI, and `evals/run-evals.py`.
+
+## Evals
+
+Deterministic-graded LLM judgment evals (`evals/`) measure what unit tests cannot: live skill routing across all 18 `skills/*/SKILL.md` descriptions (`evals/routing/{train,holdout}.jsonl`, 70/30 split including sibling disambiguation and negative non-triggers), adversarial `jvm-reviewer` sycophancy & proof-gate resistance, `handover-to-review` fidelity & secret redaction (`evals/execution/cases.jsonl`), and `skills/fix-sonar/evals/cases.jsonl` compatibility. Cases are split into `regression` (CI blocker) and `capability` (hard hill-climb) tiers.
+
+The stdlib-only runner (`evals/run-evals.py`, Python 3.9+, zero `pip` deps) supports `hermes-cli`, `claude-cli`, and offline `mock` providers and computes `pass@k`, `pass^k`, routing precision/recall/`TPR`/`TNR`/confusion pairs, prompt-cache hit ratio, tokens per accepted case, and scorecard diffs (`--compare`):
+
+```bash
+# Offline CI / smoke run (zero network calls)
+python3 evals/run-evals.py --provider mock --suite all --trials 3
+
+# Live benchmark via local Hermes Agent (saves JSON scorecard under evals/results/)
+python3 evals/run-evals.py --provider hermes-cli --reasoning low --suite all --trials 3 --out evals/results/baseline-hermes.json
+
+# With-skill vs. no-skill baseline A/B comparison, tier filter, or scorecard diff
+python3 evals/run-evals.py --provider hermes-cli --reasoning low --suite execution --trials 3 --baseline --out evals/results/exec-ab-hermes.json
+python3 evals/run-evals.py --provider hermes-cli --suite routing --split holdout --tier regression --trials 3
+# Compare two scorecards (one diff per lever; exits 1 on regressions)
+python3 evals/run-evals.py --compare evals/results/before.json evals/results/after.json
+```
+
+See [evals/README.md](evals/README.md) for the visual eval assessment, suite breakdown, and metrics guide.
 
 ## License
 

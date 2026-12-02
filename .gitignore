@@ -3,3 +3,4 @@ __pycache__/
 .DS_Store
 .sonar-token
 .scratch/
+evals/EVALS-PLAN.md
