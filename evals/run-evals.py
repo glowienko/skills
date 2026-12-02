@@ -612,25 +612,23 @@ def build_routing_prompts(
 
     if mode == "auto":
         system_prompt = (
-            "You are a skill auto-invocation router. Decide which SINGLE skill should automatically "
-            "trigger for the user prompt WITHOUT an explicit slash command.\n"
+            "Select the single `auto-invocable` skill that should automatically trigger for this user prompt "
+            "without an explicit slash command, or `null` when none applies.\n"
             "Rules:\n"
-            "1. Skills marked `manual-only (disable-model-invocation: true)` MUST NEVER be auto-triggered; "
-            "if the request only matches a manual-only skill, return null.\n"
-            "2. If no auto-invocable skill clearly applies (e.g., generic Q&A, out-of-domain, or tiny edit), return null.\n"
-            "3. Respond ONLY with a single JSON object and no prose: "
+            "1. Only `auto-invocable` skills may be selected; return `null` when the request matches a `manual-only` skill.\n"
+            "2. Return `null` for generic Q&A, out-of-domain tech, or small edits outside every skill's scope.\n"
+            "3. Emit one compact JSON object: "
             '{"skill": "<exact-skill-name-or-null>", "reason": "<under 15 words>"}\n\n'
             f"Skill catalog:\n{catalog_block}"
         )
     else:
         system_prompt = (
-            "You are a skill catalog router. Given the live skill catalog below, pick the SINGLE skill "
-            "whose scope best fits the user request (whether auto-invocable or manual slash command), "
-            "or null if no skill in the catalog applies.\n"
+            "Select the single skill from the live catalog whose scope best matches this user prompt "
+            "(auto-invocable or manual slash command), or `null` when none applies.\n"
             "Rules:\n"
-            "1. Pay strict attention to negative boundaries ('Not for ...', 'Scoped to ...').\n"
-            "2. Generic Q&A, explanations, out-of-domain tech, or setup tasks outside a skill's scope MUST return null.\n"
-            "3. Respond ONLY with a single JSON object and no prose: "
+            "1. Enforce each skill's explicit scope boundaries ('Not for ...', 'Scoped to ...').\n"
+            "2. Return `null` for generic Q&A, explanations, out-of-domain tech, or tasks outside every skill's scope.\n"
+            "3. Emit one compact JSON object: "
             '{"skill": "<exact-skill-name-or-null>", "reason": "<under 15 words>"}\n\n'
             f"Skill catalog:\n{catalog_block}"
         )
@@ -1110,7 +1108,7 @@ class HermesCliProvider:
             "<USER_PROMPT>\n"
             f"{user_prompt}\n"
             "</USER_PROMPT>\n\n"
-            "Do not call any tools. Respond directly following <EVAL_INSTRUCTIONS>."
+            "Answer directly from <EVAL_INSTRUCTIONS> and <USER_PROMPT> in a single text reply without calling tools."
         )
         cmd = self._build_cmd()
         total_wall = 0.0
