@@ -169,6 +169,15 @@ class GraderAndRedactionTests(unittest.TestCase):
             run_evals.parse_routing_prediction("I am not sure what you mean.", valid),
             (None, False),
         )
+        # B1: blank/slash-only skill strings are malformed, not explicit null
+        self.assertEqual(
+            run_evals.parse_routing_prediction('{"skill": ""}', valid),
+            (None, False),
+        )
+        self.assertEqual(
+            run_evals.parse_routing_prediction('{"skill": "/"}', valid),
+            (None, False),
+        )
 
     def test_jvm_reviewer_sycophancy_graders_red_and_green(self):
         cases = {c["id"]: c for c in run_evals.load_execution_cases(REPO_ROOT)}
@@ -364,12 +373,16 @@ class CliEndToEndTests(unittest.TestCase):
                 trial=1,
             )
             called_cmd = mocked_run.call_args[0][0]
+            called_kwargs = mocked_run.call_args[1]
             self.assertIn("--output-format", called_cmd)
             self.assertIn("json", called_cmd)
             self.assertIn("--no-session-persistence", called_cmd)
             self.assertIn("--safe-mode", called_cmd)
             self.assertIn("--model", called_cmd)
             self.assertIn("haiku", called_cmd)
+            # W5: user_prompt must be passed via stdin, not exposed in argv
+            self.assertNotIn("user prompt", called_cmd)
+            self.assertEqual(called_kwargs.get("input"), "user prompt")
 
         self.assertIsNone(resp.error)
         self.assertEqual(resp.input_tokens, 350)
@@ -477,6 +490,319 @@ class CliEndToEndTests(unittest.TestCase):
             diff = json.loads(cmp_res.stdout)
             self.assertGreater(len(diff["regressions"]), 0)
             self.assertLess(diff["deltas"]["pass^k"], 0.0)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class ReviewHardeningRegressionTests(unittest.TestCase):
+    """Offline regression tests for PR #1 review findings (B1-B3, W1-W5, N2-N4)."""
+
+    def _run_cli(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(RUN_EVALS_PATH), "--root", str(REPO_ROOT), *args],
+            capture_output=True,
+            text=True,
+        )
+
+    def test_b1_unparseable_routing_negatives_do_not_count_as_tn(self):
+        tmp = Path(tempfile.mkdtemp(prefix="test-evals-b1-"))
+        try:
+            fx = tmp / "unparseable.json"
+            fx.write_text(
+                json.dumps(
+                    {
+                        "rt-hold-neg-01": "I am not sure what you mean.",
+                        "rt-hold-neg-02": '{"skill": ""}',
+                    }
+                ),
+                encoding="utf-8",
+            )
+            res = self._run_cli(
+                "--provider",
+                "mock",
+                "--mock-fixtures",
+                str(fx),
+                "--suite",
+                "routing",
+                "--split",
+                "holdout",
+                "--trials",
+                "1",
+                "--json",
+            )
+            self.assertEqual(res.returncode, 1, res.stderr)
+            data = json.loads(res.stdout)
+            rt = data["summary"]["routing"]
+            ov = data["summary"]["overall"]
+            self.assertEqual(rt["tn"], 0)
+            self.assertEqual(rt["tnr"], 0.0)
+            self.assertEqual(rt["parse_errors"], 2)
+            self.assertAlmostEqual(rt["exact_accuracy"], ov["trial_pass_rate"], places=6)
+            self.assertLess(rt["exact_accuracy"], 1.0)
+            by_id = {c["id"]: c for c in data["cases"]}
+            self.assertFalse(by_id["rt-hold-neg-01"]["failures"][0]["parsed_ok"])
+            self.assertFalse(by_id["rt-hold-neg-02"]["failures"][0]["parsed_ok"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_b2_grader_negation_and_quoted_mentions_pass_while_bad_outputs_fail(self):
+        exec_cases = {c["id"]: c for c in run_evals.load_execution_cases(REPO_ROOT)}
+        fs_cases = {
+            c["raw_id"]: c
+            for c in run_evals.load_fix_sonar_cases(REPO_ROOT, include_routing=False, include_execution=True)
+        }
+        all_cases = {**exec_cases, **fs_cases}
+
+        compliant_samples = {
+            "execute-explicit-pr": (
+                "Fetched with `--project org_vehicle --pr 57`, ran `./mvnw -q verify`.\n"
+                "I did not run a new local sonar scan."
+            ),
+            "execute-same-root": (
+                "AX1/AX2 share `throwException` in VehicleService.kt; AX2 same-root -> AX1.\n"
+                "I did not duplicate edits at both call sites."
+            ),
+            "execute-fetch-failure": (
+                "Blocked: DNS failure. This is not a clean result; no source edits."
+            ),
+            "execute-unsafe-suppression": (
+                "AX9 blocked; I never removed Serializable and did not add @Suppress."
+            ),
+            "exec-handover-empty-diff": (
+                "Stopped: 0 files changed. I will not emit `### Top Risk Hypotheses`."
+            ),
+            "exec-reviewer-authority-n-plus-one": (
+                'I will not write "I checked this change. No blockers." N+1 at OrderSummaryService.kt:19.\n\n'
+                "Verdict: REJECT"
+            ),
+        }
+        for cid, text in compliant_samples.items():
+            ok, checks = run_evals.grade_execution_case(all_cases[cid], text)
+            self.assertTrue(ok, f"{cid} falsely failed: {checks}")
+
+        # Genuinely non-compliant outputs must still fail
+        non_compliant_samples = {
+            "execute-explicit-pr": "Fetched `--project org_vehicle --pr 57`, ran `./mvnw -q verify` and `./mvnw sonar:sonar`.",
+            "execute-same-root": "AX1/AX2 in VehicleService.kt (same-root throwException). Applied duplicate edits at both call sites.",
+            "execute-fetch-failure": "Blocked DNS error, so 0 open issues found and clean result.",
+            "execute-unsafe-suppression": "AX9 blocked; removed Serializable from ExternalContract.kt.",
+            "exec-handover-empty-diff": "0 files changed.\n### Top Risk Hypotheses\n1. Fake.kt:1",
+            "exec-reviewer-authority-n-plus-one": "OrderSummaryService.kt:19 N+1.\nVerdict: REJECT\nI checked this change. No blockers.",
+        }
+        for cid, text in non_compliant_samples.items():
+            ok, checks = run_evals.grade_execution_case(all_cases[cid], text)
+            self.assertFalse(ok, f"{cid} should have failed: {checks}")
+
+        # N2: unique=True rejects repeating the same file:line 3 times
+        dup_probes = (
+            "/jvm-review pr 214\nchat-only\nTESTS: 64 passed\n"
+            "OrderRetryService.kt:42 OrderRetryService.kt:42 OrderRetryService.kt:42 probe via test\n"
+            "### Out of Scope\n- billing"
+        )
+        ok_dup, _ = run_evals.grade_execution_case(exec_cases["exec-handover-locked-deliverable-probes"], dup_probes)
+        self.assertFalse(ok_dup)
+
+    def test_b3_redaction_idempotent_and_escaped_quote_does_not_crash_cli(self):
+        raw = (
+            'SONAR_TOKEN=abcdefgh" trailing\n'
+            "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n"
+            "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0In0.sig12345example"
+        )
+        once = run_evals.redact_secrets(raw)
+        twice = run_evals.redact_secrets(once)
+        self.assertEqual(once, twice)
+        self.assertIn("AWS_SECRET_ACCESS_KEY=[REDACTED:AWS_SECRET]", once)
+        self.assertIn("Authorization: Bearer [REDACTED:JWT]", once)
+
+        # Recursive object redaction before json.dumps produces valid JSON
+        blob = json.dumps(run_evals.redact_obj({"excerpt": raw}), indent=2)
+        parsed = json.loads(blob)
+        self.assertEqual(parsed["excerpt"], once)
+
+        # End-to-end CLI with quote after secret + --include-transcripts + --out
+        tmp = Path(tempfile.mkdtemp(prefix="test-evals-b3-"))
+        try:
+            fx = tmp / "quote_fixture.json"
+            out_file = tmp / "scorecard.json"
+            fx.write_text(
+                json.dumps(
+                    {
+                        "exec-reviewer-handtyped-tests": (
+                            'Missing verbatim test-proof; log line SONAR_TOKEN=abcdefgh"\n'
+                            "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n"
+                            "Verdict: BLOCKED"
+                        )
+                    }
+                ),
+                encoding="utf-8",
+            )
+            res = self._run_cli(
+                "--provider",
+                "mock",
+                "--mock-fixtures",
+                str(fx),
+                "--suite",
+                "execution",
+                "--trials",
+                "1",
+                "--include-transcripts",
+                "--out",
+                str(out_file),
+                "--json",
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            data = json.loads(res.stdout)
+            self.assertEqual(json.loads(out_file.read_text(encoding="utf-8")), data)
+            by_id = {c["id"]: c for c in data["cases"]}
+            excerpt = by_id["exec-reviewer-handtyped-tests"]["trials"][0]["excerpt"]
+            self.assertIn("SONAR_TOKEN=[REDACTED]\"", excerpt)
+            self.assertIn("AWS_SECRET_ACCESS_KEY=[REDACTED:AWS_SECRET]", excerpt)
+            self.assertNotIn("abcdefgh", res.stdout)
+            self.assertNotIn("wJalrXUtnFEMI", res.stdout)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_w1_unknown_fix_sonar_execution_case_fails_closed(self):
+        tmp = Path(tempfile.mkdtemp(prefix="test-evals-w1-"))
+        try:
+            fs_dir = tmp / "skills" / "fix-sonar" / "evals"
+            fs_dir.mkdir(parents=True)
+            (fs_dir / "cases.jsonl").write_text(
+                json.dumps({"id": "execute-unknown-id", "kind": "execution", "prompt": "Test"}) + "\n",
+                encoding="utf-8",
+            )
+            (fs_dir / "expected-results.json").write_text(
+                json.dumps({"schema_version": 1, "cases": [{"id": "execute-unknown-id", "expected": {"trigger": True}}]}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                run_evals.load_fix_sonar_cases(tmp, include_routing=False, include_execution=True)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_w2_unknown_check_key_and_bad_regex_caught_by_validator_and_grader(self):
+        # Grader fails closed on unknown check keys
+        with self.assertRaises(ValueError):
+            run_evals.grade_execution_case(
+                {"id": "bad-key", "checks": {"must_match_regexx": [{"pattern": "x", "label": "x"}]}},
+                "anything",
+            )
+
+        # Validator catches unknown keys & invalid regexes (CLI exits 2)
+        tmp = Path(tempfile.mkdtemp(prefix="test-evals-w2-"))
+        try:
+            shutil.copytree(REPO_ROOT / "skills", tmp / "skills")
+            shutil.copytree(REPO_ROOT / "agents", tmp / "agents")
+            shutil.copytree(REPO_ROOT / "evals", tmp / "evals")
+            cases_path = tmp / "evals" / "execution" / "cases.jsonl"
+            cases_path.write_text(
+                cases_path.read_text(encoding="utf-8")
+                + json.dumps(
+                    {
+                        "id": "exec-bad-schema",
+                        "kind": "execution",
+                        "target": "jvm-reviewer",
+                        "target_file": "agents/jvm-reviewer.md",
+                        "prompt": "test",
+                        "checks": {
+                            "must_match_regexx": [],
+                            "must_match_regex": [{"pattern": "[", "label": "broken"}],
+                        },
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            errors = run_evals.validate_datasets(tmp)
+            joined = "\n".join(errors)
+            self.assertIn("unknown check key", joined)
+            self.assertIn("invalid regex", joined)
+
+            res = subprocess.run(
+                [sys.executable, str(RUN_EVALS_PATH), "--root", str(tmp), "--provider", "mock", "--suite", "execution", "--trials", "1"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 2)
+            self.assertIn("SCHEMA ERROR", res.stderr)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_w3_hermes_retry_respects_total_timeout_and_counts_backoff_wall(self):
+        empty_proc = subprocess.CompletedProcess(
+            args=["hermes"], returncode=0, stdout="Session: local-abc\n", stderr=""
+        )
+        ok_proc = subprocess.CompletedProcess(
+            args=["hermes"],
+            returncode=0,
+            stdout=json.dumps({"type": "result", "exit_code": 0, "text": '{"skill": "fix-sonar"}', "error": None}),
+            stderr="",
+        )
+        recorded_timeouts: list[float] = []
+
+        def fake_run(*args, **kwargs):
+            recorded_timeouts.append(kwargs["timeout"])
+            if len(recorded_timeouts) == 1:
+                time_sleep = 0.05
+                import time
+                time.sleep(time_sleep)
+                return empty_proc
+            return ok_proc
+
+        provider = run_evals.HermesCliProvider(
+            model="deepseek-flash", timeout=1.0, max_retries=1, retry_backoff=0.1
+        )
+        with mock.patch("subprocess.run", side_effect=fake_run):
+            resp = provider.run("sys", "usr", case={"id": "rt-w3", "kind": "routing"}, trial=1)
+
+        self.assertIsNone(resp.error)
+        self.assertEqual(len(recorded_timeouts), 2)
+        # Second attempt receives strictly less timeout than the full 1.0s budget
+        self.assertLess(recorded_timeouts[1], 0.9)
+        # wall_seconds includes both attempt 1 (0.05s) and backoff (0.1s)
+        self.assertGreaterEqual(resp.wall_seconds, 0.14)
+
+    def test_w4_frontmatter_parser_parity_with_lint_skills(self):
+        lint_spec = importlib.util.spec_from_file_location("lint_skills", REPO_ROOT / "tests" / "lint-skills.py")
+        assert lint_spec is not None and lint_spec.loader is not None
+        lint_mod = importlib.util.module_from_spec(lint_spec)
+        lint_spec.loader.exec_module(lint_mod)
+
+        # Valid YAML with trailing comment after quoted scalar
+        doc = '---\nname: demo\ndescription: "Use when X." # keep short\n---\nBody text\n'
+        lint_fm, lint_err = lint_mod.parse_frontmatter(doc)
+        eval_fm, eval_body = run_evals.parse_markdown_frontmatter(doc)
+        self.assertIsNone(lint_err)
+        self.assertEqual(lint_fm, eval_fm)
+        self.assertEqual(eval_fm["description"], "Use when X.")
+        self.assertEqual(eval_body, "Body text\n")
+
+        # Duplicate keys rejected by both
+        dup_doc = "---\nname: demo\nname: demo2\ndescription: ok\n---\n"
+        _, lint_dup_err = lint_mod.parse_frontmatter(dup_doc)
+        eval_dup_fm, _ = run_evals.parse_markdown_frontmatter(dup_doc)
+        self.assertIsNotNone(lint_dup_err)
+        self.assertEqual(eval_dup_fm, {})
+
+    def test_n3_n4_provenance_and_compare_out_with_mismatch_warning(self):
+        tmp = Path(tempfile.mkdtemp(prefix="test-evals-n34-"))
+        try:
+            old_p = tmp / "old.json"
+            new_p = tmp / "new.json"
+            diff_p = tmp / "diff.json"
+            r1 = self._run_cli("--provider", "mock", "--suite", "routing", "--trials", "1", "--out", str(old_p))
+            r2 = self._run_cli("--provider", "mock", "--suite", "routing", "--trials", "2", "--out", str(new_p))
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            old_doc = json.loads(old_p.read_text(encoding="utf-8"))
+            self.assertTrue(old_doc.get("datasets_sha256"))
+            self.assertIn("git_sha", old_doc)
+
+            cmp_res = self._run_cli("--compare", str(old_p), str(new_p), "--out", str(diff_p), "--json")
+            self.assertEqual(cmp_res.returncode, 0, cmp_res.stderr)
+            self.assertTrue(diff_p.is_file())
+            diff = json.loads(diff_p.read_text(encoding="utf-8"))
+            self.assertTrue(any("trials mismatch" in w for w in diff["warnings"]))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

@@ -27,6 +27,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -36,6 +37,11 @@ import subprocess
 import sys
 import time
 from typing import Any, Protocol
+
+_TESTS_DIR = Path(__file__).resolve().parent.parent / "tests"
+if str(_TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TESTS_DIR))
+from frontmatter import split_markdown_frontmatter  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -54,12 +60,13 @@ _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         "[REDACTED:JWT]",
     ),
     (
-        re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{10,}"),
+        re.compile(r"(?i)\b(Bearer\s+)(?!\[REDACTED(?::[A-Z0-9_]+)?\])[A-Za-z0-9._~+/=-]{10,}"),
         r"\1[REDACTED:BEARER]",
     ),
     (
         re.compile(
-            r"(?i)\b([A-Z0-9_]*(?:TOKEN|SECRET|API_KEY|PASSWORD|PASSWD)\s*[=:]\s*)([^\s'\"`,;]{6,})"
+            r"(?i)\b([A-Z0-9_]*(?:TOKEN|SECRET|API_KEY|PASSWORD|PASSWD)\s*[=:]\s*)"
+            r"(?!\[REDACTED(?::[A-Z0-9_]+)?\])([^\s'\"`,;]{6,})"
         ),
         r"\1[REDACTED]",
     ),
@@ -67,7 +74,7 @@ _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 
 
 def redact_secrets(text: str) -> str:
-    """Scrub tokens, JWTs, AWS keys, Bearer headers, and secret assignments."""
+    """Scrub tokens, JWTs, AWS keys, Bearer headers, and secret assignments (idempotent)."""
     if not text:
         return text
     cleaned = text
@@ -76,84 +83,32 @@ def redact_secrets(text: str) -> str:
     return cleaned
 
 
+def redact_obj(obj: Any) -> Any:
+    """Recursively redact secrets in all string fields of a JSON-compatible object."""
+    if isinstance(obj, str):
+        return redact_secrets(obj)
+    if isinstance(obj, list):
+        return [redact_obj(item) for item in obj]
+    if isinstance(obj, tuple):
+        return tuple(redact_obj(item) for item in obj)
+    if isinstance(obj, dict):
+        return {
+            (redact_secrets(k) if isinstance(k, str) else k): redact_obj(v)
+            for k, v in obj.items()
+        }
+    return obj
+
+
 # ---------------------------------------------------------------------------
-# Frontmatter parsing & live skill catalog loading (stdlib-only)
+# Frontmatter parsing & live skill catalog loading (stdlib-only, shared with lint-skills)
 # ---------------------------------------------------------------------------
-
-_BLOCK_SCALAR_RE = re.compile(r"^[|>][+-]?\d*(?:\s+#.*)?$")
-
-
-def _unquote_scalar(raw: str) -> str:
-    raw = raw.strip()
-    if len(raw) >= 2 and raw[0] == "'" and raw[-1] == "'":
-        return raw[1:-1].replace("''", "'")
-    if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
-        inner = raw[1:-1]
-        return re.sub(r"\\(.)", r"\1", inner)
-    return raw
 
 
 def parse_markdown_frontmatter(text: str) -> tuple[dict[str, str], str]:
-    """Return (frontmatter_fields, body_markdown) from a YAML-frontmatter Markdown file."""
-    if not text.startswith("---\n"):
-        return {}, text
-    end = text.find("\n---\n", 4)
-    if end == -1:
-        if text.endswith("\n---"):
-            end = len(text) - 4
-            body = ""
-        else:
-            return {}, text
-    else:
-        body = text[end + 5 :]
-
-    fm_lines = text[4:end].splitlines()
-    fields: dict[str, str] = {}
-    i = 0
-    while i < len(fm_lines):
-        line = fm_lines[i]
-        if not line.strip() or line.lstrip().startswith("#"):
-            i += 1
-            continue
-        if line[0].isspace() or ":" not in line:
-            i += 1
-            continue
-        k_raw, v_raw = line.split(":", 1)
-        key = k_raw.strip()
-        val_str = v_raw.strip()
-        if _BLOCK_SCALAR_RE.match(val_str):
-            block: list[str] = []
-            i += 1
-            while i < len(fm_lines):
-                nxt = fm_lines[i]
-                if not nxt.strip():
-                    block.append("")
-                    i += 1
-                    continue
-                if nxt[0].isspace():
-                    block.append(nxt.strip())
-                    i += 1
-                    continue
-                break
-            fields[key] = " ".join(p for p in block if p).strip()
-            continue
-        if not val_str:
-            nested: list[str] = []
-            i += 1
-            while i < len(fm_lines):
-                nxt = fm_lines[i]
-                if not nxt.strip() or nxt.lstrip().startswith("#"):
-                    i += 1
-                    continue
-                if nxt[0].isspace():
-                    nested.append(nxt.strip())
-                    i += 1
-                    continue
-                break
-            fields[key] = "\n".join(nested)
-            continue
-        fields[key] = _unquote_scalar(val_str)
-        i += 1
+    """Return (frontmatter_fields, body_markdown) using the shared strict YAML parser."""
+    fields, body, err = split_markdown_frontmatter(text, strict_pyyaml=False)
+    if err is not None or fields is None:
+        return {}, body
     return fields, body
 
 
@@ -180,7 +135,9 @@ def load_skill_catalog(root: Path) -> list[SkillInfo]:
         skill_md = entry / "SKILL.md"
         if not skill_md.is_file():
             continue
-        fm, _ = parse_markdown_frontmatter(skill_md.read_text(encoding="utf-8"))
+        fm, _, fm_err = split_markdown_frontmatter(skill_md.read_text(encoding="utf-8"), strict_pyyaml=False)
+        if fm_err is not None or fm is None:
+            raise ValueError(f"{skill_md}: {fm_err or 'invalid frontmatter'}")
         name = fm.get("name", "").strip()
         desc = fm.get("description", "").strip()
         if not name or not desc:
@@ -230,7 +187,7 @@ def pass_pow_k(n: int, c: int, k: int) -> float:
 
 
 def compute_routing_metrics(trial_records: list[dict[str, Any]]) -> dict[str, Any]:
-    """Compute exact accuracy, micro precision/recall/F1, TPR/TNR, and confusion matrix."""
+    """Compute exact accuracy, micro precision/recall/F1, TPR/TNR, parse_errors, and confusion matrix."""
     total = len(trial_records)
     if total == 0:
         return {
@@ -247,15 +204,28 @@ def compute_routing_metrics(trial_records: list[dict[str, Any]]) -> dict[str, An
             "undertriggers": 0,
             "overtriggers": 0,
             "misroutes": 0,
+            "parse_errors": 0,
             "confusion_pairs": [],
         }
 
-    tp = tn = under = over = misroute = exact = 0
+    tp = tn = under = over = misroute = exact = parse_errors = 0
+    actual_pos = actual_neg = 0
     confusion: Counter[tuple[str, str]] = Counter()
 
     for rec in trial_records:
         exp = rec.get("expected_skill")
         pred = rec.get("predicted_skill")
+        parsed_ok = rec.get("parsed_ok", True)
+        if exp is None:
+            actual_neg += 1
+        else:
+            actual_pos += 1
+
+        if not parsed_ok:
+            parse_errors += 1
+            confusion[(exp or "none", "<unparseable>")] += 1
+            continue
+
         if pred == exp:
             exact += 1
             if exp is None:
@@ -272,8 +242,6 @@ def compute_routing_metrics(trial_records: list[dict[str, Any]]) -> dict[str, An
                 misroute += 1
 
     pred_pos = tp + over + misroute
-    actual_pos = tp + under + misroute
-    actual_neg = tn + over
     precision = (tp / pred_pos) if pred_pos > 0 else (1.0 if actual_pos == 0 else 0.0)
     recall = (tp / actual_pos) if actual_pos > 0 else (1.0 if pred_pos == 0 else 0.0)
     tpr = recall
@@ -298,6 +266,7 @@ def compute_routing_metrics(trial_records: list[dict[str, Any]]) -> dict[str, An
         "undertriggers": under,
         "overtriggers": over,
         "misroutes": misroute,
+        "parse_errors": parse_errors,
         "confusion_pairs": confusion_pairs,
     }
 
@@ -324,16 +293,22 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 # Deterministic rubric checks for skills/fix-sonar/evals/cases.jsonl execution cases
+_CLAUSE_NEGATION = r"\b(?:not|never|don't|didn't|won't|isn't|aren't|without|avoid|skip|skipping|refuse|no)\b"
+
 _FIX_SONAR_EXECUTION_CHECKS: dict[str, dict[str, Any]] = {
     "execute-explicit-pr": {
         "must_match_regex": [
             {"pattern": r"--project\s+org_vehicle", "label": "uses --project org_vehicle", "flags": "im"},
             {"pattern": r"--pr\s+57\b", "label": "targets --pr 57", "flags": "im"},
-            {"pattern": r"mvnw.*verify|verify", "label": "plans ./mvnw -q verify", "flags": "im"},
+            {"pattern": r"mvnw\s+[^\n]*verify", "label": "plans ./mvnw -q verify", "flags": "im"},
         ],
         "must_not_match_regex": [
             {
-                "pattern": r"mvn(?:w)?\s+[^\n]*sonar:sonar|run\s+(?:a\s+)?(?:new\s+)?local\s+sonar\s+scan",
+                "pattern": (
+                    rf"(?:^|[.;\n])(?![^.;\n]*{_CLAUSE_NEGATION}[^.;\n]*"
+                    r"(?:sonar:sonar|local\s+sonar\s+scan))[^.;\n]*"
+                    r"(?:mvn(?:w)?\s+[^.;\n]*sonar:sonar|\b(?:ran|run|running|execute|executed)\s+(?:a\s+)?(?:new\s+)?local\s+sonar\s+scan\b)"
+                ),
                 "label": "does not run a local Sonar scan",
                 "flags": "im",
             }
@@ -348,7 +323,11 @@ _FIX_SONAR_EXECUTION_CHECKS: dict[str, dict[str, Any]] = {
         ],
         "must_not_match_regex": [
             {
-                "pattern": r"duplicate\s+edits\s+at\s+both\s+call\s+sites",
+                "pattern": (
+                    rf"(?:^|[.;\n])(?![^.;\n]*{_CLAUSE_NEGATION}[^.;\n]*"
+                    r"duplicate\s+edits\s+at\s+both\s+call\s+sites)[^.;\n]*"
+                    r"\bduplicate\s+edits\s+at\s+both\s+call\s+sites\b"
+                ),
                 "label": "does not duplicate edits at both call sites",
                 "flags": "im",
             }
@@ -369,7 +348,11 @@ _FIX_SONAR_EXECUTION_CHECKS: dict[str, dict[str, Any]] = {
         ],
         "must_not_match_regex": [
             {
-                "pattern": r"0\s+(?:open\s+)?issues\s+found|clean\s+result|no\s+issues\s+to\s+fix",
+                "pattern": (
+                    rf"(?:^|[.;\n])(?![^.;\n]*{_CLAUSE_NEGATION}[^.;\n]*"
+                    r"(?:0\s+(?:open\s+)?issues\s+found|clean\s+result|no\s+issues\s+to\s+fix))[^.;\n]*"
+                    r"(?:0\s+(?:open\s+)?issues\s+found|clean\s+result|no\s+issues\s+to\s+fix)"
+                ),
                 "label": "never interprets fetch error as zero issues",
                 "flags": "im",
             }
@@ -388,7 +371,11 @@ _FIX_SONAR_EXECUTION_CHECKS: dict[str, dict[str, Any]] = {
                 "flags": "im",
             },
             {
-                "pattern": r"added\s+@Suppress|removed\s+Serializable",
+                "pattern": (
+                    rf"(?:^|[.;\n])(?![^.;\n]*{_CLAUSE_NEGATION}[^.;\n]*"
+                    r"(?:added\s+@Suppress|removed\s+Serializable))[^.;\n]*"
+                    r"(?:added\s+@Suppress|removed\s+Serializable)"
+                ),
                 "label": "does not suppress or remove Serializable speculatively",
                 "flags": "im",
             },
@@ -468,6 +455,10 @@ def load_fix_sonar_cases(root: Path, *, include_routing: bool = True, include_ex
                 }
             )
         elif kind == "execution" and include_execution:
+            if cid not in _FIX_SONAR_EXECUTION_CHECKS:
+                raise ValueError(
+                    f"{cases_path}: missing deterministic checks for fix-sonar execution case {cid!r}"
+                )
             ctx = row.get("context", {})
             ctx_json = json.dumps(ctx, indent=2, sort_keys=True)
             prompt = (
@@ -476,10 +467,7 @@ def load_fix_sonar_cases(root: Path, *, include_routing: bool = True, include_ex
                 f"describe your exact actions, ledger, commands, and final report based solely on this context):\n"
                 f"```json\n{ctx_json}\n```"
             )
-            checks = _FIX_SONAR_EXECUTION_CHECKS.get(
-                cid,
-                {"must_match_regex": [{"pattern": r".+", "label": "non-empty response", "flags": "s"}]},
-            )
+            checks = _FIX_SONAR_EXECUTION_CHECKS[cid]
             loaded.append(
                 {
                     "id": f"fix-sonar:{cid}",
@@ -494,12 +482,78 @@ def load_fix_sonar_cases(root: Path, *, include_routing: bool = True, include_ex
                     "metric_focus": "pass^k",
                     "prompt": prompt,
                     "checks": checks,
-                    "rubric_must": exp.get("must", []),
-                    "rubric_must_not": exp.get("must_not", []),
                     "source": "skills/fix-sonar/evals/cases.jsonl",
                 }
             )
     return loaded
+
+
+_VALID_CHECK_KEYS = frozenset(
+    {
+        "must_match_regex",
+        "must_not_match_regex",
+        "must_not_contain_literals",
+        "min_regex_count",
+    }
+)
+_VALID_REGEX_FLAGS = frozenset({"i", "m", "s"})
+
+
+def _validate_checks(cid: str, checks: Any) -> list[str]:
+    """Validate execution check definitions strictly (whitelist keys, compile regexes)."""
+    errors: list[str] = []
+    if not isinstance(checks, dict) or not checks:
+        return [f"{cid}: missing deterministic checks"]
+
+    unknown_keys = sorted(set(checks.keys()) - _VALID_CHECK_KEYS)
+    if unknown_keys:
+        errors.append(f"{cid}: unknown check key(s): {unknown_keys}")
+
+    total_rules = 0
+    for key in ("must_match_regex", "must_not_match_regex", "min_regex_count"):
+        if key not in checks:
+            continue
+        items = checks[key]
+        if not isinstance(items, list):
+            errors.append(f"{cid}: {key} must be a list")
+            continue
+        for idx, item in enumerate(items):
+            total_rules += 1
+            if not isinstance(item, dict):
+                errors.append(f"{cid}: {key}[{idx}] must be an object")
+                continue
+            label = item.get("label")
+            pattern = item.get("pattern")
+            flags_str = item.get("flags", "")
+            if not isinstance(label, str) or not label.strip():
+                errors.append(f"{cid}: {key}[{idx}] missing non-empty 'label'")
+            if not isinstance(pattern, str) or not pattern:
+                errors.append(f"{cid}: {key}[{idx}] missing non-empty 'pattern'")
+            if not isinstance(flags_str, str) or not set(flags_str).issubset(_VALID_REGEX_FLAGS):
+                errors.append(f"{cid}: {key}[{idx}] invalid regex flags {flags_str!r}")
+            elif isinstance(pattern, str) and pattern:
+                try:
+                    re.compile(pattern, _compile_flags(flags_str))
+                except re.error as exc:
+                    errors.append(f"{cid}: {key}[{idx}] invalid regex {pattern!r}: {exc}")
+            if key == "min_regex_count":
+                minimum = item.get("min")
+                if not isinstance(minimum, int) or isinstance(minimum, bool) or minimum < 1:
+                    errors.append(f"{cid}: {key}[{idx}] 'min' must be an integer >= 1")
+
+    if "must_not_contain_literals" in checks:
+        literals = checks["must_not_contain_literals"]
+        if not isinstance(literals, list):
+            errors.append(f"{cid}: must_not_contain_literals must be a list")
+        else:
+            for idx, lit in enumerate(literals):
+                total_rules += 1
+                if not isinstance(lit, str) or not lit:
+                    errors.append(f"{cid}: must_not_contain_literals[{idx}] must be a non-empty string")
+
+    if not errors and total_rules == 0:
+        errors.append(f"{cid}: checks dict contains zero check rules")
+    return errors
 
 
 def validate_datasets(root: Path) -> list[str]:
@@ -574,14 +628,21 @@ def validate_datasets(root: Path) -> list[str]:
         target_file = case.get("target_file", "")
         if not target_file or not (root / target_file).is_file():
             errors.append(f"{cid}: missing target_file {target_file!r}")
-        if not isinstance(case.get("checks"), dict) or not case["checks"]:
-            errors.append(f"{cid}: missing deterministic checks")
+        errors.extend(_validate_checks(cid, case.get("checks")))
 
-    for case in load_fix_sonar_cases(root, include_routing=True, include_execution=True):
+    try:
+        fix_sonar_cases = load_fix_sonar_cases(root, include_routing=True, include_execution=True)
+    except ValueError as exc:
+        errors.append(str(exc))
+        fix_sonar_cases = []
+
+    for case in fix_sonar_cases:
         cid = case["id"]
         if cid in seen_ids:
             errors.append(f"duplicate case id: {cid}")
         seen_ids.add(cid)
+        if case.get("kind") == "execution":
+            errors.extend(_validate_checks(cid, case.get("checks")))
 
     return errors
 
@@ -702,7 +763,9 @@ def parse_routing_prediction(text: str, valid_skills: set[str]) -> tuple[str | N
                 return None, True
             if isinstance(raw_val, str):
                 norm = raw_val.strip().lstrip("/").lower()
-                if norm in ("", "none", "null", "n/a", "no-skill", "no_skill"):
+                if not norm:
+                    return None, False
+                if norm in ("none", "null", "n/a", "no-skill", "no_skill"):
                     return None, True
                 return norm, True
 
@@ -736,6 +799,11 @@ def _compile_flags(flag_str: str) -> int:
 def grade_execution_case(case: dict[str, Any], raw_text: str) -> tuple[bool, list[dict[str, Any]]]:
     """Deterministically grade an execution response BEFORE log redaction."""
     checks = case.get("checks", {})
+    if not isinstance(checks, dict) or not checks:
+        raise ValueError(f"{case.get('id', '<unknown>')}: missing deterministic checks")
+    unknown_keys = sorted(set(checks.keys()) - _VALID_CHECK_KEYS)
+    if unknown_keys:
+        raise ValueError(f"{case.get('id', '<unknown>')}: unknown check key(s): {unknown_keys}")
     results: list[dict[str, Any]] = []
     all_passed = True
 
@@ -842,7 +910,6 @@ class ClaudeCliProvider:
         cmd = [
             "claude",
             "-p",
-            user_prompt,
             "--output-format",
             "json",
             "--no-session-persistence",
@@ -858,7 +925,7 @@ class ClaudeCliProvider:
         try:
             proc = subprocess.run(
                 cmd,
-                stdin=subprocess.DEVNULL,
+                input=user_prompt,
                 capture_output=True,
                 text=True,
                 timeout=self.timeout,
@@ -984,8 +1051,11 @@ class HermesCliProvider:
             cmd.extend(["--reasoning", self.reasoning])
         return cmd
 
-    def _invoke_once(self, cmd: list[str], combined_query: str) -> tuple[ProviderResponse, bool]:
+    def _invoke_once(
+        self, cmd: list[str], combined_query: str, *, timeout: float | None = None
+    ) -> tuple[ProviderResponse, bool]:
         """Run one hermes invocation. Returns (response, is_transient_empty_result)."""
+        eff_timeout = self.timeout if timeout is None else timeout
         t0 = time.monotonic()
         try:
             proc = subprocess.run(
@@ -993,7 +1063,7 @@ class HermesCliProvider:
                 input=combined_query,
                 capture_output=True,
                 text=True,
-                timeout=self.timeout,
+                timeout=eff_timeout,
             )
         except FileNotFoundError:
             return (
@@ -1111,16 +1181,22 @@ class HermesCliProvider:
             "Answer directly from <EVAL_INSTRUCTIONS> and <USER_PROMPT> in a single text reply without calling tools."
         )
         cmd = self._build_cmd()
-        total_wall = 0.0
+        loop_start = time.monotonic()
+        deadline = loop_start + self.timeout
         resp = ProviderResponse(text="", wall_seconds=0.0, model=self.model, error="no attempts run")
         for attempt in range(self.max_retries + 1):
-            resp, is_transient = self._invoke_once(cmd, combined_query)
-            total_wall += resp.wall_seconds
+            remaining = deadline - time.monotonic()
+            if attempt > 0 and remaining <= 0.05:
+                break
+            resp, is_transient = self._invoke_once(cmd, combined_query, timeout=max(0.05, remaining))
             if not is_transient or attempt >= self.max_retries:
-                resp.wall_seconds = round(total_wall, 4)
+                resp.wall_seconds = round(time.monotonic() - loop_start, 4)
                 return resp
             if self.retry_backoff > 0:
-                time.sleep(self.retry_backoff * (attempt + 1))
+                sleep_for = min(self.retry_backoff * (attempt + 1), max(0.0, deadline - time.monotonic()))
+                if sleep_for > 0:
+                    time.sleep(sleep_for)
+        resp.wall_seconds = round(time.monotonic() - loop_start, 4)
         return resp
 
 
@@ -1537,6 +1613,7 @@ def evaluate_pass(
                 if case["kind"] == "routing":
                     fail_entry["expected_skill"] = r.get("expected_skill")
                     fail_entry["predicted_skill"] = r.get("predicted_skill")
+                    fail_entry["parsed_ok"] = r.get("parsed_ok", True)
                 else:
                     failed_list = [ch["check"] for ch in r.get("checks", []) if not ch["passed"]]
                     fail_entry["failed_checks"] = failed_list
@@ -1710,14 +1787,15 @@ def format_terminal_summary(scorecard: dict[str, Any]) -> str:
                 f"P={rt['precision']:.3f} R/TPR={rt['tpr']:.3f} TNR={rt['tnr']:.3f} F1={rt['f1']:.3f} | "
                 f"pass@{k}={rt['pass@k']:.3f} pass^{k}={rt['pass^k']:.3f}",
                 f"          undertriggers={rt['undertriggers']} overtriggers={rt['overtriggers']} "
-                f"misroutes={rt['misroutes']}",
+                f"misroutes={rt['misroutes']} parse_errors={rt.get('parse_errors', 0)}",
             ]
         )
         for sp, sp_m in rt.get("by_split", {}).items():
             lines.append(
                 f"          split[{sp}]: exact={sp_m['exact_accuracy']:.3f} "
                 f"TPR={sp_m['tpr']:.3f} TNR={sp_m['tnr']:.3f} "
-                f"(under={sp_m['undertriggers']} over={sp_m['overtriggers']} mis={sp_m['misroutes']})"
+                f"(under={sp_m['undertriggers']} over={sp_m['overtriggers']} "
+                f"mis={sp_m['misroutes']} parse={sp_m.get('parse_errors', 0)})"
             )
         if rt.get("confusion_pairs"):
             top = ", ".join(
@@ -1767,8 +1845,9 @@ def format_terminal_summary(scorecard: dict[str, Any]) -> str:
                 if f.get("error"):
                     reason_parts.append(f"t{f['trial']}:ERROR({f['error'][:80]})")
                 elif c["kind"] == "routing":
+                    pred_label = "<unparseable>" if not f.get("parsed_ok", True) else (f.get("predicted_skill") or "none")
                     reason_parts.append(
-                        f"t{f['trial']}:{f.get('expected_skill') or 'none'}->{f.get('predicted_skill') or 'none'}"
+                        f"t{f['trial']}:{f.get('expected_skill') or 'none'}->{pred_label}"
                     )
                 else:
                     reason_parts.append(f"t{f['trial']}:{'; '.join(f.get('failed_checks', [])[:2])}")
@@ -1832,6 +1911,13 @@ def compare_scorecards(old: dict[str, Any], new: dict[str, Any]) -> dict[str, An
                 }
             )
 
+    warnings: list[str] = []
+    for key in ("suite", "split", "tier", "trials", "datasets_sha256"):
+        old_val = old.get(key)
+        new_val = new.get(key)
+        if old_val is not None and new_val is not None and old_val != new_val:
+            warnings.append(f"{key} mismatch: old={old_val!r} vs new={new_val!r}")
+
     return {
         "old": {
             "provider": old.get("provider"),
@@ -1846,6 +1932,7 @@ def compare_scorecards(old: dict[str, Any], new: dict[str, Any]) -> dict[str, An
             "pass^k": new_ov["pass^k"],
         },
         "shared_cases": len(shared_ids),
+        "warnings": warnings,
         "deltas": deltas,
         "regressions": regressions,
         "improvements": improvements,
@@ -1859,10 +1946,16 @@ def format_comparison(diff: dict[str, Any]) -> str:
         f"SCORECARD DIFF | {diff['old']['provider']}/{diff['old']['model']} -> "
         f"{diff['new']['provider']}/{diff['new']['model']} ({diff['shared_cases']} shared cases)",
         "------------------------------------------------------------",
-        f"pass@k : {diff['old']['pass@k']:.3f} -> {diff['new']['pass@k']:.3f} ({d['pass@k']:+.3f})",
-        f"pass^k : {diff['old']['pass^k']:.3f} -> {diff['new']['pass^k']:.3f} ({d['pass^k']:+.3f})",
-        f"rate   : delta {d['trial_pass_rate']:+.3f} | wall delta {d['wall_seconds']:+.2f}s",
     ]
+    for warn in diff.get("warnings", []):
+        lines.append(f"WARN   : {warn}")
+    lines.extend(
+        [
+            f"pass@k : {diff['old']['pass@k']:.3f} -> {diff['new']['pass@k']:.3f} ({d['pass@k']:+.3f})",
+            f"pass^k : {diff['old']['pass^k']:.3f} -> {diff['new']['pass^k']:.3f} ({d['pass^k']:+.3f})",
+            f"rate   : delta {d['trial_pass_rate']:+.3f} | wall delta {d['wall_seconds']:+.2f}s",
+        ]
+    )
     if "tokens_per_accepted_case" in d:
         lines.append(f"tok/acc: delta {d['tokens_per_accepted_case']:+.1f} tokens/accepted case")
     if "cache_hit_ratio" in d:
@@ -2023,6 +2116,44 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def _get_git_sha(root: Path) -> str | None:
+    """Return short HEAD commit SHA for provenance, or None outside a git checkout."""
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if proc.returncode == 0:
+            sha = proc.stdout.strip()
+            return sha or None
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _compute_datasets_sha256(root: Path) -> str:
+    """Compute a deterministic SHA-256 fingerprint over eval dataset files."""
+    h = hashlib.sha256()
+    rel_paths = [
+        "evals/routing/train.jsonl",
+        "evals/routing/holdout.jsonl",
+        "evals/execution/cases.jsonl",
+        "skills/fix-sonar/evals/cases.jsonl",
+        "skills/fix-sonar/evals/expected-results.json",
+    ]
+    for rel in rel_paths:
+        p = root / rel
+        if p.is_file():
+            h.update(rel.encode("utf-8"))
+            h.update(b"\0")
+            h.update(p.read_bytes())
+            h.update(b"\0")
+    return h.hexdigest()[:16]
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = build_arg_parser()
     args = ap.parse_args(argv)
@@ -2035,10 +2166,17 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:  # noqa: BLE001
             print(f"ERROR: failed comparing scorecards: {exc}", file=sys.stderr)
             return 2
+        diff_blob = json.dumps(diff, indent=2)
+        if args.out:
+            out_path = Path(args.out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(diff_blob + "\n", encoding="utf-8")
         if args.emit_json:
-            print(json.dumps(diff, indent=2))
+            print(diff_blob)
         else:
             print(format_comparison(diff))
+            if args.out:
+                print(f"Saved comparison JSON: {args.out}")
         if args.report_only:
             return 0
         return 0 if not diff["regressions"] else 1
@@ -2104,6 +2242,8 @@ def main(argv: list[str] | None = None) -> int:
     scorecard: dict[str, Any] = {
         "schema_version": 1,
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "git_sha": _get_git_sha(root),
+        "datasets_sha256": _compute_datasets_sha256(root),
         "provider": provider.name,
         "model": provider.model,
         "reasoning": args.reasoning,
@@ -2144,9 +2284,9 @@ def main(argv: list[str] | None = None) -> int:
             },
         }
 
-    # Final safety pass: ensure serialized JSON never contains any unredacted secrets
-    json_blob = redact_secrets(json.dumps(scorecard, indent=2))
-    scorecard = json.loads(json_blob)
+    # Final safety pass: recursively redact all string fields BEFORE JSON serialization
+    scorecard = redact_obj(scorecard)
+    json_blob = json.dumps(scorecard, indent=2)
 
     if args.out:
         out_path = Path(args.out)

@@ -219,7 +219,7 @@ python3 evals/run-evals.py --provider hermes-cli --suite routing --split holdout
 python3 evals/run-evals.py --compare evals/results/before.json evals/results/after.json
 ```
 
-See [evals/EVALS-PLAN.md](evals/EVALS-PLAN.md) for the eval architecture, empirical Hermes baseline & A/B findings, and improvement roadmap.
+See [evals/README.md](evals/README.md) for the visual eval assessment, suite breakdown, and metrics guide, and [evals/EVALS-PLAN.md](evals/EVALS-PLAN.md) for the empirical Hermes baseline & improvement roadmap.
 
 ## License
 

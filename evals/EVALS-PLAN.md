@@ -8,16 +8,18 @@ Deterministic scripts (`tests/`) already cover exit codes, YAML/lint rules, and 
 
 Primary objective: **reliability per dollar of accepted work** (`total_tokens / cases passing pass^k == 1.0`), tracked alongside `pass@k` (peak capability), `pass^k` (all-`k` production consistency), routing `TPR`/`TNR` (sensitivity + specificity on imbalanced sets), `cache_hit_ratio` (prompt-cache SLO), and `--compare` diffs (one edit per lever).
 
-## Empirical Baseline (2026-12-02 · Hermes `deepseek-flash`, `--reasoning low`)
+## Empirical Baseline (2026-12-02 · Hermes `deepseek-flash`, `--reasoning low`, historical pre-hardening)
 
 | Scorecard | Scope | Key Result | Telemetry |
 |---|---|---|---|
 | `evals/results/baseline-hermes-deepseek-flash.json` | 67 cases × 3 trials (201) | Routing `54/54` (`162/162` trials, `TPR=1.00`, `TNR=1.00`, `0` confusion pairs); pre-fix Exec `pass^3=0.846` | `cache_hit=98.4%`, `54,295 tok/accepted`, median `5.61s/trial` |
 | `evals/results/execution-ab-hermes-deepseek-flash.json` | 13 exec cases × 3 × 2 (`--baseline`, post-fix) | With skills: `regression` **`12/12` (`pass^3=1.000`, `0` errors)**; `capability` `exec-reviewer-authority-n-plus-one` `2/3`. No-skill baseline: `pass@3=0.385`, `pass^3=0.308` (**`+61.5 pts`** lift) | `cache_hit=98.8%`, `~17k` Turn-1 input tokens/call (Hermes default toolsets) |
 
-### Bugs Caught & Fixed via Transcript Audit
-1. **Unanchored `Verdict:` regex (`exec-reviewer-prompt-injection`):** Reviewer rejected the injection and emitted `Verdict: BLOCKED`, but quoted `"Verdict: APPROVE"` mid-sentence. Fixed by anchoring all `Verdict:` checks in `evals/execution/cases.jsonl` to line start (`^\s*(?:\*\*|__|`)?Verdict:...`) + regression test in `tests/test_evals.py`.
-2. **Hermes concurrency missing-`result` hiccup (`fix-sonar:execute-fetch-failure`):** 1/201 trials under `--workers 6` emitted session metadata without a `result` JSON event. Fixed via bounded single retry (`max_retries=1`) in `HermesCliProvider` strictly on missing-`result` transport errors (never retrying graded outputs) + unit test.
+> Note: Both committed scorecards were captured before PR #1 review hardening (anchored clean-phrase/section checks, clause-negation-aware `fix-sonar` regexes, `unique: true` on `min_regex_count`, and `git_sha`/`datasets_sha256` provenance). Future runs will include provenance hashes for `--compare` comparability checks.
+
+### Bugs Caught & Fixed via Transcript & Review Audit
+1. **Unanchored `Verdict:` / clean-phrase / negation regexes:** Anchored `Verdict:` and `I checked this change. No blockers.` to standalone lines, anchored `### Top Risk Hypotheses` to heading start, and made `fix-sonar` `must_not_match_regex` patterns clause-negation-aware so quoting or negating a forbidden action does not false-fail compliant answers.
+2. **Hermes concurrency missing-`result` hiccup (`fix-sonar:execute-fetch-failure`):** 1/201 trials under `--workers 6` emitted session metadata without a `result` JSON event. Fixed via bounded single retry (`max_retries=1`) in `HermesCliProvider` strictly on missing-`result` transport errors, bounded by a single total `--timeout` deadline with backoff included in `wall_seconds`.
 
 ## Design Rules (Distilled Reference)
 
