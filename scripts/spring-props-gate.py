@@ -328,9 +328,8 @@ def _resolve_m2_pom(group_id: str, artifact_id: str, version: str) -> Path | Non
     return candidates[0][1]
 
 
-def detect_spring_boot_version(repo_root: Path) -> str | None:
-    """Detect pinned Spring Boot version from pom.xml (walking parent POMs in ~/.m2), Gradle, or libs.versions.toml."""
-    pom = repo_root / "pom.xml"
+def _detect_boot_version_in_dir(base_dir: Path) -> str | None:
+    pom = base_dir / "pom.xml"
     if pom.is_file():
         cur_pom: Path | None = pom
         for _ in range(6):
@@ -347,20 +346,76 @@ def detect_spring_boot_version(repo_root: Path) -> str | None:
             cur_pom = _resolve_m2_pom(g, a, v)
 
     for name in ("build.gradle.kts", "build.gradle"):
-        gf = repo_root / name
+        gf = base_dir / name
         if gf.is_file():
             txt = gf.read_text(encoding="utf-8", errors="ignore")
             m = re.search(r"""org\.springframework\.boot["']?\s*\)?\s*version\s*["']([^"']+)["']""", txt)
             if m:
                 return m.group(1).strip()
 
-    catalog = repo_root / "gradle" / "libs.versions.toml"
+    catalog = base_dir / "gradle" / "libs.versions.toml"
     if catalog.is_file():
         txt = catalog.read_text(encoding="utf-8", errors="ignore")
         m = re.search(r"""spring[-_]?boot\s*=\s*["']([^"']+)["']""", txt, re.IGNORECASE)
         if m:
             return m.group(1).strip()
 
+    return None
+
+
+def _safe_child_dirs(parent: Path) -> list[Path]:
+    children: list[Path] = []
+    try:
+        entries = sorted(parent.iterdir())
+    except OSError:
+        return children
+    for p in entries:
+        try:
+            if p.name in SKIP_DIRS or p.name.startswith(".") or p.is_symlink() or not p.is_dir():
+                continue
+        except OSError:
+            continue
+        children.append(p)
+    return children
+
+
+def _candidate_jvm_build_dirs(repo_root: Path, target_files: list[str] | None = None) -> list[Path]:
+    """Return candidate build roots: changed-file ancestors first, then repo_root, then breadth-first depth 1 and 2."""
+    dirs: list[Path] = []
+    seen: set[Path] = set()
+
+    def _add(p: Path) -> None:
+        if p not in seen:
+            seen.add(p)
+            dirs.append(p)
+
+    if target_files:
+        for rel in target_files:
+            cur = (repo_root / rel).parent
+            while True:
+                if cur == repo_root or repo_root in cur.parents:
+                    if cur.name not in SKIP_DIRS:
+                        _add(cur)
+                if cur == repo_root or cur.parent == cur:
+                    break
+                cur = cur.parent
+
+    _add(repo_root)
+    depth1 = _safe_child_dirs(repo_root)
+    for d1 in depth1:
+        _add(d1)
+    for d1 in depth1:
+        for d2 in _safe_child_dirs(d1):
+            _add(d2)
+    return dirs
+
+
+def detect_spring_boot_version(repo_root: Path, target_files: list[str] | None = None) -> str | None:
+    """Detect pinned Spring Boot version from pom.xml (walking parent POMs in ~/.m2), Gradle, or libs.versions.toml (root or monorepo subdirs)."""
+    for candidate in _candidate_jvm_build_dirs(repo_root, target_files=target_files):
+        found = _detect_boot_version_in_dir(candidate)
+        if found:
+            return found
     return None
 
 
@@ -630,6 +685,7 @@ def discover_metadata(
     repo_root: Path,
     explicit_paths: list[str],
     boot_version: str | None,
+    target_files: list[str] | None = None,
 ) -> tuple[MetadataIndex, str | None]:
     idx = MetadataIndex()
     ver = boot_version
@@ -648,7 +704,7 @@ def discover_metadata(
                 idx.load_path(Path(match))
 
         # 2. Resolved Spring Boot JARs for pinned version in ~/.m2 and ~/.gradle (disk-cached per Boot version)
-        ver = boot_version or detect_spring_boot_version(repo_root)
+        ver = boot_version or detect_spring_boot_version(repo_root, target_files=target_files)
         if ver:
             meta_ver, jars = _find_boot_jars(ver)
             _load_boot_jars_cached(meta_ver, jars, idx)
@@ -878,7 +934,7 @@ def main() -> int:
         print("SPRING-PROPS: PASS (0 blockers, 0 warnings; no Spring config or JVM files changed)")
         return 0
 
-    idx, boot_ver = discover_metadata(repo_root, args.metadata, args.boot_version)
+    idx, boot_ver = discover_metadata(repo_root, args.metadata, args.boot_version, target_files=cfg_files + jvm_files)
 
     if idx.sources_loaded == 0 and args.strict and cfg_files:
         print(

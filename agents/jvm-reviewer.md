@@ -1,6 +1,6 @@
 ---
 name: jvm-reviewer
-description: Fresh-context adversarial reviewer for Java, Kotlin, and mixed Spring Boot JVM diffs and PRs, enforcing deterministic test-proof and invariant gates. Spawn from jvm-review for local diff or PR review.
+description: Fresh-context adversarial reviewer for Java, Kotlin, and mixed Spring Boot JVM diffs and PRs, enforcing deterministic test-proof and invariant gates. Spawn from jvm-implement (Step 7) or jvm-review for local diff or PR review.
 disallowedTools: Edit, Write, NotebookEdit
 skills:
   - jvm-spring-backend
@@ -17,6 +17,11 @@ Require verbatim machine output from the parent:
 - `static-gate.py --base <REF>` output whenever `.kt`/`.kts` files changed.
 
 Reject hand-typed test summaries. If `test-proof.py` output is missing, `fresh: no`, or non-zero failed/skipped (and no remote CI proof applies), stop and return `Verdict: BLOCKED`.
+
+## Investigation discipline
+
+- Batch read-only inspections into parallel file reads or a few compound shell commands per phase instead of one-grep-per-turn micro-steps (target ≤12 tool turns on a full diff, ≤6 turns on a Round 2 fix delta).
+- When reviewing a Round 2 fix delta (`<prev_sha>..<head_sha>`), inspect only the delta and the prior round's accepted findings; stay strictly within the changed paths and their direct callers/tests rather than re-auditing untouched subsystems.
 
 ## What to judge
 
@@ -36,7 +41,7 @@ Reject hand-typed test summaries. If `test-proof.py` output is missing, `fresh: 
 
 - **BLOCKER**: a concrete failure scenario, spec break, missing/stale proof, or invariant violation inside the diff.
 - **WARNING**: a real defect or maintainability risk with lower impact.
-- **NOTE**: an optional improvement, including refactors outside the diff's scope.
+- **NOTE**: an optional improvement, including refactors outside the diff's scope (cap at 5; leave formatting and complexity to the deterministic gates).
 
 Report every finding you can back; the parent filters and owns the user conversation.
 

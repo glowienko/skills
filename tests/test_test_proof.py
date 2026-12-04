@@ -187,6 +187,92 @@ class TestProofTests(unittest.TestCase):
         self.assertEqual(res2.returncode, 1)
         self.assertIn("STALE: backend/gradle/libs.versions.toml", res2.stderr)
 
+    def test_gradle_sibling_tasks_dedupe_without_double_count_or_false_staleness(self):
+        # Earlier fast unitTest run created XML before a source edit
+        stale_unit = self.repo / "backend" / "build" / "test-results" / "unitTest" / "TEST-UnitTest.xml"
+        write_xml(stale_unit, tests=5)
+        os.utime(stale_unit, (1_700_000_050, 1_700_000_050))
+
+        # Source edited after unitTest
+        os.utime(self.src, (1_700_000_100, 1_700_000_100))
+
+        # Full test task ran after the edit, covering both UnitTest and E2eTest
+        fresh_unit = self.repo / "backend" / "build" / "test-results" / "test" / "TEST-UnitTest.xml"
+        fresh_e2e = self.repo / "backend" / "build" / "test-results" / "test" / "TEST-E2eTest.xml"
+        write_xml(fresh_unit, tests=5)
+        write_xml(fresh_e2e, tests=3)
+        os.utime(fresh_unit, (1_700_000_200, 1_700_000_200))
+        os.utime(fresh_e2e, (1_700_000_200, 1_700_000_200))
+
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn(f"TESTS: 8 passed, 0 failed, 0 skipped | fresh: yes | sha: {self.sha}", res.stdout)
+
+    def test_gradle_partial_rerun_still_flags_uncovered_stale_test(self):
+        stale_other = self.repo / "backend" / "build" / "test-results" / "unitTest" / "TEST-OtherTest.xml"
+        write_xml(stale_other, tests=4)
+        os.utime(stale_other, (1_700_000_050, 1_700_000_050))
+
+        os.utime(self.src, (1_700_000_100, 1_700_000_100))
+
+        fresh_e2e = self.repo / "backend" / "build" / "test-results" / "test" / "TEST-E2eTest.xml"
+        write_xml(fresh_e2e, tests=2)
+        os.utime(fresh_e2e, (1_700_000_200, 1_700_000_200))
+
+        # Default scan catches that OtherTest is stale
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("fresh: no", res.stdout)
+
+        # Explicit --task test restricts scan to build/test-results/test only
+        res_task = self._run("--task", "test")
+        self.assertEqual(res_task.returncode, 0, res_task.stdout + res_task.stderr)
+        self.assertIn("TESTS: 2 passed, 0 failed, 0 skipped | fresh: yes |", res_task.stdout)
+
+    def test_multimodule_gradle_same_filename_not_collapsed(self):
+        r1 = self.repo / "mod-a" / "build" / "test-results" / "test" / "TEST-AppTest.xml"
+        r2 = self.repo / "mod-b" / "build" / "test-results" / "test" / "TEST-AppTest.xml"
+        write_xml(r1, tests=3)
+        write_xml(r2, tests=4)
+        os.utime(r1, (1_700_000_100, 1_700_000_100))
+        os.utime(r2, (1_700_000_100, 1_700_000_100))
+
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("TESTS: 7 passed, 0 failed, 0 skipped | fresh: yes |", res.stdout)
+
+    def test_newer_passing_subset_task_does_not_shadow_fresh_failing_full_test(self):
+        # Source at t=50
+        os.utime(self.src, (1_700_000_050, 1_700_000_050))
+        # Full `test` task ran at t=100 and failed
+        body = '  <testcase classname="com.acme.OrderServiceTest" name="integrationFails"><failure message="boom"/></testcase>\n'
+        failing_full = self.repo / "backend" / "build" / "test-results" / "test" / "TEST-OrderServiceTest.xml"
+        write_xml(failing_full, tests=5, failures=1, body=body)
+        os.utime(failing_full, (1_700_000_100, 1_700_000_100))
+
+        # Newer `unitTest` subset ran at t=200 and passed (skipping the failing integration method)
+        passing_subset = self.repo / "backend" / "build" / "test-results" / "unitTest" / "TEST-OrderServiceTest.xml"
+        write_xml(passing_subset, tests=4, failures=0)
+        os.utime(passing_subset, (1_700_000_200, 1_700_000_200))
+
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("FAIL: com.acme.OrderServiceTest#integrationFails", res.stdout)
+        self.assertIn("TESTS: 4 passed, 1 failed, 0 skipped | fresh: yes |", res.stdout)
+
+    def test_empty_or_missing_task_flag_errors_explicitly(self):
+        rpt = self.repo / "backend" / "build" / "test-results" / "test" / "TEST-AppTest.xml"
+        write_xml(rpt, tests=2)
+        os.utime(rpt, (1_700_000_100, 1_700_000_100))
+
+        res_empty = self._run("--task", "")
+        self.assertEqual(res_empty.returncode, 2)
+        self.assertIn("non-empty", res_empty.stderr)
+
+        res_missing = self._run("--task", "integrationTest")
+        self.assertEqual(res_missing.returncode, 2)
+        self.assertIn("build/test-results/integrationTest/TEST-*.xml", res_missing.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
