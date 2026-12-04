@@ -1,6 +1,6 @@
 ---
 name: handover-to-review
-description: Generates a copy-pasteable Empirical Review Brief for an optional separate reviewer session or PR review. Use to hand off a branch or PR to /jvm-review without reviewing in place; read-only.
+description: Generates a copy-pasteable Empirical Review Brief for a separate /jvm-review session or inline PR review; read-only, emits the brief only.
 compatibility: Requires git (optional gh when targeting an open PR).
 disable-model-invocation: true
 argument-hint: '[pr <number or url> | <base-ref>]'
@@ -8,7 +8,7 @@ argument-hint: '[pr <number or url> | <base-ref>]'
 
 # Handover to Review
 
-Emit one copy-pasteable **Empirical Review Brief** for an optional separate `/jvm-review` (or external/PR-posting reviewer) session when you want a review beyond `jvm-implement`'s built-in Step 7 loop. Read-only on code.
+Emit one copy-pasteable **Empirical Review Brief** for a separate `/jvm-review` or inline PR-posting review session beyond `jvm-implement`'s Step 7 loop. Read-only on code.
 
 ## Steps
 

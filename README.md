@@ -96,7 +96,7 @@ jvm-implement (outside-in Red → Green, Java/Kotlin/mixed)
    └─► fresh-context review   (Step 7: read-only jvm-reviewer subagent, evidence-based triage, max 2 rounds)
    │
    ▼
-(optional) handover-to-review ──► jvm-review (separate session or inline GitHub PR review)
+handover-to-review ──► jvm-review (when a separate session or inline GitHub PR review is requested)
    │
    ▼
 formal-verify / maintain-agent-docs / harden-harness
@@ -130,7 +130,7 @@ Human Push Gate ──► pr-publish.sh + pr-ci-watch.sh ──► gh-release-wo
 |---|---|
 | `jvm-spring-backend` | Single source of house rules for Java, Kotlin & Spring Boot (hexagonal/DDD, rich domain model, deep modules, FP/immutability, testing, versioned doc/Spring-property verification via Context7) + `references/kotlin.md`, `references/java.md`, `references/package-restructure.md`. |
 | `jvm-implement` | Java, Kotlin, or mixed Maven/Gradle outside-in Red → Green workflow with eager verification ladder, build-the-lever, deterministic proof gates (`test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, `static-gate.py`), adversarial self-audit, and a bounded fresh-context `jvm-reviewer` loop (max 2 rounds). |
-| `handover-to-review` | Generates a copy-pasteable Empirical Review Brief (acceptance spec, concrete risk hypotheses, empirical-proof rules, scope boundary) for an optional separate `/jvm-review` or PR-posting review session. |
+| `handover-to-review` | Generates a copy-pasteable Empirical Review Brief (acceptance spec, concrete risk hypotheses, empirical-proof rules, scope boundary) for a separate `/jvm-review` or inline PR-posting review session. |
 | `jvm-review` | Local diff or remote GitHub PR review for Java/Kotlin JVM repos with invariant/static/test gates, Empirical Review Brief / executable-proof checks, and hunk-validated inline PR comments (`pr-review.py`). |
 | `refine-plan` | Adversarial pre-coding review of an ADR or implementation plan via the `plan-refiner` subagent (routes fuzzy framing/oracles to `sharpen-problem`). |
 | `setup-agent-docs` | Bootstraps a root `AGENTS.md` + `CLAUDE.md` symlink (`init-agent-repo.py`) or creates a folder-scoped `AGENTS.md` + `CLAUDE.md` symlink for evolving subsystems. |

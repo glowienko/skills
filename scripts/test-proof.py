@@ -49,25 +49,29 @@ def is_jvm_src_dir(rel_parts: tuple[str, ...]) -> bool:
     return False
 
 
-def find_reports(root: Path, task: str | None = None) -> list[Path]:
-    """Find Surefire/Failsafe and Gradle JUnit XML report files, deduplicating sibling tasks by newest report."""
+def find_reports(
+    root: Path,
+    task: str | None = None,
+    newest_src_mtime: float = 0.0,
+) -> list[Path]:
+    """Find Surefire/Failsafe and Gradle JUnit XML report files, deduplicating sibling tasks safely."""
     reports: set[Path] = set()
     for dirpath, dirnames, filenames in os.walk(root):
         p = Path(dirpath)
         rel_parts = p.relative_to(root).parts
         # Prune heavy compiled output directories inside target/ and build/
         if rel_parts and rel_parts[-1] == "target":
-            dirnames[:] = sorted(d for d in dirnames if d.endswith("-reports"))
+            dirnames[:] = [] if task is not None else sorted(d for d in dirnames if d.endswith("-reports"))
         elif rel_parts and rel_parts[-1] == "build":
             dirnames[:] = sorted(d for d in dirnames if d == "test-results")
-        elif task and len(rel_parts) >= 2 and rel_parts[-2] == "build" and rel_parts[-1] == "test-results":
+        elif task is not None and len(rel_parts) >= 2 and rel_parts[-2] == "build" and rel_parts[-1] == "test-results":
             dirnames[:] = sorted(d for d in dirnames if d == task)
         else:
             dirnames[:] = sorted(
                 d for d in dirnames if d not in {".git", "node_modules", ".idea", ".gradle", ".scratch", ".claude", ".worktrees"}
             )
         is_maven_report = (
-            not task
+            task is None
             and len(rel_parts) >= 2
             and rel_parts[-2] == "target"
             and rel_parts[-1].endswith("-reports")
@@ -75,7 +79,7 @@ def find_reports(root: Path, task: str | None = None) -> list[Path]:
         is_gradle_report = False
         for i in range(len(rel_parts) - 1):
             if rel_parts[i] == "build" and rel_parts[i + 1] == "test-results":
-                if not task or (i + 2 < len(rel_parts) and rel_parts[i + 2] == task):
+                if task is None or (i + 2 < len(rel_parts) and rel_parts[i + 2] == task):
                     is_gradle_report = True
                 break
         if not (is_maven_report or is_gradle_report):
@@ -83,7 +87,7 @@ def find_reports(root: Path, task: str | None = None) -> list[Path]:
         for fname in sorted(filenames):
             if fname.startswith("TEST-") and fname.endswith(".xml"):
                 reports.add(p / fname)
-    return deduplicate_reports(root, sorted(reports))
+    return deduplicate_reports(root, sorted(reports), newest_src_mtime=newest_src_mtime)
 
 
 def _report_dedupe_key(root: Path, rpt: Path) -> tuple[Path, str]:
@@ -97,20 +101,32 @@ def _report_dedupe_key(root: Path, rpt: Path) -> tuple[Path, str]:
     return (rpt.parent, rpt.name)
 
 
-def deduplicate_reports(root: Path, reports: list[Path]) -> list[Path]:
-    """When the same TEST-*.xml exists in sibling task dirs (e.g. unitTest/ and test/), keep the newest copy."""
-    chosen: dict[tuple[Path, str], tuple[float, int, Path]] = {}
+def _report_has_problem(rpt: Path) -> int:
+    """Return 1 when a report contains any failure/error or cannot be parsed, so problems are never shadowed."""
+    try:
+        _, failures, errors, _, _ = parse_report(rpt)
+        return 1 if (failures + errors) > 0 else 0
+    except (ET.ParseError, ValueError, OSError):
+        return 1
+
+
+def deduplicate_reports(root: Path, reports: list[Path], newest_src_mtime: float = 0.0) -> list[Path]:
+    """Deduplicate sibling task reports (e.g. unitTest/ and test/) without shadowing fresh failures or full-suite runs."""
+    chosen: dict[tuple[Path, str], tuple[tuple[int, int, int, float], Path]] = {}
     for rpt in reports:
         try:
             mtime = rpt.stat().st_mtime
         except OSError:
             mtime = 0.0
+        is_fresh = 1 if (newest_src_mtime == 0.0 or mtime > newest_src_mtime) else 0
         is_default_test_task = 1 if rpt.parent.name == "test" else 0
+        has_problem = _report_has_problem(rpt) if is_fresh else 0
+        rank = (is_fresh, has_problem, is_default_test_task, mtime)
         key = _report_dedupe_key(root, rpt)
         prev = chosen.get(key)
-        if prev is None or (mtime, is_default_test_task) > (prev[0], prev[1]):
-            chosen[key] = (mtime, is_default_test_task, rpt)
-    return sorted(entry[2] for entry in chosen.values())
+        if prev is None or rank > prev[0]:
+            chosen[key] = (rank, rpt)
+    return sorted(entry[1] for entry in chosen.values())
 
 
 def newest_source_file(root: Path) -> tuple[float, Path | None]:
@@ -193,10 +209,20 @@ def main() -> int:
         print(f"ERROR: root directory does not exist: {root}", file=sys.stderr)
         return 2
 
-    reports = find_reports(root, task=args.task)
+    if args.task is not None and not args.task.strip():
+        print("ERROR: --task must be a non-empty Gradle task name", file=sys.stderr)
+        return 2
+
+    newest_src_mtime, newest_src = newest_source_file(root)
+    reports = find_reports(root, task=args.task, newest_src_mtime=newest_src_mtime)
     if not reports:
+        checked = (
+            f"build/test-results/{args.task}/TEST-*.xml"
+            if args.task is not None
+            else "target/*-reports/TEST-*.xml and build/test-results/**/TEST-*.xml"
+        )
         print(
-            "ERROR: no JUnit XML reports found (checked target/*-reports/TEST-*.xml and build/test-results/**/TEST-*.xml)",
+            f"ERROR: no JUnit XML reports found (checked {checked})",
             file=sys.stderr,
         )
         return 2
@@ -222,7 +248,6 @@ def main() -> int:
             oldest_report_mtime = mtime
             oldest_report = rpt
 
-    newest_src_mtime, newest_src = newest_source_file(root)
     fresh = True
     if newest_src is not None and oldest_report_mtime <= newest_src_mtime:
         fresh = False

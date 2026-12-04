@@ -455,6 +455,18 @@ class SpringPropsGateTests(unittest.TestCase):
                 "META-INF/spring-configuration-metadata.json",
                 json.dumps({"properties": [{"name": "server.port", "type": "java.lang.Integer"}]}),
             )
+        # Depth-2 alphabetically earlier legacy dir must not shadow depth-1 backend/
+        legacy_pom = self.repo / "a-archive" / "old-demo" / "pom.xml"
+        legacy_pom.parent.mkdir(parents=True)
+        legacy_pom.write_text(
+            "<project><parent><artifactId>spring-boot-starter-parent</artifactId><version>2.7.0</version></parent></project>\n",
+            encoding="utf-8",
+        )
+        # Symlinked directory must be skipped cleanly
+        outside = self.tmp / "outside_dir"
+        outside.mkdir()
+        (self.repo / "a-symlink").symlink_to(outside)
+
         toml = self.repo / "backend" / "gradle" / "libs.versions.toml"
         toml.parent.mkdir(parents=True)
         toml.write_text('[versions]\nspring-boot = "4.1.3"\n', encoding="utf-8")
@@ -462,7 +474,7 @@ class SpringPropsGateTests(unittest.TestCase):
         res.mkdir(parents=True)
         (res / "application.yml").write_text("server:\n  port: 8080\n", encoding="utf-8")
 
-        env = dict(os.environ, HOME=str(fake_home))
+        env = dict(os.environ, HOME=str(fake_home), XDG_CACHE_HOME=str(fake_home / ".cache"))
         proc = subprocess.run(
             [sys.executable, str(SCRIPT), "--all"],
             cwd=str(self.repo),
@@ -471,7 +483,20 @@ class SpringPropsGateTests(unittest.TestCase):
             env=env,
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("metadata: 1 sources", proc.stdout)
         self.assertIn("Boot 4.1.3", proc.stdout)
+
+        # Unknown property in loaded namespace must fail closed
+        (res / "application.yml").write_text("server:\n  not-a-real-prop: true\n", encoding="utf-8")
+        proc_bad = subprocess.run(
+            [sys.executable, str(SCRIPT), "--all"],
+            cwd=str(self.repo),
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(proc_bad.returncode, 1, proc_bad.stdout + proc_bad.stderr)
+        self.assertIn("unknown-spring-property", proc_bad.stdout)
 
 
 if __name__ == "__main__":

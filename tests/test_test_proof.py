@@ -241,6 +241,38 @@ class TestProofTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("TESTS: 7 passed, 0 failed, 0 skipped | fresh: yes |", res.stdout)
 
+    def test_newer_passing_subset_task_does_not_shadow_fresh_failing_full_test(self):
+        # Source at t=50
+        os.utime(self.src, (1_700_000_050, 1_700_000_050))
+        # Full `test` task ran at t=100 and failed
+        body = '  <testcase classname="com.acme.OrderServiceTest" name="integrationFails"><failure message="boom"/></testcase>\n'
+        failing_full = self.repo / "backend" / "build" / "test-results" / "test" / "TEST-OrderServiceTest.xml"
+        write_xml(failing_full, tests=5, failures=1, body=body)
+        os.utime(failing_full, (1_700_000_100, 1_700_000_100))
+
+        # Newer `unitTest` subset ran at t=200 and passed (skipping the failing integration method)
+        passing_subset = self.repo / "backend" / "build" / "test-results" / "unitTest" / "TEST-OrderServiceTest.xml"
+        write_xml(passing_subset, tests=4, failures=0)
+        os.utime(passing_subset, (1_700_000_200, 1_700_000_200))
+
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("FAIL: com.acme.OrderServiceTest#integrationFails", res.stdout)
+        self.assertIn("TESTS: 4 passed, 1 failed, 0 skipped | fresh: yes |", res.stdout)
+
+    def test_empty_or_missing_task_flag_errors_explicitly(self):
+        rpt = self.repo / "backend" / "build" / "test-results" / "test" / "TEST-AppTest.xml"
+        write_xml(rpt, tests=2)
+        os.utime(rpt, (1_700_000_100, 1_700_000_100))
+
+        res_empty = self._run("--task", "")
+        self.assertEqual(res_empty.returncode, 2)
+        self.assertIn("non-empty", res_empty.stderr)
+
+        res_missing = self._run("--task", "integrationTest")
+        self.assertEqual(res_missing.returncode, 2)
+        self.assertIn("build/test-results/integrationTest/TEST-*.xml", res_missing.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
