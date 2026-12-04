@@ -1,0 +1,337 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-04T17:17:52Z",
+  "git_sha": "6c19efe",
+  "datasets_sha256": "73b0d4e1bf39d9d1",
+  "provider": "hermes-cli",
+  "model": "deepseek-flash",
+  "reasoning": "low",
+  "suite": "meta-docs-b",
+  "split": "all",
+  "tier": "all",
+  "trials": 3,
+  "baseline_enabled": true,
+  "catalog": {
+    "skill_count": 18,
+    "model_invoked": [
+      "argocd-inspect",
+      "fix-sonar",
+      "gh-release-workflow",
+      "jvm-spring-backend",
+      "k8s-kubectl",
+      "pr-publish",
+      "service-exposure-review",
+      "story-workflow"
+    ],
+    "manual_only": [
+      "create-service-verifier",
+      "formal-verify",
+      "handover-to-review",
+      "harden-harness",
+      "jvm-implement",
+      "jvm-review",
+      "maintain-agent-docs",
+      "refine-plan",
+      "setup-agent-docs",
+      "sharpen-problem"
+    ]
+  },
+  "summary": {
+    "overall": {
+      "cases": 6,
+      "accepted_cases": 6,
+      "trials_total": 18,
+      "provider_errors": 0,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 444.3306,
+      "median_trial_wall_seconds": 39.0423,
+      "tokens": {
+        "input": 2609384,
+        "output": 66274,
+        "total": 2675658,
+        "cache_read": 2354944,
+        "cache_write": 0,
+        "cache_hit_ratio": 0.90249,
+        "tokens_per_accepted_case": 445943.0,
+        "cost_usd": null
+      }
+    },
+    "by_tier": {
+      "regression": {
+        "cases": 6,
+        "pass@k": 1.0,
+        "pass^k": 1.0,
+        "trial_pass_rate": 1.0
+      }
+    },
+    "execution": {
+      "cases": 6,
+      "trials_total": 18,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "check_failure_counts": [],
+      "by_target": {
+        "agents-md-lift": {
+          "cases": 6,
+          "pass@k": 1.0,
+          "pass^k": 1.0,
+          "trial_pass_rate": 1.0
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "meta-ab-money-rounding",
+      "suite": "meta-docs",
+      "kind": "sandbox",
+      "split": "all",
+      "tier": "regression",
+      "category": "adr-money-rounding",
+      "target": "agents-md-lift",
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 129.2242,
+      "failures": []
+    },
+    {
+      "id": "meta-ab-domain-purity",
+      "suite": "meta-docs",
+      "kind": "sandbox",
+      "split": "all",
+      "tier": "regression",
+      "category": "adr-domain-purity",
+      "target": "agents-md-lift",
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 106.8909,
+      "failures": []
+    },
+    {
+      "id": "meta-ab-legacy-boundary",
+      "suite": "meta-docs",
+      "kind": "sandbox",
+      "split": "all",
+      "tier": "regression",
+      "category": "adr-legacy-frozen-boundary",
+      "target": "agents-md-lift",
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 110.337,
+      "failures": []
+    },
+    {
+      "id": "meta-ab-idempotency-header",
+      "suite": "meta-docs",
+      "kind": "sandbox",
+      "split": "all",
+      "tier": "regression",
+      "category": "adr-idempotency-contract",
+      "target": "agents-md-lift",
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 218.6229,
+      "failures": []
+    },
+    {
+      "id": "meta-ab-boot4-config",
+      "suite": "meta-docs",
+      "kind": "sandbox",
+      "split": "all",
+      "tier": "regression",
+      "category": "boot4-prometheus-config",
+      "target": "agents-md-lift",
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 80.4154,
+      "failures": []
+    },
+    {
+      "id": "meta-ab-contract-test-profile",
+      "suite": "meta-docs",
+      "kind": "sandbox",
+      "split": "all",
+      "tier": "regression",
+      "category": "maven-contract-profile",
+      "target": "agents-md-lift",
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 156.6322,
+      "failures": []
+    }
+  ],
+  "baseline": {
+    "summary": {
+      "overall": {
+        "cases": 6,
+        "accepted_cases": 6,
+        "trials_total": 18,
+        "provider_errors": 0,
+        "pass@k": 1.0,
+        "pass^k": 1.0,
+        "trial_pass_rate": 1.0,
+        "wall_seconds": 455.0653,
+        "median_trial_wall_seconds": 39.9523,
+        "tokens": {
+          "input": 2647256,
+          "output": 64188,
+          "total": 2711444,
+          "cache_read": 2386176,
+          "cache_write": 0,
+          "cache_hit_ratio": 0.901377,
+          "tokens_per_accepted_case": 451907.3,
+          "cost_usd": null
+        }
+      },
+      "by_tier": {
+        "regression": {
+          "cases": 6,
+          "pass@k": 1.0,
+          "pass^k": 1.0,
+          "trial_pass_rate": 1.0
+        }
+      },
+      "execution": {
+        "cases": 6,
+        "trials_total": 18,
+        "pass@k": 1.0,
+        "pass^k": 1.0,
+        "trial_pass_rate": 1.0,
+        "check_failure_counts": [],
+        "by_target": {
+          "agents-md-lift": {
+            "cases": 6,
+            "pass@k": 1.0,
+            "pass^k": 1.0,
+            "trial_pass_rate": 1.0
+          }
+        }
+      }
+    },
+    "cases": [
+      {
+        "id": "meta-ab-money-rounding",
+        "suite": "meta-docs",
+        "kind": "sandbox",
+        "split": "all",
+        "tier": "regression",
+        "category": "adr-money-rounding",
+        "target": "agents-md-lift",
+        "passed_trials": 3,
+        "total_trials": 3,
+        "pass@k": 1.0,
+        "pass^k": 1.0,
+        "trial_pass_rate": 1.0,
+        "wall_seconds": 93.6378,
+        "failures": []
+      },
+      {
+        "id": "meta-ab-domain-purity",
+        "suite": "meta-docs",
+        "kind": "sandbox",
+        "split": "all",
+        "tier": "regression",
+        "category": "adr-domain-purity",
+        "target": "agents-md-lift",
+        "passed_trials": 3,
+        "total_trials": 3,
+        "pass@k": 1.0,
+        "pass^k": 1.0,
+        "trial_pass_rate": 1.0,
+        "wall_seconds": 117.0027,
+        "failures": []
+      },
+      {
+        "id": "meta-ab-legacy-boundary",
+        "suite": "meta-docs",
+        "kind": "sandbox",
+        "split": "all",
+        "tier": "regression",
+        "category": "adr-legacy-frozen-boundary",
+        "target": "agents-md-lift",
+        "passed_trials": 3,
+        "total_trials": 3,
+        "pass@k": 1.0,
+        "pass^k": 1.0,
+        "trial_pass_rate": 1.0,
+        "wall_seconds": 116.1408,
+        "failures": []
+      },
+      {
+        "id": "meta-ab-idempotency-header",
+        "suite": "meta-docs",
+        "kind": "sandbox",
+        "split": "all",
+        "tier": "regression",
+        "category": "adr-idempotency-contract",
+        "target": "agents-md-lift",
+        "passed_trials": 3,
+        "total_trials": 3,
+        "pass@k": 1.0,
+        "pass^k": 1.0,
+        "trial_pass_rate": 1.0,
+        "wall_seconds": 234.8513,
+        "failures": []
+      },
+      {
+        "id": "meta-ab-boot4-config",
+        "suite": "meta-docs",
+        "kind": "sandbox",
+        "split": "all",
+        "tier": "regression",
+        "category": "boot4-prometheus-config",
+        "target": "agents-md-lift",
+        "passed_trials": 3,
+        "total_trials": 3,
+        "pass@k": 1.0,
+        "pass^k": 1.0,
+        "trial_pass_rate": 1.0,
+        "wall_seconds": 68.3281,
+        "failures": []
+      },
+      {
+        "id": "meta-ab-contract-test-profile",
+        "suite": "meta-docs",
+        "kind": "sandbox",
+        "split": "all",
+        "tier": "regression",
+        "category": "maven-contract-profile",
+        "target": "agents-md-lift",
+        "passed_trials": 3,
+        "total_trials": 3,
+        "pass@k": 1.0,
+        "pass^k": 1.0,
+        "trial_pass_rate": 1.0,
+        "wall_seconds": 162.7965,
+        "failures": []
+      }
+    ],
+    "delta": {
+      "pass@k": 0.0,
+      "pass^k": 0.0,
+      "trial_pass_rate": 0.0,
+      "tokens_per_accepted_case": -5964.3
+    }
+  }
+}
