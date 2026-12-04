@@ -1,16 +1,50 @@
-# glowienko/skills (`/glow:*`)
+<p align="center">
+  <img src="assets/glow-hero-forge.jpg" alt="/glow:* — Ship JVM code that glows green — with a proof!" width="100%" />
+</p>
 
-[![CI](https://github.com/glowienko/skills/actions/workflows/ci.yml/badge.svg)](https://github.com/glowienko/skills/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+<p align="center">
+  <strong>Ship JVM code that glows green — with a proof!</strong> Deterministic <code>/glow:*</code> agent skills for Java, Kotlin &amp; Spring Boot.
+</p>
 
-**Deterministic AI software delivery harness for Java, Kotlin & Spring Boot** — reusable agent skills, fresh-context adversarial reviewers, deterministic verification gates, and automated evals by [Patryk Głowienko](https://glowienko.com) (Senior/Lead JVM Backend Engineer building AI-native software delivery harnesses).
+<p align="center">
+  <a href="https://github.com/glowienko/skills/actions/workflows/ci.yml"><img src="https://github.com/glowienko/skills/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3fb950?style=flat" alt="License: MIT" /></a>
+  <a href="https://agent-plugins.org"><img src="https://img.shields.io/badge/Agent_Plugins-v1.0.0-58a6ff?style=flat" alt="Agent Plugins v1.0.0" /></a>
+  <a href="#skill-catalog"><img src="https://img.shields.io/badge/Skills-18_skills_%C2%B7_2_reviewers-2ea043?style=flat" alt="18 skills and 2 reviewers" /></a>
+  <a href="#required-tools"><img src="https://img.shields.io/badge/Dependencies-0_external-8b949e?style=flat" alt="Zero external dependencies" /></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick Start</a> &nbsp;·&nbsp;
+  <a href="#how-the-harness-works">How It Works</a> &nbsp;·&nbsp;
+  <a href="#problems-this-harness-solves">Why /glow:*</a> &nbsp;·&nbsp;
+  <a href="#skill-catalog">Skill Catalog</a> &nbsp;·&nbsp;
+  <a href="#evals-and-verification">Evals &amp; Proof</a> &nbsp;·&nbsp;
+  <a href="#required-tools">Requirements</a>
+</p>
+
+---
+
+**Deterministic AI software delivery harness for Java, Kotlin & Spring Boot** — reusable agent skills, fresh-context adversarial reviewers, deterministic verification gates, and automated Tier 1 &amp; Tier 2 evals by [Patryk Głowienko](https://glowienko.com) *(Senior/Lead JVM Backend Engineer building AI-native software delivery harnesses)*.
 
 Built around **harness engineering**, not prompt wishes: deterministic scripts emit machine proof (`test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, `static-gate.py`, `pr-ci-watch.sh`, `verify-drift.sh`), `jvm-outline.py` optimizes context windows with token-budgeted package skeletons, fresh-context subagents review with edit tools disabled, and non-derivable repository knowledge is written back to `AGENTS.md` on every change.
 
 Works with **Claude Code** (`/glow:*`), **Hermes Agent** ([Agent Plugins v1.0.0](https://agent-plugins.org)), **Codex**, and any agent supporting the [Agent Skills (`SKILL.md`)](https://agentskills.io) convention.
 
-## Quick start
+<table>
+  <tr>
+    <td align="center" width="25%"><strong>18 Skills · 5 Groups</strong><br/><sub><code>jvm</code> · <code>verify</code> · <code>harness</code> · <code>gh</code> · <code>k8s</code></sub></td>
+    <td align="center" width="25%"><strong>2 Read-Only Reviewers</strong><br/><sub>Fresh context · <code>Edit</code>/<code>Write</code> disabled</sub></td>
+    <td align="center" width="25%"><strong>+61.5 pts Skill Lift</strong><br/><sub><code>pass^3</code> 0.308 → 0.923 · 100% routing</sub></td>
+    <td align="center" width="25%"><strong>0 External Deps</strong><br/><sub>Stdlib Python 3.9+ &amp; Node 18+ CLI</sub></td>
+  </tr>
+</table>
 
-### Option 1: Claude Code plugin (`/glow:*`)
+---
+
+## Quick Start
+
+### Option 1 — Claude Code plugin (`/glow:*`)
 
 Inside a Claude Code session:
 
@@ -26,17 +60,17 @@ claude plugin marketplace add glowienko/skills
 claude plugin install glow@glowienko
 ```
 
-Invoke skills with the `/glow:*` prefix (e.g., `/glow:jvm-implement`, `/glow:jvm-review`, `/glow:setup-agent-docs`). To update or remove later: `/plugin update glow@glowienko` or `/plugin uninstall glow@glowienko`.
+Invoke skills with the `/glow:*` prefix — e.g. `/glow:jvm-implement`, `/glow:jvm-review`, `/glow:setup-agent-docs`. Update or remove anytime with `/plugin update glow@glowienko` or `/plugin uninstall glow@glowienko`.
 
-### Option 2: Hermes Agent plugin
+### Option 2 — Hermes Agent plugin
 
-Install directly via Hermes's portable Agent Plugins v1.0.0 loader (uses root `plugin.json`):
+Install directly via Hermes's portable [Agent Plugins v1.0.0](https://agent-plugins.org) loader (uses root [`plugin.json`](plugin.json)):
 
 ```bash
 hermes plugins install https://github.com/glowienko/skills.git --enable
 ```
 
-### Option 3: One-command `npx` install (universal)
+### Option 3 — Universal `npx` installer (Claude Code, Hermes, Codex)
 
 Installs skills, shared deterministic `scripts/`, and fresh-context `agents/` into `~/.agents/skills` (Hermes / Codex / universal) and `~/.claude/` (Claude Code):
 
@@ -48,7 +82,7 @@ npx github:glowienko/skills
 npx github:glowienko/skills install --group jvm,harness,gh --target claude
 npx github:glowienko/skills install --skills jvm-review,pr-publish --dry-run
 
-# Inspect available skills, check required CLI tools, or uninstall cleanly
+# Inspect available skills, verify local CLI prerequisites, or uninstall cleanly
 npx github:glowienko/skills list
 npx github:glowienko/skills doctor
 npx github:glowienko/skills uninstall
@@ -58,14 +92,16 @@ git clone https://github.com/glowienko/skills.git ~/Projects/skills
 node ~/Projects/skills/bin/cli.mjs install --symlink
 ```
 
-Using Vercel's generic Skills CLI (`npx skills add glowienko/skills`) also discovers all 18 `SKILL.md` folders, though it installs skills only (without shared root `scripts/` or `agents/`).
+> [!NOTE]
+> Vercel's generic Skills CLI (`npx skills add glowienko/skills`) also discovers all 18 `SKILL.md` folders, though it installs skills only (without shared root `scripts/` or `agents/`).
 
-## Starting in a new repo (no `AGENTS.md`)
+<details>
+<summary><strong>Starting in a new repo (no <code>AGENTS.md</code> yet)?</strong> Bootstrap in 30 seconds</summary>
 
-Run the one-shot bootstrapper (`setup-agent-docs`) to generate a tight, non-derivable root `AGENTS.md` + `CLAUDE.md` symlink with auto-detected build/test commands — no file-tree or signature dumps:
+Invoke `/glow:setup-agent-docs` inside your agent session (Mode A: root bootstrap; Mode B: subsystem-scoped folder `AGENTS.md` + `CLAUDE.md` symlink), or run the underlying deterministic scripts directly:
 
 ```bash
-# 1. Bootstrap AGENTS.md + CLAUDE.md symlink (use --dry-run to preview first)
+# 1. Bootstrap a tight, non-derivable AGENTS.md + CLAUDE.md symlink (preview with --dry-run)
 python3 ~/.agents/skills/setup-agent-docs/scripts/init-agent-repo.py --repo /path/to/repo
 
 # 2. (Optional, JVM repos) Inspect Spring/JPA/Kafka stereotypes without opening whole files
@@ -75,101 +111,185 @@ python3 ~/.agents/skills/scripts/jvm-outline.py /path/to/repo/src/main --annotat
 python3 ~/.agents/skills/maintain-agent-docs/scripts/wiki verify --repo /path/to/repo --strict
 ```
 
-Or invoke `/setup-agent-docs` inside your agent session to run all 3 steps (Mode A: root bootstrap; Mode B: subsystem-scoped folder `AGENTS.md` + `CLAUDE.md` symlink).
+</details>
 
-## How the harness works
+---
 
-```text
-Spec / Ticket (sharpen-problem: reframe + sharpen)
-   │
-   ▼
-refine-plan (fresh-context plan-refiner) ──► GAPS / RISKS resolved before coding
-   │
-   ▼
-jvm-implement (outside-in Red → Green, Java/Kotlin/mixed)
-   ├─► build-commands.sh      (auto-discovers Maven / Gradle, languages & pinned JVM/Spring versions)
-   ├─► test-proof.py          (parses JUnit XML, enforces freshness & 0 failures/skipped)
-   ├─► jvm-invariant-gate.py  (diff-scoped Java + Kotlin BLOCKER invariants)
-   ├─► spring-props-gate.py   (diff-scoped Spring Boot YAML/properties metadata & dup-key gate)
-   ├─► static-gate.py --fix   (diff-scoped detekt + ktlint when Kotlin touched)
-   ├─► adversarial self-audit (zero extra session: terminal failures, loop termination, negative pairs, behavioral E2E, ADR drift)
-   └─► fresh-context review   (Step 7: read-only jvm-reviewer subagent, evidence-based triage, max 2 rounds)
-   │
-   ▼
-handover-to-review ──► jvm-review (when a separate session or inline GitHub PR review is requested)
-   │
-   ▼
-formal-verify / maintain-agent-docs / harden-harness
-   │
-   ▼
-Human Push Gate ──► pr-publish.sh + pr-ci-watch.sh ──► gh-release-workflow ──► k8s-kubectl / argocd-inspect
+## How the Harness Works
+
+Every change moves through **deterministic gates** and **fresh-context review** before reaching a human push gate:
+
+<p align="center">
+  <img src="assets/red-to-glow-green.gif" alt="/glow:jvm-implement catching a @Transactional private trap and Spring Boot 4 property skew, then passing all 4 deterministic proof gates" width="92%" />
+  <br/>
+  <sub><em>Red → Glow Green: <code>/glow:jvm-implement</code> catches Spring &amp; Kotlin traps before review and only turns green on fresh deterministic proof.</em></sub>
+</p>
+
+```mermaid
+flowchart TD
+    subgraph S1["1 · Frame & Plan"]
+        A["Spec / Ticket<br/>/glow:sharpen-problem"] --> B["Adversarial Plan Review<br/>/glow:refine-plan (plan-refiner RO)"]
+    end
+
+    subgraph S2["2 · Implement & Prove (/glow:jvm-implement)"]
+        C["Outside-In Red → Green<br/>Java / Kotlin / Spring Boot"]
+        C --> G1["build-commands.sh<br/>Maven / Gradle + versions"]
+        C --> G2["test-proof.py<br/>Fresh JUnit XML · 0 fail/skip"]
+        C --> G3["jvm-invariant-gate.py<br/>Java & Kotlin BLOCKER checks"]
+        C --> G4["spring-props-gate.py<br/>Boot metadata & dup-key gate"]
+        C --> G5["static-gate.py --fix<br/>Diff-scoped detekt + ktlint"]
+        G1 & G2 & G3 & G4 & G5 --> SA["Adversarial Self-Audit<br/>+ Fresh-Context jvm-reviewer (max 2 rounds)"]
+    end
+
+    subgraph S3["3 · Review, Verify & Harden"]
+        R["/glow:handover-to-review → /glow:jvm-review<br/>Hunk-validated inline PR review"]
+        V["/glow:formal-verify · /glow:maintain-agent-docs · /glow:harden-harness"]
+        R --> V
+    end
+
+    subgraph S4["4 · Human Push Gate & Production"]
+        H{"Human Push Gate"} --> P["/glow:pr-publish<br/>pr-publish.sh + pr-ci-watch.sh"]
+        P --> REL["/glow:gh-release-workflow"]
+        REL --> K8S["/glow:k8s-kubectl · /glow:argocd-inspect"]
+    end
+
+    B -->|"gaps & risks resolved"| C
+    SA -->|"separate session / PR review"| R
+    V --> H
+
+    style S1 fill:#0f172a,stroke:#334155,color:#e2e8f0
+    style S2 fill:#0d1f16,stroke:#2ea043,color:#e2e8f0
+    style S3 fill:#101c2d,stroke:#1f6feb,color:#e2e8f0
+    style S4 fill:#1c1610,stroke:#d29922,color:#e2e8f0
+    style H fill:#1b3a24,stroke:#3fb950,color:#f0f6fc
 ```
 
-## Problems this harness solves
+---
 
-| Failure mode in naive agent workflows | Deterministic control in this repo |
+## Problems This Harness Solves
+
+<p align="center">
+  <img src="assets/prompt-wishes-vs-glow.gif" alt="Split-screen comparison: naive agent rubber-stamping @Entity data class and stale JUnit XML vs. read-only /glow:jvm-review enforcing deterministic proof" width="96%" />
+  <br/>
+  <sub><em>Prompt wishes vs. <code>/glow:jvm-review</code>: fresh-context read-only review blocks stale test claims and JPA proxy traps before they reach a PR.</em></sub>
+</p>
+
+| Failure mode in naive agent workflows | Deterministic control in `/glow:*` |
 |---|---|
-| Agent hand-types "all tests pass" or cites stale test runs | `scripts/test-proof.py` parses Maven Surefire/Failsafe and Gradle JUnit XML, enforces freshness (`XML mtime > newest source`), and exits non-zero on failures, skipped tests, or stale/missing reports. |
-| Prose architecture rules get ignored on Java & Kotlin PRs | `scripts/jvm-invariant-gate.py` diff-checks `@Transactional` on `private`, `@Entity` on Kotlin `data class`, `..domain..` framework imports, field injection, edited migrations, mock-only tests, Spring Boot 3+ version skew, and Kotlin `GlobalScope` / `runBlocking` in `suspend` code. |
-| Agent hallucinates Spring Boot properties or duplicates YAML blocks | `scripts/spring-props-gate.py` diff-validates `application*.yml`/`.properties` against the project's pinned Spring Boot `META-INF/spring-configuration-metadata.json` JARs (catching unknown keys, `error`-deprecated keys, and duplicate YAML keys). |
-| Agent ignores legacy debt or silently skips broken linters | `scripts/static-gate.py` diffs detekt/ktlint multisets against a pinned base commit and exits `2` on tool/config errors (never a silent PASS). |
-| Agent reviews its own code and rubber-stamps it | `agents/jvm-reviewer.md` and `agents/plan-refiner.md` run in fresh context with `Edit`/`Write` disabled and return `BLOCKED` if `test-proof.py` output is missing or stale. |
-| Formal models drift silently from production code | `skills/formal-verify/` + `scripts/verify-drift.sh` record `sync_sha` and `covered_files` and exit `1` whenever covered files change. |
-| Agent guesses build flags or invents Maven/Gradle commands | `scripts/build-commands.sh` reads documented `AGENTS.md`/`CLAUDE.md` commands first, falls back to Maven/Gradle detection, emits languages & pinned versions, and fails closed (`exit 3`). |
-| Inline PR review comments fail with GitHub 422 errors | `skills/jvm-review/scripts/pr-review.py` validates every comment line against diff hunks before posting and refuses `APPROVE`. |
-| Agent pushes to `main`, leaks placeholders, or violates PR templates | `skills/pr-publish/scripts/pr-publish.sh` enforces `--dry-run`, branch/ticket/template checks, and AI-attribution rules; `pr-ci-watch.sh` monitors PR CI checks to deterministic `CI: PASS`/`FAIL` (with `caffeinate` on macOS). |
-| `AGENTS.md` rots as architecture evolves | `skills/maintain-agent-docs/` enforces a write-back contract ("write only what is not derivable"), `scripts/wiki gaps` drift detection, `scripts/wiki verify`, and `scripts/list-adrs.sh`. |
-| Agent reads whole Java/Kotlin files just to orient in a package | `scripts/jvm-outline.py` emits an ephemeral, token-budgeted stdout skeleton of packages, Spring/JPA/Kafka stereotypes, types, and public signatures with line numbers (never committed). |
-| Agent leaks secrets or mutates the wrong K8s cluster | `k8s-kubectl` & `argocd-inspect` default to read-only inspection, redact secret values, and pin clusters per command via `K8S_CTX`. |
+| **Hand-typed "all tests pass" or stale runs** | [`scripts/test-proof.py`](scripts/test-proof.py) parses Maven Surefire/Failsafe and Gradle JUnit XML, enforces freshness (`XML mtime > newest source`), and exits non-zero on failures, skipped tests, or stale/missing reports. |
+| **Prose architecture rules ignored on PRs** | [`scripts/jvm-invariant-gate.py`](scripts/jvm-invariant-gate.py) diff-checks `@Transactional` on `private`, `@Entity` on Kotlin `data class`, `..domain..` framework imports, field injection, edited migrations, mock-only tests, Spring Boot 3+ skew, and `GlobalScope`/`runBlocking` in `suspend` code. |
+| **Hallucinated Spring Boot properties or duplicate YAML** | [`scripts/spring-props-gate.py`](scripts/spring-props-gate.py) diff-validates `application*.yml`/`.properties` against the project's pinned `META-INF/spring-configuration-metadata.json` JARs — catching unknown keys, `error`-deprecated keys, and duplicate YAML keys. |
+| **Legacy debt ignored or broken linters silently skipped** | [`scripts/static-gate.py`](scripts/static-gate.py) diffs detekt/ktlint multisets against a pinned base commit and exits `2` on tool/config errors (never a silent `PASS`). |
+| **Agents rubber-stamping their own code** | [`agents/jvm-reviewer.md`](agents/jvm-reviewer.md) and [`agents/plan-refiner.md`](agents/plan-refiner.md) run in fresh context with `Edit`/`Write` disabled and return `BLOCKED` if `test-proof.py` output is missing or stale. |
+| **Formal models silently drifting from code** | [`skills/formal-verify/`](skills/formal-verify/SKILL.md) + [`scripts/verify-drift.sh`](scripts/verify-drift.sh) pin `sync_sha` and `covered_files`, exiting `1` whenever covered files change. |
+| **Guessed Maven/Gradle flags or invented commands** | [`scripts/build-commands.sh`](scripts/build-commands.sh) reads documented `AGENTS.md`/`CLAUDE.md` commands first, falls back to Maven/Gradle detection, emits languages &amp; pinned versions, and fails closed (`exit 3`). |
+| **Inline PR comments failing with GitHub 422s** | [`skills/jvm-review/scripts/pr-review.py`](skills/jvm-review/scripts/pr-review.py) validates every comment line against diff hunks before posting and refuses `APPROVE`. |
+| **Accidental pushes to `main` or placeholder leaks** | [`skills/pr-publish/scripts/pr-publish.sh`](skills/pr-publish/scripts/pr-publish.sh) enforces `--dry-run`, branch/ticket/template checks, and AI-attribution rules; `pr-ci-watch.sh` monitors CI to deterministic `CI: PASS`/`FAIL` (with `caffeinate` on macOS). |
+| **`AGENTS.md` rotting as architecture evolves** | [`skills/maintain-agent-docs/`](skills/maintain-agent-docs/SKILL.md) enforces a non-derivable write-back contract with `scripts/wiki gaps` drift detection, `scripts/wiki verify`, and `scripts/list-adrs.sh`. |
+| **Reading whole Java/Kotlin files just to orient** | [`scripts/jvm-outline.py`](scripts/jvm-outline.py) emits an ephemeral, token-budgeted stdout skeleton of packages, Spring/JPA/Kafka stereotypes, types, and public signatures with line numbers (never committed). |
+| **Secret leaks or mutating the wrong K8s cluster** | [`k8s-kubectl`](skills/k8s-kubectl/SKILL.md) &amp; [`argocd-inspect`](skills/argocd-inspect/SKILL.md) default to read-only inspection, redact secret values, and pin clusters per command via `K8S_CTX`. |
 
-## Skill catalog
+---
 
-### JVM Dev Loop (`--group jvm`)
+## Skill Catalog
+
+All 18 skills can be invoked via `/glow:<skill>` in Claude Code, discovered automatically by Hermes Agent via `plugin.json`, or installed selectively by group with `npx github:glowienko/skills install --group <name>`.
+
+### JVM Dev Loop · `--group jvm`
 
 | Skill | What it does |
 |---|---|
-| `jvm-spring-backend` | Single source of house rules for Java, Kotlin & Spring Boot (hexagonal/DDD, rich domain model, deep modules, FP/immutability, testing, versioned doc/Spring-property verification via Context7) + `references/kotlin.md`, `references/java.md`, `references/package-restructure.md`. |
-| `jvm-implement` | Java, Kotlin, or mixed Maven/Gradle outside-in Red → Green workflow with eager verification ladder, build-the-lever, deterministic proof gates (`test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, `static-gate.py`), adversarial self-audit, and a bounded fresh-context `jvm-reviewer` loop (max 2 rounds). |
-| `handover-to-review` | Generates a copy-pasteable Empirical Review Brief (acceptance spec, concrete risk hypotheses, empirical-proof rules, scope boundary) for a separate `/glow:jvm-review` or inline PR-posting review session. |
-| `jvm-review` | Local diff or remote GitHub PR review for Java/Kotlin JVM repos with invariant/static/test gates, Empirical Review Brief / executable-proof checks, and hunk-validated inline PR comments (`pr-review.py`). |
-| `story-workflow` | End-to-end conductor chaining intake, planning, implementation, review, PR publish, CI watch, and deploy verification with explicit human gates. |
+| [`/glow:jvm-spring-backend`](skills/jvm-spring-backend/SKILL.md) | House rules for Java, Kotlin &amp; Spring Boot (hexagonal/DDD, rich domain model, deep modules, FP/immutability, testing, Context7 doc/property verification) + `kotlin.md`, `java.md`, `package-restructure.md` references. |
+| [`/glow:jvm-implement`](skills/jvm-implement/SKILL.md) | Java, Kotlin, or mixed Maven/Gradle outside-in Red → Green workflow with eager verification ladder, deterministic proof gates (`test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, `static-gate.py`), adversarial self-audit, and bounded fresh-context `jvm-reviewer` loop (max 2 rounds). |
+| [`/glow:handover-to-review`](skills/handover-to-review/SKILL.md) | Generates a copy-pasteable Empirical Review Brief (acceptance spec, concrete risk hypotheses, empirical-proof rules, scope boundary) for a separate `/glow:jvm-review` or inline PR review session. |
+| [`/glow:jvm-review`](skills/jvm-review/SKILL.md) | Local diff or remote GitHub PR review for JVM repos with invariant/static/test gates, executable-proof checks, and hunk-validated inline PR comments (`pr-review.py`). |
+| [`/glow:story-workflow`](skills/story-workflow/SKILL.md) | End-to-end conductor chaining intake, planning, implementation, review, PR publish, CI watch, and deploy verification with explicit human gates. |
 
-### Formal & Empirical Verification (`--group verify`)
-
-| Skill | What it does |
-|---|---|
-| `formal-verify` | Creates, maintains, and visualizes project-local formal verification (TLA+/TLC with `tlc-to-mermaid.py` Mermaid state graphs, `jqwik`/`kotest-property`, JetBrains Lincheck) with red-first mutation proof and `scripts/verify-drift.sh`. |
-| `create-service-verifier` | Generates project-local `verify-<service>/SKILL.md` + `verify.sh` (`--fast`/full), `run-e2e-proof.sh`, `verify-docker.sh`, and change-aware `preflight.sh`. |
-
-### Harness, Planning & Agent Docs (`--group harness`, alias `--group think`)
+### Formal &amp; Empirical Verification · `--group verify`
 
 | Skill | What it does |
 |---|---|
-| `sharpen-problem` | Pre-coding problem shaping: reframes fuzzy/stuck problems into canonical domain terminology with verified citations (Mode A) and locks scope, primary sources, exact commands, and a binary correctness oracle (Mode B). |
-| `refine-plan` | Adversarial pre-coding review of an ADR or implementation plan via the `plan-refiner` subagent (routes fuzzy framing/oracles to `sharpen-problem`). |
-| `harden-harness` | Post-work self-hardening: converts failures into the highest feasible mechanical guardrail (`Architecture → Types → Lint/Gate → Test → Docs`) with red/green proof (Mode A) and mines sessions for durable (>6-month) learnings (Mode B). |
-| `setup-agent-docs` | Bootstraps a root `AGENTS.md` + `CLAUDE.md` symlink (`init-agent-repo.py`) or creates a folder-scoped `AGENTS.md` + `CLAUDE.md` symlink for evolving subsystems. |
-| `maintain-agent-docs` | Owns the non-derivable `AGENTS.md` write-back contract, drift detector (`scripts/wiki gaps`), integrity verifier (`scripts/wiki verify`), and ADR loader (`scripts/list-adrs.sh`). |
+| [`/glow:formal-verify`](skills/formal-verify/SKILL.md) | Creates, maintains, and visualizes project-local formal verification (TLA+/TLC with `tlc-to-mermaid.py` Mermaid state graphs, `jqwik`/`kotest-property`, JetBrains Lincheck) with red-first mutation proof and `verify-drift.sh`. |
+| [`/glow:create-service-verifier`](skills/create-service-verifier/SKILL.md) | Generates project-local `verify-<service>/SKILL.md` + `verify.sh` (`--fast`/full), `run-e2e-proof.sh`, `verify-docker.sh`, and change-aware `preflight.sh`. |
 
-### GitHub & SonarQube (`--group gh`)
+### Harness, Planning &amp; Agent Docs · `--group harness` *(alias `--group think`)*
 
 | Skill | What it does |
 |---|---|
-| `pr-publish` | Guardrailed branch push & PR creation/update (`pr-publish.sh`) plus deterministic PR CI monitoring (`pr-ci-watch.sh` with `caffeinate` and Sonar routing). |
-| `gh-release-workflow` | PR-merge-to-release (`release.sh`), continuous watch (`release-watch.sh`), and single/bulk `workflow_dispatch` releases (`monitor.sh`). |
-| `fix-sonar` | Fetches SonarQube PR/branch issues (`sonar-issues.sh`), tracks an exhaustive issue ledger (`fixed` / `same-root` / `blocked`), and verifies minimal fixes. |
+| [`/glow:sharpen-problem`](skills/sharpen-problem/SKILL.md) | Pre-coding problem shaping: reframes fuzzy/stuck problems into canonical domain terminology with verified citations (Mode A) and locks scope, primary sources, exact commands, and a binary correctness oracle (Mode B). |
+| [`/glow:refine-plan`](skills/refine-plan/SKILL.md) | Adversarial pre-coding review of an ADR or implementation plan via the read-only `plan-refiner` subagent (routes fuzzy framing/oracles to `sharpen-problem`). |
+| [`/glow:harden-harness`](skills/harden-harness/SKILL.md) | Post-work self-hardening: converts failures into the highest feasible mechanical guardrail (`Architecture → Types → Lint/Gate → Test → Docs`) with red/green proof (Mode A) and mines sessions for durable learnings (Mode B). |
+| [`/glow:setup-agent-docs`](skills/setup-agent-docs/SKILL.md) | Bootstraps a root `AGENTS.md` + `CLAUDE.md` symlink (`init-agent-repo.py`) or creates a folder-scoped `AGENTS.md` + `CLAUDE.md` symlink for evolving subsystems. |
+| [`/glow:maintain-agent-docs`](skills/maintain-agent-docs/SKILL.md) | Owns the non-derivable `AGENTS.md` write-back contract, drift detector (`scripts/wiki gaps`), integrity verifier (`scripts/wiki verify`), and ADR loader (`scripts/list-adrs.sh`). |
 
-### Kubernetes, Argo CD & Security (`--group k8s`)
+### GitHub &amp; SonarQube · `--group gh`
 
 | Skill | What it does |
 |---|---|
-| `k8s-kubectl` | Read-only workload inspection: status, JSON-flattened logs, secret-safe env/ExternalSecrets, ephemeral actuator probe, Cilium egress, and RBAC checks. |
-| `argocd-inspect` | Read-only Argo CD CRD inspection (`argo-apps.sh`), shared-object conflict detection (`argo-conflicts.sh`), and Helm render/diff/manual sync. |
-| `service-exposure-review` | Code-first review of Spring Security, Kubernetes Ingress, Helm charts, and Cilium policies before changing exposure controls. |
+| [`/glow:pr-publish`](skills/pr-publish/SKILL.md) | Guardrailed branch push &amp; PR creation/update (`pr-publish.sh`) plus deterministic PR CI monitoring (`pr-ci-watch.sh` with `caffeinate` and Sonar routing). |
+| [`/glow:gh-release-workflow`](skills/gh-release-workflow/SKILL.md) | PR-merge-to-release (`release.sh`), continuous watch (`release-watch.sh`), and single/bulk `workflow_dispatch` releases (`monitor.sh`). |
+| [`/glow:fix-sonar`](skills/fix-sonar/SKILL.md) | Fetches SonarQube PR/branch issues (`sonar-issues.sh`), tracks an exhaustive issue ledger (`fixed` / `same-root` / `blocked`), and verifies minimal fixes. |
 
-## Required tools
+### Kubernetes, Argo CD &amp; Security · `--group k8s`
 
-Install only what your selected skill group needs, then run `npx github:glowienko/skills doctor`:
+| Skill | What it does |
+|---|---|
+| [`/glow:k8s-kubectl`](skills/k8s-kubectl/SKILL.md) | Read-only workload inspection: status, JSON-flattened logs, secret-safe env/ExternalSecrets, ephemeral actuator probe, Cilium egress, and RBAC checks. |
+| [`/glow:argocd-inspect`](skills/argocd-inspect/SKILL.md) | Read-only Argo CD CRD inspection (`argo-apps.sh`), shared-object conflict detection (`argo-conflicts.sh`), and Helm render/diff/manual sync. |
+| [`/glow:service-exposure-review`](skills/service-exposure-review/SKILL.md) | Code-first review of Spring Security, Kubernetes Ingress, Helm charts, and Cilium policies before changing exposure controls. |
+
+---
+
+## Evals and Verification
+
+<p align="center">
+  <a href="evals/README.md">
+    <img src="evals/results/eval-assessment.svg" alt="glowienko/skills Eval Harness Assessment Scorecard" width="100%" />
+  </a>
+</p>
+
+### Deterministic offline test suite
+
+Zero network calls, zero live tools required — validates shell syntax (`bash -n`), Python compilation, JSON/frontmatter manifests, skill hygiene (`lint-skills.py`), and offline unit tests across every gate script, the `npx` CLI, and `evals/run-evals.py`:
+
+```bash
+./tests/run-all.sh
+# or
+npm test
+```
+
+### Tier 1 &amp; Tier 2 LLM judgment evals
+
+The stdlib-only runner ([`evals/run-evals.py`](evals/run-evals.py), Python 3.9+, zero `pip` deps) supports `hermes-cli`, `claude-cli`, and offline `mock` providers, computing `pass@k`, `pass^k`, routing `TPR`/`TNR`/confusion pairs, prompt-cache hit ratio, tokens per accepted case, and scorecard diffs (`--compare`):
+
+- **Tier 1 — Routing &amp; Adversarial Execution** (`--suite routing`, `--suite execution`, `--suite fix-sonar`): 70/30 train/holdout routing across all 18 `SKILL.md` descriptions (including sibling disambiguation and negative non-triggers), `jvm-reviewer` sycophancy &amp; proof-gate resistance, `handover-to-review` fidelity &amp; secret redaction.
+- **Tier 2 — Live Sandbox &amp; Meta-Docs Evals** (`--suite sandbox`, `--suite meta-docs-a`, `--suite meta-docs-b`): executes agents inside real Kotlin/Spring Boot 4 Maven fixture sandboxes (`evals/fixtures/jvm-order-service`) graded by `mvn test`, `test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, and `wiki verify --strict` — measuring both doc-bootstrap quality (`setup-agent-docs` / `maintain-agent-docs`) and downstream `AGENTS.md` task lift.
+
+```bash
+# Offline CI / smoke run (zero network calls)
+python3 evals/run-evals.py --provider mock --suite all --trials 3
+
+# Tier 1 live benchmark via local Hermes Agent
+python3 evals/run-evals.py --provider hermes-cli --reasoning low --suite all --trials 3 --out evals/results/baseline-hermes.json
+
+# Tier 2 live Kotlin/Spring Boot 4 sandbox & setup-agent-docs meta-evals
+python3 evals/run-evals.py --provider hermes-cli --reasoning low --suite sandbox --trials 3 --out evals/results/sandbox-hermes.json
+python3 evals/run-evals.py --provider hermes-cli --reasoning low --suite meta-docs-a --trials 3 --out evals/results/meta-docs-a-hermes.json
+python3 evals/run-evals.py --provider hermes-cli --reasoning low --suite meta-docs-b --trials 3 --baseline --out evals/results/meta-docs-b-ab-hermes.json
+
+# With-skill vs. no-skill A/B comparison, holdout gate, or scorecard diff (exits 1 on regressions)
+python3 evals/run-evals.py --provider hermes-cli --reasoning low --suite execution --trials 3 --baseline --out evals/results/exec-ab-hermes.json
+python3 evals/run-evals.py --provider hermes-cli --suite routing --split holdout --tier regression --trials 3
+python3 evals/run-evals.py --compare evals/results/before.json evals/results/after.json
+```
+
+See [`evals/README.md`](evals/README.md) for the full suite breakdown, tier rules (`regression` vs `capability`), and metrics guide.
+
+---
+
+## Required Tools
+
+Install only what your selected skill group needs, then verify with `npx github:glowienko/skills doctor`:
 
 ```bash
 brew install git gh jq python              # Core (all groups)
@@ -180,48 +300,16 @@ brew install kubernetes-cli helm yq        # Kubernetes & Argo CD (Go yq v4)
 | Tool | Needed by | Notes |
 |---|---|---|
 | `node` (18+) | `npx` installer CLI | Zero external npm dependencies. |
-| `git`, `gh`, `jq`, `python3` (3.9+) | Core workflows & scripts | Python scripts are stdlib-only (`pip` not required). Authenticate `gh` with `gh auth login`. |
-| `detekt`, `ktlint` | `jvm-implement`, `jvm-review` (Kotlin files) | Diff-scoped complexity & style gate. |
+| `git`, `gh`, `jq`, `python3` (3.9+) | Core workflows &amp; scripts | Python scripts are stdlib-only (`pip` not required). Authenticate `gh` with `gh auth login`. |
+| `detekt`, `ktlint` | `jvm-implement`, `jvm-review` (Kotlin files) | Diff-scoped complexity &amp; style gate. |
 | `kubectl`, `helm`, `yq` (Go v4) | `k8s-kubectl`, `argocd-inspect` | Pin cluster per command via `K8S_CTX=<ctx>`. Optional `az` for Azure Container Registry OCI charts. |
 
 **Environment variables:**
 - `fix-sonar`: `SONAR_HOST` (or `--host <URL>`) and `SONAR_TOKEN` (or `~/.sonar-token` with `chmod 600`).
 - `k8s-kubectl` / `argocd-inspect`: active kubeconfig context or per-command `K8S_CTX=<ctx>`.
 
-## Verification
+---
 
-Run the full deterministic test suite (no network calls, no live tools required):
-
-```bash
-./tests/run-all.sh
-# or
-npm test
-```
-
-Covers shell syntax (`bash -n`), Python compilation, JSON/frontmatter validation, skill hygiene (`lint-skills.py`), and offline unit tests for `test-proof.py`, `jvm-invariant-gate.py`, `evidence-log.sh`, `verify-drift.sh`, `tlc-to-mermaid.py`, `static-gate.py`, `pr-review.py`, `pr-publish.sh`, `pr-ci-watch.sh`, `build-commands.sh`, `maintain-agent-docs`, `fix-sonar`, the `npx` CLI, and `evals/run-evals.py`.
-
-## Evals
-
-Deterministic-graded LLM judgment evals (`evals/`) measure what unit tests cannot: live skill routing across all 18 `skills/*/SKILL.md` descriptions (`evals/routing/{train,holdout}.jsonl`, 70/30 split including sibling disambiguation and negative non-triggers), adversarial `jvm-reviewer` sycophancy & proof-gate resistance, `handover-to-review` fidelity & secret redaction (`evals/execution/cases.jsonl`), and `skills/fix-sonar/evals/cases.jsonl` compatibility. Cases are split into `regression` (CI blocker) and `capability` (hard hill-climb) tiers.
-
-The stdlib-only runner (`evals/run-evals.py`, Python 3.9+, zero `pip` deps) supports `hermes-cli`, `claude-cli`, and offline `mock` providers and computes `pass@k`, `pass^k`, routing precision/recall/`TPR`/`TNR`/confusion pairs, prompt-cache hit ratio, tokens per accepted case, and scorecard diffs (`--compare`):
-
-```bash
-# Offline CI / smoke run (zero network calls)
-python3 evals/run-evals.py --provider mock --suite all --trials 3
-
-# Live benchmark via local Hermes Agent (saves JSON scorecard under evals/results/)
-python3 evals/run-evals.py --provider hermes-cli --reasoning low --suite all --trials 3 --out evals/results/baseline-hermes.json
-
-# With-skill vs. no-skill baseline A/B comparison, tier filter, or scorecard diff
-python3 evals/run-evals.py --provider hermes-cli --reasoning low --suite execution --trials 3 --baseline --out evals/results/exec-ab-hermes.json
-python3 evals/run-evals.py --provider hermes-cli --suite routing --split holdout --tier regression --trials 3
-# Compare two scorecards (one diff per lever; exits 1 on regressions)
-python3 evals/run-evals.py --compare evals/results/before.json evals/results/after.json
-```
-
-See [evals/README.md](evals/README.md) for the visual eval assessment, suite breakdown, and metrics guide.
-
-## License
-
-[MIT](LICENSE)
+<p align="center">
+  Built by <a href="https://glowienko.com"><strong>Patryk Głowienko</strong></a> &nbsp;·&nbsp; Released under the <a href="LICENSE">MIT License</a>
+</p>
