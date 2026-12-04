@@ -7,7 +7,7 @@ argument-hint: '[correct <failure> | reflect [focus area]]'
 
 # Harden Harness
 
-Turn failures and session friction into permanent mechanical guardrails or durable (>6-month) harness updates. Set `S=<skill-dir>/../scripts` (or `<repo>/scripts` from a local checkout).
+Turn failures and session friction into permanent mechanical guardrails or durable (>6-month) harness updates. Set `S=<skill-dir>/../scripts` (flat install) or `<skill-dir>/../../scripts` (plugin / repo checkout).
 
 Choose the entry mode:
 - **Mode A (Correct a failure):** you already have a concrete bug, review finding, or repeated agent mistake to prevent permanently.

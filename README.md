@@ -1,16 +1,42 @@
-# glowienko/skills
+# glowienko/skills (`/glow:*`)
 
 [![CI](https://github.com/glowienko/skills/actions/workflows/ci.yml/badge.svg)](https://github.com/glowienko/skills/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Production-grade Java, Kotlin & Spring Boot agent skills, fresh-context adversarial reviewers, and deterministic verification gates** — distilling 10+ years of JVM backend architecture (Spring Boot 3/4, Hexagonal/DDD, Maven/Gradle, Kubernetes, Argo CD, and SonarQube) into reusable AI coding workflows.
+**Deterministic AI software delivery harness for Java, Kotlin & Spring Boot** — reusable agent skills, fresh-context adversarial reviewers, deterministic verification gates, and automated evals by [Patryk Głowienko](https://glowienko.com) (Senior/Lead JVM Backend Engineer building AI-native software delivery harnesses).
 
 Built around **harness engineering**, not prompt wishes: deterministic scripts emit machine proof (`test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, `static-gate.py`, `pr-ci-watch.sh`, `verify-drift.sh`), `jvm-outline.py` optimizes context windows with token-budgeted package skeletons, fresh-context subagents review with edit tools disabled, and non-derivable repository knowledge is written back to `AGENTS.md` on every change.
 
-Works with **Claude Code**, **Hermes Agent**, **Codex**, and any agent supporting the [Agent Skills (`SKILL.md`)](https://agentskills.io) convention.
+Works with **Claude Code** (`/glow:*`), **Hermes Agent** ([Agent Plugins v1.0.0](https://agent-plugins.org)), **Codex**, and any agent supporting the [Agent Skills (`SKILL.md`)](https://agentskills.io) convention.
 
 ## Quick start
 
-### Option 1: One-command `npx` install (recommended)
+### Option 1: Claude Code plugin (`/glow:*`)
+
+Inside a Claude Code session:
+
+```text
+/plugin marketplace add glowienko/skills
+/plugin install glow@glowienko
+```
+
+Or from your terminal via the `claude` CLI:
+
+```bash
+claude plugin marketplace add glowienko/skills
+claude plugin install glow@glowienko
+```
+
+Invoke skills with the `/glow:*` prefix (e.g., `/glow:jvm-implement`, `/glow:jvm-review`, `/glow:setup-agent-docs`). To update or remove later: `/plugin update glow@glowienko` or `/plugin uninstall glow@glowienko`.
+
+### Option 2: Hermes Agent plugin
+
+Install directly via Hermes's portable Agent Plugins v1.0.0 loader (uses root `plugin.json`):
+
+```bash
+hermes plugins install https://github.com/glowienko/skills.git --enable
+```
+
+### Option 3: One-command `npx` install (universal)
 
 Installs skills, shared deterministic `scripts/`, and fresh-context `agents/` into `~/.agents/skills` (Hermes / Codex / universal) and `~/.claude/` (Claude Code):
 
@@ -18,8 +44,8 @@ Installs skills, shared deterministic `scripts/`, and fresh-context `agents/` in
 # Install everything (copy mode — safe for npx)
 npx github:glowienko/skills
 
-# Install specific groups, individual skills, or a single target
-npx github:glowienko/skills install --group jvm,gh --target claude
+# Install specific groups (jvm, verify, harness, gh, k8s), individual skills, or a single target
+npx github:glowienko/skills install --group jvm,harness,gh --target claude
 npx github:glowienko/skills install --skills jvm-review,pr-publish --dry-run
 
 # Inspect available skills, check required CLI tools, or uninstall cleanly
@@ -32,33 +58,7 @@ git clone https://github.com/glowienko/skills.git ~/Projects/skills
 node ~/Projects/skills/bin/cli.mjs install --symlink
 ```
 
-### Option 2: Claude Code plugin marketplace
-
-Inside a Claude Code session:
-
-```text
-/plugin marketplace add glowienko/skills
-/plugin install skills@glowienko
-```
-
-Or from your terminal via the `claude` CLI:
-
-```bash
-claude plugin marketplace add glowienko/skills
-claude plugin install skills@glowienko
-```
-
-To update or remove later: `/plugin update skills@glowienko` or `/plugin uninstall skills@glowienko`.
-
-### Option 3: Hermes Agent
-
-Run the `npx` installer above, then point `skills.external_dirs` in `~/.hermes/config.yaml` at `~/.agents/skills`:
-
-```yaml
-skills:
-  external_dirs:
-    - ~/.agents/skills
-```
+Using Vercel's generic Skills CLI (`npx skills add glowienko/skills`) also discovers all 18 `SKILL.md` folders, though it installs skills only (without shared root `scripts/` or `agents/`).
 
 ## Starting in a new repo (no `AGENTS.md`)
 
@@ -124,17 +124,14 @@ Human Push Gate ──► pr-publish.sh + pr-ci-watch.sh ──► gh-release-wo
 
 ## Skill catalog
 
-### JVM, Architecture & Dev Workflow (`--group jvm`)
+### JVM Dev Loop (`--group jvm`)
 
 | Skill | What it does |
 |---|---|
 | `jvm-spring-backend` | Single source of house rules for Java, Kotlin & Spring Boot (hexagonal/DDD, rich domain model, deep modules, FP/immutability, testing, versioned doc/Spring-property verification via Context7) + `references/kotlin.md`, `references/java.md`, `references/package-restructure.md`. |
 | `jvm-implement` | Java, Kotlin, or mixed Maven/Gradle outside-in Red → Green workflow with eager verification ladder, build-the-lever, deterministic proof gates (`test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, `static-gate.py`), adversarial self-audit, and a bounded fresh-context `jvm-reviewer` loop (max 2 rounds). |
-| `handover-to-review` | Generates a copy-pasteable Empirical Review Brief (acceptance spec, concrete risk hypotheses, empirical-proof rules, scope boundary) for a separate `/jvm-review` or inline PR-posting review session. |
+| `handover-to-review` | Generates a copy-pasteable Empirical Review Brief (acceptance spec, concrete risk hypotheses, empirical-proof rules, scope boundary) for a separate `/glow:jvm-review` or inline PR-posting review session. |
 | `jvm-review` | Local diff or remote GitHub PR review for Java/Kotlin JVM repos with invariant/static/test gates, Empirical Review Brief / executable-proof checks, and hunk-validated inline PR comments (`pr-review.py`). |
-| `refine-plan` | Adversarial pre-coding review of an ADR or implementation plan via the `plan-refiner` subagent (routes fuzzy framing/oracles to `sharpen-problem`). |
-| `setup-agent-docs` | Bootstraps a root `AGENTS.md` + `CLAUDE.md` symlink (`init-agent-repo.py`) or creates a folder-scoped `AGENTS.md` + `CLAUDE.md` symlink for evolving subsystems. |
-| `maintain-agent-docs` | Owns the non-derivable `AGENTS.md` write-back contract, drift detector (`scripts/wiki gaps`), integrity verifier (`scripts/wiki verify`), and ADR loader (`scripts/list-adrs.sh`). |
 | `story-workflow` | End-to-end conductor chaining intake, planning, implementation, review, PR publish, CI watch, and deploy verification with explicit human gates. |
 
 ### Formal & Empirical Verification (`--group verify`)
@@ -144,12 +141,15 @@ Human Push Gate ──► pr-publish.sh + pr-ci-watch.sh ──► gh-release-wo
 | `formal-verify` | Creates, maintains, and visualizes project-local formal verification (TLA+/TLC with `tlc-to-mermaid.py` Mermaid state graphs, `jqwik`/`kotest-property`, JetBrains Lincheck) with red-first mutation proof and `scripts/verify-drift.sh`. |
 | `create-service-verifier` | Generates project-local `verify-<service>/SKILL.md` + `verify.sh` (`--fast`/full), `run-e2e-proof.sh`, `verify-docker.sh`, and change-aware `preflight.sh`. |
 
-### Self-Hardening & Thinking Loop (`--group think`)
+### Harness, Planning & Agent Docs (`--group harness`, alias `--group think`)
 
 | Skill | What it does |
 |---|---|
 | `sharpen-problem` | Pre-coding problem shaping: reframes fuzzy/stuck problems into canonical domain terminology with verified citations (Mode A) and locks scope, primary sources, exact commands, and a binary correctness oracle (Mode B). |
+| `refine-plan` | Adversarial pre-coding review of an ADR or implementation plan via the `plan-refiner` subagent (routes fuzzy framing/oracles to `sharpen-problem`). |
 | `harden-harness` | Post-work self-hardening: converts failures into the highest feasible mechanical guardrail (`Architecture → Types → Lint/Gate → Test → Docs`) with red/green proof (Mode A) and mines sessions for durable (>6-month) learnings (Mode B). |
+| `setup-agent-docs` | Bootstraps a root `AGENTS.md` + `CLAUDE.md` symlink (`init-agent-repo.py`) or creates a folder-scoped `AGENTS.md` + `CLAUDE.md` symlink for evolving subsystems. |
+| `maintain-agent-docs` | Owns the non-derivable `AGENTS.md` write-back contract, drift detector (`scripts/wiki gaps`), integrity verifier (`scripts/wiki verify`), and ADR loader (`scripts/list-adrs.sh`). |
 
 ### GitHub & SonarQube (`--group gh`)
 

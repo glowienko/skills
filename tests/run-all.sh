@@ -21,6 +21,7 @@ python3 -B -m py_compile \
   skills/setup-agent-docs/scripts/init-agent-repo.py \
   skills/formal-verify/scripts/tlc-to-mermaid.py \
   evals/run-evals.py \
+  evals/sandbox_harness.py \
   tests/lint-skills.py \
   tests/test_evals.py \
   tests/test_static_gate.py \
@@ -41,11 +42,14 @@ python3 - <<'PY'
 import json, pathlib, sys
 
 root = pathlib.Path(".")
-for rel in ("package.json", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json"):
+for rel in ("package.json", "plugin.json", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json"):
     data = json.loads((root / rel).read_text(encoding="utf-8"))
     assert isinstance(data, dict), f"{rel} must be a JSON object"
 
+root_plugin = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
 plugin = json.loads((root / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
+marketplace = json.loads((root / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
+assert root_plugin["name"] == plugin["name"] == marketplace["plugins"][0]["name"], "plugin names must match across manifests"
 for s in plugin.get("skills", []):
     assert (root / s / "SKILL.md").is_file(), f"missing skill in plugin.json: {s}"
 for a in plugin.get("agents", []):

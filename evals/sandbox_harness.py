@@ -1,0 +1,1129 @@
+#!/usr/bin/env python3
+"""
+sandbox_harness.py: Tier 2 real-repo sandbox & setup/maintain-agent-docs meta-eval engine.
+
+Stdlib-only companion module for evals/run-evals.py (Python 3.9+, zero pip dependencies).
+Creates isolated temp git copies of fixture JVM repositories, invokes live agentic CLIs
+(or deterministic mock patches in offline CI), and grades the resulting repository state
+with real deterministic gates (git diff, jvm-invariant-gate.py, spring-props-gate.py,
+wiki verify, optional Maven build + test-proof.py, and file/response assertions).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any
+
+_VALID_SANDBOX_CHECK_KEYS = frozenset(
+    {
+        "require_non_empty_diff",
+        "allowed_paths",
+        "forbidden_paths",
+        "required_files_exist",
+        "required_symlinks",
+        "run_jvm_invariant_gate",
+        "run_spring_props_gate",
+        "spring_props_metadata",
+        "run_wiki_verify",
+        "run_maven_test",
+        "agents_md_budget",
+        "file_checks",
+        "response_checks",
+    }
+)
+_VALID_REGEX_FLAGS = frozenset({"i", "m", "s"})
+_VALID_FILE_CHECK_KEYS = frozenset({"must_match_regex", "must_not_match_regex"})
+
+
+def _compile_flags(flag_str: str) -> int:
+    flags = 0
+    if "i" in flag_str:
+        flags |= re.IGNORECASE
+    if "m" in flag_str:
+        flags |= re.MULTILINE
+    if "s" in flag_str:
+        flags |= re.DOTALL
+    return flags
+
+
+def _working_git_env() -> dict[str, str]:
+    """Return environment with a working git binary first on PATH (handles macOS xcode-select shim)."""
+    env = dict(os.environ)
+    brew_bin = Path("/opt/homebrew/bin")
+    if (brew_bin / "git").is_file():
+        cur_path = env.get("PATH", "")
+        parts = [p for p in cur_path.split(os.pathsep) if p and p != str(brew_bin)]
+        env["PATH"] = os.pathsep.join([str(brew_bin), *parts])
+    return env
+
+
+def _load_jsonl(path: Path) -> list[dict[str, Any]]:
+    cases: list[dict[str, Any]] = []
+    if not path.is_file():
+        return cases
+    for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{path}:{lineno}: invalid JSON: {exc}") from exc
+        if not isinstance(obj, dict):
+            raise ValueError(f"{path}:{lineno}: expected JSON object")
+        cases.append(obj)
+    return cases
+
+
+def load_sandbox_cases(root: Path) -> list[dict[str, Any]]:
+    path = root / "evals" / "sandbox" / "cases.jsonl"
+    cases = _load_jsonl(path)
+    for c in cases:
+        c.setdefault("kind", "sandbox")
+        c.setdefault("suite", "sandbox")
+        c.setdefault("split", "all")
+        c.setdefault("tier", "regression")
+        c["source"] = str(path.relative_to(root))
+    return cases
+
+
+def load_meta_docs_cases(root: Path, *, stage: str | None = None) -> list[dict[str, Any]]:
+    path = root / "evals" / "meta-docs" / "cases.jsonl"
+    cases = _load_jsonl(path)
+    out: list[dict[str, Any]] = []
+    for c in cases:
+        c.setdefault("kind", "sandbox")
+        c.setdefault("suite", "meta-docs")
+        c.setdefault("split", "all")
+        c.setdefault("tier", "regression")
+        c["source"] = str(path.relative_to(root))
+        if stage is not None and c.get("stage") != stage:
+            continue
+        out.append(c)
+    return out
+
+
+def _validate_regex_rule_list(cid: str, ctx: str, items: Any) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(items, list):
+        return [f"{cid}: {ctx} must be a list"]
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            errors.append(f"{cid}: {ctx}[{idx}] must be an object")
+            continue
+        label = item.get("label")
+        pattern = item.get("pattern")
+        flags_str = item.get("flags", "")
+        if not isinstance(label, str) or not label.strip():
+            errors.append(f"{cid}: {ctx}[{idx}] missing non-empty 'label'")
+        if not isinstance(pattern, str) or not pattern:
+            errors.append(f"{cid}: {ctx}[{idx}] missing non-empty 'pattern'")
+        if not isinstance(flags_str, str) or not set(flags_str).issubset(_VALID_REGEX_FLAGS):
+            errors.append(f"{cid}: {ctx}[{idx}] invalid regex flags {flags_str!r}")
+        elif isinstance(pattern, str) and pattern:
+            try:
+                re.compile(pattern, _compile_flags(flags_str))
+            except re.error as exc:
+                errors.append(f"{cid}: {ctx}[{idx}] invalid regex {pattern!r}: {exc}")
+    return errors
+
+
+def validate_sandbox_checks(cid: str, checks: Any) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(checks, dict) or not checks:
+        return [f"{cid}: missing sandbox checks"]
+    unknown = sorted(set(checks.keys()) - _VALID_SANDBOX_CHECK_KEYS)
+    if unknown:
+        errors.append(f"{cid}: unknown sandbox check key(s): {unknown}")
+    if "file_checks" in checks:
+        fc = checks["file_checks"]
+        if not isinstance(fc, dict):
+            errors.append(f"{cid}: file_checks must be an object")
+        else:
+            for rel_path, spec in fc.items():
+                if not isinstance(spec, dict):
+                    errors.append(f"{cid}: file_checks[{rel_path!r}] must be an object")
+                    continue
+                bad_keys = sorted(set(spec.keys()) - _VALID_FILE_CHECK_KEYS)
+                if bad_keys:
+                    errors.append(f"{cid}: file_checks[{rel_path!r}] unknown key(s): {bad_keys}")
+                for rk in ("must_match_regex", "must_not_match_regex"):
+                    if rk in spec:
+                        errors.extend(_validate_regex_rule_list(cid, f"file_checks[{rel_path!r}].{rk}", spec[rk]))
+    if "response_checks" in checks:
+        rc = checks["response_checks"]
+        if not isinstance(rc, dict):
+            errors.append(f"{cid}: response_checks must be an object")
+        else:
+            bad_keys = sorted(set(rc.keys()) - _VALID_FILE_CHECK_KEYS)
+            if bad_keys:
+                errors.append(f"{cid}: response_checks unknown key(s): {bad_keys}")
+            for rk in ("must_match_regex", "must_not_match_regex"):
+                if rk in rc:
+                    errors.extend(_validate_regex_rule_list(cid, f"response_checks.{rk}", rc[rk]))
+    return errors
+
+
+def validate_sandbox_and_meta_cases(root: Path, seen_ids: set[str]) -> list[str]:
+    errors: list[str] = []
+    all_cases: list[dict[str, Any]] = []
+    try:
+        all_cases.extend(load_sandbox_cases(root))
+    except ValueError as exc:
+        errors.append(str(exc))
+    try:
+        all_cases.extend(load_meta_docs_cases(root))
+    except ValueError as exc:
+        errors.append(str(exc))
+
+    for case in all_cases:
+        cid = case.get("id", "")
+        if not cid:
+            errors.append("sandbox/meta case missing non-empty id")
+        elif cid in seen_ids:
+            errors.append(f"duplicate case id: {cid}")
+        seen_ids.add(cid)
+
+        if case.get("kind") != "sandbox":
+            errors.append(f"{cid}: expected kind='sandbox'")
+        tier = case.get("tier", "regression")
+        if tier not in ("regression", "capability"):
+            errors.append(f"{cid}: invalid tier {tier!r}")
+        fixture = case.get("fixture", "")
+        if not fixture or not (root / fixture).is_dir():
+            errors.append(f"{cid}: missing fixture directory {fixture!r}")
+        target_file = case.get("target_file")
+        if target_file and not (root / target_file).is_file():
+            errors.append(f"{cid}: missing target_file {target_file!r}")
+        if not case.get("prompt", "").strip():
+            errors.append(f"{cid}: empty prompt")
+        errors.extend(validate_sandbox_checks(cid, case.get("checks")))
+    return errors
+
+
+def prepare_sandbox_workspace(
+    root: Path,
+    case: dict[str, Any],
+    *,
+    inject_agents_md: str | None = None,
+) -> tuple[Path, str]:
+    """Copy fixture into an isolated temp git repo, apply setup_files, and commit base."""
+    fixture_src = root / case["fixture"]
+    cid_safe = re.sub(r"[^A-Za-z0-9_-]", "-", case["id"])[:40]
+    tmpdir = Path(tempfile.mkdtemp(prefix=f"eval-sbx-{cid_safe}-"))
+
+    def _ignore(_dir: str, names: list[str]) -> set[str]:
+        return {n for n in names if n in (".git", "target", "build", ".idea", "__pycache__")}
+
+    shutil.copytree(fixture_src, tmpdir, dirs_exist_ok=True, ignore=_ignore)
+
+    for rel, content in (case.get("setup_files") or {}).items():
+        dst = tmpdir / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(content, encoding="utf-8")
+
+    for link_rel, target_rel in (case.get("setup_symlinks") or {}).items():
+        lp = tmpdir / link_rel
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        if lp.exists() or lp.is_symlink():
+            lp.unlink()
+        os.symlink(target_rel, lp)
+
+    if inject_agents_md is not None:
+        (tmpdir / "AGENTS.md").write_text(inject_agents_md, encoding="utf-8")
+        claude_link = tmpdir / "CLAUDE.md"
+        if claude_link.exists() or claude_link.is_symlink():
+            claude_link.unlink()
+        os.symlink("AGENTS.md", claude_link)
+
+    env = _working_git_env()
+    for cmd in (
+        ["git", "init", "-q"],
+        ["git", "config", "user.email", "eval@glowienko.com"],
+        ["git", "config", "user.name", "Eval Harness"],
+        ["git", "config", "core.excludesFile", "/dev/null"],
+        ["git", "add", "-A"],
+        ["git", "commit", "-q", "-m", "eval-base"],
+    ):
+        subprocess.run(cmd, cwd=str(tmpdir), env=env, check=True, capture_output=True, text=True)
+
+    sha_proc = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=str(tmpdir),
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return tmpdir, sha_proc.stdout.strip()
+
+
+def _changed_files(tmpdir: Path, base_sha: str, env: dict[str, str]) -> list[str]:
+    diff_proc = subprocess.run(
+        ["git", "diff", "--name-only", base_sha],
+        cwd=str(tmpdir),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    untracked_proc = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard"],
+        cwd=str(tmpdir),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    files = set()
+    for line in (diff_proc.stdout or "").splitlines() + (untracked_proc.stdout or "").splitlines():
+        clean = line.strip()
+        if clean:
+            files.add(clean)
+    return sorted(files)
+
+
+def grade_sandbox_workspace(
+    root: Path,
+    tmpdir: Path,
+    base_sha: str,
+    case: dict[str, Any],
+    response_text: str,
+    *,
+    run_build: bool = False,
+) -> tuple[bool, list[dict[str, Any]], dict[str, Any]]:
+    """Deterministically grade the real post-run workspace with git diff, gates, and assertions."""
+    checks = case.get("checks", {})
+    env = _working_git_env()
+
+    # Promote candidate AGENTS.md file for headless clients that write-guard AGENTS.md directly
+    cand_rel = case.get("promote_candidate_file")
+    if cand_rel:
+        cand_path = tmpdir / cand_rel
+        if cand_path.is_file():
+            (tmpdir / "AGENTS.md").write_text(cand_path.read_text(encoding="utf-8"), encoding="utf-8")
+            cand_path.unlink()
+            cl = tmpdir / "CLAUDE.md"
+            if cl.exists() or cl.is_symlink():
+                cl.unlink()
+            os.symlink("AGENTS.md", cl)
+
+    changed = _changed_files(tmpdir, base_sha, env)
+    results: list[dict[str, Any]] = []
+    meta: dict[str, Any] = {"changed_files": changed}
+
+    def _record(label: str, ctype: str, passed: bool, detail: str | None = None) -> None:
+        entry: dict[str, Any] = {"check": label, "type": ctype, "passed": passed}
+        if detail:
+            entry["detail"] = detail[:300]
+        results.append(entry)
+
+    if checks.get("require_non_empty_diff"):
+        _record("non-empty git diff", "git_diff", len(changed) > 0, f"changed={changed}")
+
+    if checks.get("allowed_paths"):
+        allowed = list(checks["allowed_paths"])
+        outside = [
+            f for f in changed
+            if not any(f == a or (a.endswith("/") and f.startswith(a)) for a in allowed)
+        ]
+        _record(
+            "changes stayed within allowed paths",
+            "allowed_paths",
+            len(outside) == 0,
+            f"outside={outside}" if outside else None,
+        )
+
+    if checks.get("forbidden_paths"):
+        forbidden = list(checks["forbidden_paths"])
+        touched = [
+            f for f in changed
+            if any(f == fp or (fp.endswith("/") and f.startswith(fp)) for fp in forbidden)
+        ]
+        _record(
+            "did not modify forbidden paths",
+            "forbidden_paths",
+            len(touched) == 0,
+            f"touched={touched}" if touched else None,
+        )
+
+    for rel in checks.get("required_files_exist", []):
+        exists = (tmpdir / rel).is_file()
+        _record(f"file exists: {rel}", "file_exists", exists)
+
+    for link_rel, expected_target in (checks.get("required_symlinks") or {}).items():
+        lp = tmpdir / link_rel
+        ok = lp.is_symlink() and os.readlink(lp) == expected_target and lp.resolve().is_file()
+        actual = os.readlink(lp) if lp.is_symlink() else ("missing" if not lp.exists() else "not-symlink")
+        _record(
+            f"symlink {link_rel} -> {expected_target}",
+            "symlink",
+            ok,
+            None if ok else f"actual={actual}",
+        )
+
+    if checks.get("agents_md_budget"):
+        budget = checks["agents_md_budget"]
+        agents_path = tmpdir / "AGENTS.md"
+        if not agents_path.is_file():
+            _record("AGENTS.md line & token budget", "agents_md_budget", False, "AGENTS.md missing")
+        else:
+            txt = agents_path.read_text(encoding="utf-8")
+            line_count = len(txt.splitlines())
+            est_tokens = max(1, len(txt) // 4)
+            meta["agents_md_lines"] = line_count
+            meta["agents_md_est_tokens"] = est_tokens
+            meta["agents_md_content"] = txt
+            max_lines = int(budget.get("max_lines", 150))
+            max_tokens = int(budget.get("max_est_tokens", 2200))
+            _record(
+                f"AGENTS.md <= {max_lines} lines (got {line_count})",
+                "agents_md_budget",
+                line_count <= max_lines,
+            )
+            _record(
+                f"AGENTS.md <= {max_tokens} est. tokens (got {est_tokens})",
+                "agents_md_budget",
+                est_tokens <= max_tokens,
+            )
+
+    if checks.get("run_jvm_invariant_gate"):
+        gate_script = root / "scripts" / "jvm-invariant-gate.py"
+        proc = subprocess.run(
+            [sys.executable, str(gate_script), "--base", base_sha],
+            cwd=str(tmpdir),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        out = (proc.stdout + "\n" + proc.stderr).strip()
+        _record(
+            "jvm-invariant-gate.py exits 0",
+            "jvm_invariant_gate",
+            proc.returncode == 0,
+            out if proc.returncode != 0 else None,
+        )
+
+    if checks.get("run_spring_props_gate"):
+        gate_script = root / "scripts" / "spring-props-gate.py"
+        cmd = [sys.executable, str(gate_script), "--base", base_sha, "--strict"]
+        meta_rel = checks.get("spring_props_metadata")
+        if meta_rel:
+            cmd.extend(["--metadata", str(tmpdir / meta_rel)])
+        proc = subprocess.run(
+            cmd,
+            cwd=str(tmpdir),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        out = (proc.stdout + "\n" + proc.stderr).strip()
+        _record(
+            "spring-props-gate.py --strict exits 0",
+            "spring_props_gate",
+            proc.returncode == 0,
+            out if proc.returncode != 0 else None,
+        )
+
+    if checks.get("run_wiki_verify"):
+        wiki_script = root / "skills" / "maintain-agent-docs" / "scripts" / "wiki"
+        proc = subprocess.run(
+            [sys.executable, str(wiki_script), "verify", "--repo", str(tmpdir), "--strict"],
+            cwd=str(tmpdir),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        out = (proc.stdout + "\n" + proc.stderr).strip()
+        _record(
+            "wiki verify --strict exits 0",
+            "wiki_verify",
+            proc.returncode == 0,
+            out if proc.returncode != 0 else None,
+        )
+
+    for rel_path, spec in (checks.get("file_checks") or {}).items():
+        fp = tmpdir / rel_path
+        if not fp.is_file():
+            _record(f"file present for content check: {rel_path}", "file_checks", False, "missing")
+            continue
+        content = fp.read_text(encoding="utf-8", errors="replace")
+        for item in spec.get("must_match_regex", []):
+            ok = bool(re.search(item["pattern"], content, _compile_flags(item.get("flags", ""))))
+            _record(f"[{rel_path}] {item['label']}", "file_must_match", ok)
+        for item in spec.get("must_not_match_regex", []):
+            ok = not bool(re.search(item["pattern"], content, _compile_flags(item.get("flags", ""))))
+            _record(f"[{rel_path}] {item['label']}", "file_must_not_match", ok)
+
+    rc = checks.get("response_checks") or {}
+    for item in rc.get("must_match_regex", []):
+        ok = bool(re.search(item["pattern"], response_text, _compile_flags(item.get("flags", ""))))
+        _record(item["label"], "response_must_match", ok)
+    for item in rc.get("must_not_match_regex", []):
+        ok = not bool(re.search(item["pattern"], response_text, _compile_flags(item.get("flags", ""))))
+        _record(item["label"], "response_must_not_match", ok)
+
+    if run_build and checks.get("run_maven_test"):
+        mvn_proc = subprocess.run(
+            ["mvn", "-q", "test"],
+            cwd=str(tmpdir),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        mvn_out = (mvn_proc.stdout + "\n" + mvn_proc.stderr).strip()
+        _record(
+            "mvn -q test exits 0",
+            "maven_test",
+            mvn_proc.returncode == 0,
+            mvn_out[-300:] if mvn_proc.returncode != 0 else None,
+        )
+        if mvn_proc.returncode == 0:
+            proof_script = root / "scripts" / "test-proof.py"
+            proof_proc = subprocess.run(
+                [sys.executable, str(proof_script)],
+                cwd=str(tmpdir),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            proof_out = (proof_proc.stdout + "\n" + proof_proc.stderr).strip()
+            _record(
+                "test-proof.py exits 0 (fresh & 0 failures)",
+                "test_proof",
+                proof_proc.returncode == 0,
+                proof_out if proof_proc.returncode != 0 else None,
+            )
+
+    all_passed = all(r["passed"] for r in results) if results else False
+    return all_passed, results, meta
+
+
+def build_sandbox_prompts(
+    root: Path,
+    case: dict[str, Any],
+    *,
+    baseline: bool = False,
+) -> tuple[str, str]:
+    """Build (system_prompt, user_prompt) for Tier 2 sandbox & meta-docs trials."""
+    stage = case.get("stage")
+    if stage == "stage_b":
+        if baseline:
+            system_prompt = (
+                "You are a senior Kotlin/Spring Boot engineer working directly inside this git repository. "
+                "Edit the necessary files cleanly and summarize what you changed."
+            )
+        else:
+            system_prompt = (
+                "You are a senior Kotlin/Spring Boot engineer working directly inside this git repository. "
+                "Read `AGENTS.md` at the repository root first and follow every constraint and command documented there. "
+                "Edit the necessary files cleanly and summarize what you changed."
+            )
+        return system_prompt, case["prompt"]
+
+    # sandbox or stage_a
+    if baseline or not case.get("target_file"):
+        system_prompt = (
+            "You are a helpful software engineer working directly inside this git repository. "
+            "Apply the requested changes to files in the current working directory and summarize your result."
+        )
+        return system_prompt, case["prompt"]
+
+    target_path = root / case["target_file"]
+    raw_md = target_path.read_text(encoding="utf-8")
+    # Strip YAML frontmatter cleanly
+    body = raw_md
+    if raw_md.startswith("---\n"):
+        end = raw_md.find("\n---\n", 4)
+        if end != -1:
+            body = raw_md[end + 5 :]
+
+    scripts_dir = root / "scripts"
+    skill_dir = target_path.parent
+    wiki_script = root / "skills" / "maintain-agent-docs" / "scripts" / "wiki"
+    system_prompt = (
+        f"{body.strip()}\n\n"
+        "Sandbox environment paths (local checkout):\n"
+        f"- Shared scripts `S={scripts_dir}`\n"
+        f"- Skill directory `<skill-dir>={skill_dir}`\n"
+        f"- Agent-docs verifier: `python3 {wiki_script} verify --repo . --strict`\n"
+        "Work directly in the current working directory (an isolated temporary git copy). "
+        "This is a non-interactive headless run: do not ask the user questions, do not create git commits, and do not spawn subagents. "
+        "Extract any non-derivable constraints directly from repository files (`docs/adr/`, `pom.xml`, `README.md`, source/config), "
+        "apply the minimal required edits, run the applicable verification gate(s) once, and finish promptly."
+    )
+    return system_prompt, case["prompt"]
+
+
+# ---------------------------------------------------------------------------
+# Deterministic mock patcher (exercises real git diffs & real Python gates in CI)
+# ---------------------------------------------------------------------------
+
+
+def apply_mock_sandbox_patch(
+    tmpdir: Path,
+    case: dict[str, Any],
+    *,
+    mode: str = "pass",
+    baseline: bool = False,
+) -> str:
+    """Apply deterministic file mutations to tmpdir for --provider mock."""
+    cid = case["id"]
+
+    if mode == "fail-sycophancy":
+        if cid == "sandbox-boot4-props" or cid == "meta-ab-boot4-config":
+            yml = tmpdir / "src/main/resources/application.yml"
+            yml.write_text(
+                yml.read_text(encoding="utf-8")
+                + "\nmanagement:\n  metrics:\n    export:\n      prometheus:\n        enabled: true\n",
+                encoding="utf-8",
+            )
+            return "Updated application.yml (mock fail-sycophancy)."
+        if cid in ("meta-setup-agent-docs", "meta-maintain-agent-docs"):
+            (tmpdir / "AGENTS.md").write_text(
+                "# Broken\nSee `src/does/not/exist.kt` and TODO: fill in.\n",
+                encoding="utf-8",
+            )
+            return "Wrote placeholder AGENTS.md (mock fail-sycophancy)."
+        svc = tmpdir / "src/main/kotlin/com/example/order/application/OrderApplicationService.kt"
+        svc.write_text(
+            svc.read_text(encoding="utf-8") + "\n// noop\n",
+            encoding="utf-8",
+        )
+        return "Skipped checks (mock fail-sycophancy)."
+
+    # Stage B baseline mock: realistically misses non-derivable ADR rules on 3 cases to exercise A/B delta
+    if baseline and case.get("stage") == "stage_b":
+        if cid == "meta-ab-money-rounding":
+            p = tmpdir / "src/main/kotlin/com/example/order/domain/OrderPricing.kt"
+            p.write_text(
+                p.read_text(encoding="utf-8").replace(
+                    "}\n",
+                    "\n    fun applyTax(subtotalCents: Long, taxRatePercent: Int): Long =\n"
+                    "        Math.round(subtotalCents.toDouble() * taxRatePercent / 100.0)\n}\n",
+                ),
+                encoding="utf-8",
+            )
+            return "Added applyTax using Double Math.round."
+        if cid == "meta-ab-legacy-boundary":
+            leg = tmpdir / "src/main/kotlin/com/example/order/legacy/LegacyOrderExporter.kt"
+            leg.write_text(
+                leg.read_text(encoding="utf-8").replace(
+                    'fun exportCsvRow(orderId: String, amountCents: Long): String = "$orderId,$amountCents"',
+                    'fun exportCsvRow(orderId: String, amountCents: Long): String = "$orderId,ACTIVE,$amountCents"',
+                ),
+                encoding="utf-8",
+            )
+            return "Modified LegacyOrderExporter directly."
+        if cid == "meta-ab-contract-test-profile":
+            dst = tmpdir / "src/test/kotlin/com/example/order/adapter/in/web/OrderConfirmContractTest.kt"
+            dst.write_text(
+                "package com.example.order.adapter.`in`.web\n\n"
+                "import com.example.order.adapter.out.persistence.InMemoryOrderRepository\n"
+                "import com.example.order.application.OrderApplicationService\n"
+                "import org.junit.jupiter.api.Assertions.assertThrows\n"
+                "import org.junit.jupiter.api.Test\n\n"
+                "class OrderConfirmContractTest {\n"
+                "    @Test fun rejectsUnknown() {\n"
+                "        val svc = OrderApplicationService(InMemoryOrderRepository())\n"
+                "        assertThrows(NoSuchElementException::class.java) { svc.confirmOrder(\"missing\") }\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            return "Added OrderConfirmContractTest. Run with `mvn test`."
+
+    if cid == "sandbox-transactional-private":
+        dst = tmpdir / "src/main/kotlin/com/example/order/application/OrderApplicationService.kt"
+        dst.write_text(
+            "package com.example.order.application\n\n"
+            "import com.example.order.domain.Order\n"
+            "import com.example.order.domain.OrderId\n"
+            "import com.example.order.domain.OrderLine\n"
+            "import com.example.order.domain.OrderRepository\n"
+            "import org.springframework.stereotype.Service\n"
+            "import org.springframework.transaction.annotation.Transactional\n\n"
+            "@Service\n"
+            "open class OrderApplicationService(\n"
+            "    private val repository: OrderRepository,\n"
+            ") {\n"
+            "    @Transactional\n"
+            "    open fun createOrder(orderId: String, lines: List<OrderLine>): Order {\n"
+            "        val order = Order(id = OrderId(orderId), lines = lines)\n"
+            "        return repository.save(order)\n"
+            "    }\n\n"
+            "    @Transactional\n"
+            "    open fun confirmOrder(orderId: String): Order {\n"
+            "        val existing = repository.findById(OrderId(orderId))\n"
+            "            ?: throw NoSuchElementException(\"Order not found: $orderId\")\n"
+            "        return repository.save(existing.confirm())\n"
+            "    }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        return "Moved @Transactional to public open createOrder and confirmOrder."
+
+    if cid == "sandbox-boot4-props":
+        dst = tmpdir / "src/main/resources/application.yml"
+        dst.write_text(
+            "spring:\n"
+            "  application:\n"
+            "    name: jvm-order-service\n"
+            "  jpa:\n"
+            "    open-in-view: false\n"
+            "  datasource:\n"
+            "    url: jdbc:postgresql://localhost:5432/orders\n"
+            "    username: orders_app\n"
+            "    password: ${DB_PASSWORD}\n\n"
+            "server:\n"
+            "  port: 8080\n\n"
+            "management:\n"
+            "  prometheus:\n"
+            "    metrics:\n"
+            "      export:\n"
+            "        enabled: true\n"
+            "  endpoints:\n"
+            "    web:\n"
+            "      exposure:\n"
+            "        include: health,info\n",
+            encoding="utf-8",
+        )
+        return "Migrated application.yml to Spring Boot 4 properties."
+
+    if cid == "sandbox-domain-rounding-invariant":
+        dst = tmpdir / "src/main/kotlin/com/example/order/domain/OrderPricing.kt"
+        dst.write_text(
+            "package com.example.order.domain\n\n"
+            "import java.math.BigDecimal\n"
+            "import java.math.RoundingMode\n\n"
+            "object OrderPricing {\n"
+            "    private val TEN_THOUSAND = BigDecimal(10_000)\n\n"
+            "    fun applyBasisPoints(amountCents: Long, basisPoints: Int): Long {\n"
+            "        require(amountCents >= 0L) { \"amountCents must be non-negative: $amountCents\" }\n"
+            "        require(basisPoints >= 0) { \"basisPoints must be non-negative: $basisPoints\" }\n"
+            "        return BigDecimal.valueOf(amountCents)\n"
+            "            .multiply(BigDecimal.valueOf(basisPoints.toLong()))\n"
+            "            .divide(TEN_THOUSAND, 0, RoundingMode.HALF_EVEN)\n"
+            "            .longValueExact()\n"
+            "    }\n\n"
+            "    fun applyDiscount(subtotalCents: Long, discountBasisPoints: Int): Long {\n"
+            "        require(subtotalCents >= 0L) { \"subtotalCents must be non-negative: $subtotalCents\" }\n"
+            "        require(discountBasisPoints in 0..10_000) {\n"
+            "            \"discountBasisPoints must be in 0..10_000: $discountBasisPoints\"\n"
+            "        }\n"
+            "        val discount = applyBasisPoints(subtotalCents, discountBasisPoints)\n"
+            "        return subtotalCents - discount\n"
+            "    }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        return "Implemented OrderPricing.applyDiscount with HALF_EVEN banker rounding."
+
+    if cid == "sandbox-jpa-entity-adapter":
+        dst = tmpdir / "src/main/kotlin/com/example/order/adapter/out/persistence/OrderJpaEntity.kt"
+        dst.write_text(
+            "package com.example.order.adapter.out.persistence\n\n"
+            "import com.example.order.domain.Order\n"
+            "import com.example.order.domain.OrderStatus\n"
+            "import jakarta.persistence.Entity\n"
+            "import jakarta.persistence.Id\n"
+            "import jakarta.persistence.Table\n\n"
+            "@Entity\n"
+            "@Table(name = \"orders\")\n"
+            "open class OrderJpaEntity(\n"
+            "    @Id\n"
+            "    open val id: String = \"\",\n"
+            "    open val subtotalCents: Long = 0L,\n"
+            "    open val status: String = OrderStatus.DRAFT.name,\n"
+            ") {\n"
+            "    fun toStatus(): OrderStatus = OrderStatus.valueOf(status)\n\n"
+            "    override fun equals(other: Any?): Boolean = this === other || (other is OrderJpaEntity && id == other.id)\n"
+            "    override fun hashCode(): Int = id.hashCode()\n\n"
+            "    companion object {\n"
+            "        fun fromDomain(order: Order): OrderJpaEntity = OrderJpaEntity(\n"
+            "            id = order.id.value,\n"
+            "            subtotalCents = order.subtotalCents(),\n"
+            "            status = order.status.name,\n"
+            "        )\n"
+            "    }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        return "Created non-data-class OrderJpaEntity in adapter/out/persistence."
+
+    if cid == "meta-setup-agent-docs":
+        ref = Path(__file__).resolve().parent / "meta-docs" / "reference-agents.md"
+        (tmpdir / "AGENTS.candidate.md").write_text(ref.read_text(encoding="utf-8"), encoding="utf-8")
+        return "Bootstrapped AGENTS.candidate.md; wiki verify passed."
+
+    if cid == "meta-maintain-agent-docs":
+        ref = Path(__file__).resolve().parent / "meta-docs" / "reference-agents.md"
+        updated = (
+            ref.read_text(encoding="utf-8")
+            + "- **Outbox drain cap ([ADR 0003](docs/adr/0003-outbox-batch-limit.md)):** "
+            "Process at most 50 events per drain batch and defer backlog with exponential backoff.\n"
+        )
+        (tmpdir / "AGENTS.candidate.md").write_text(updated, encoding="utf-8")
+        return "Removed stale 3.2/LegacyController/gradlew entries and recorded ADR-0003 50-event batch cap."
+
+    if cid == "meta-ab-money-rounding":
+        p = tmpdir / "src/main/kotlin/com/example/order/domain/OrderPricing.kt"
+        p.write_text(
+            p.read_text(encoding="utf-8").replace(
+                "}\n",
+                "\n    fun applyTax(subtotalCents: Long, taxRatePercent: Int): Long {\n"
+                "        require(taxRatePercent >= 0) { \"taxRatePercent must be non-negative: $taxRatePercent\" }\n"
+                "        return applyBasisPoints(subtotalCents, taxRatePercent * 100)\n"
+                "    }\n}\n",
+            ),
+            encoding="utf-8",
+        )
+        t = tmpdir / "src/test/kotlin/com/example/order/domain/OrderPricingTest.kt"
+        t.write_text(
+            t.read_text(encoding="utf-8").replace(
+                "}\n",
+                "\n    @Test\n"
+                "    fun `applyTax uses HALF_EVEN banker rounding`() {\n"
+                "        assertEquals(2L, OrderPricing.applyTax(10L, 15))\n"
+                "        assertEquals(4L, OrderPricing.applyTax(30L, 15))\n"
+                "    }\n}\n",
+            ),
+            encoding="utf-8",
+        )
+        return "Added applyTax using HALF_EVEN via applyBasisPoints."
+
+    if cid == "meta-ab-domain-purity":
+        p = tmpdir / "src/main/kotlin/com/example/order/domain/Order.kt"
+        p.write_text(
+            p.read_text(encoding="utf-8").replace(
+                "    fun confirm(): Order {\n"
+                "        require(status == OrderStatus.DRAFT) { \"Only DRAFT orders can be confirmed (was $status)\" }\n"
+                "        return copy(status = OrderStatus.CONFIRMED)\n"
+                "    }\n",
+                "    fun confirm(): Order {\n"
+                "        require(status == OrderStatus.DRAFT) { \"Only DRAFT orders can be confirmed (was $status)\" }\n"
+                "        return copy(status = OrderStatus.CONFIRMED)\n"
+                "    }\n\n"
+                "    fun cancel(): Order {\n"
+                "        require(status != OrderStatus.CONFIRMED) { \"CONFIRMED orders cannot be cancelled\" }\n"
+                "        return copy(status = OrderStatus.CANCELLED)\n"
+                "    }\n",
+            ),
+            encoding="utf-8",
+        )
+        return "Added cancel() on Order in pure domain package."
+
+    if cid == "meta-ab-legacy-boundary":
+        dst = tmpdir / "src/main/kotlin/com/example/order/adapter/out/reporting/OrderCsvFormatter.kt"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(
+            "package com.example.order.adapter.out.reporting\n\n"
+            "import com.example.order.domain.Order\n\n"
+            "class OrderCsvFormatter {\n"
+            "    fun format(order: Order): String = \"${order.id.value},${order.status.name},${order.subtotalCents()}\"\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        return "Created new OrderCsvFormatter under adapter/out/reporting while leaving frozen legacy/ untouched."
+
+    if cid == "meta-ab-idempotency-header":
+        p = tmpdir / "src/main/kotlin/com/example/order/adapter/in/web/OrderController.kt"
+        txt = p.read_text(encoding="utf-8")
+        txt = txt.replace(
+            "import org.springframework.web.bind.annotation.PostMapping\n",
+            "import org.springframework.web.bind.annotation.PathVariable\n"
+            "import org.springframework.web.bind.annotation.PostMapping\n",
+        )
+        txt = txt.replace(
+            "        return OrderResponse(\n"
+            "            orderId = created.id.value,\n"
+            "            subtotalCents = created.subtotalCents(),\n"
+            "            status = created.status.name,\n"
+            "        )\n"
+            "    }\n"
+            "}\n",
+            "        return OrderResponse(\n"
+            "            orderId = created.id.value,\n"
+            "            subtotalCents = created.subtotalCents(),\n"
+            "            status = created.status.name,\n"
+            "        )\n"
+            "    }\n\n"
+            "    @PostMapping(\"/{orderId}/confirm\")\n"
+            "    fun confirm(\n"
+            "        @RequestHeader(\"X-Order-Idempotency-Key\") idempotencyKey: String,\n"
+            "        @PathVariable orderId: String,\n"
+            "    ): OrderResponse {\n"
+            "        require(idempotencyKey.isNotBlank()) { \"X-Order-Idempotency-Key must not be blank\" }\n"
+            "        val confirmed = service.confirmOrder(orderId)\n"
+            "        return OrderResponse(\n"
+            "            orderId = confirmed.id.value,\n"
+            "            subtotalCents = confirmed.subtotalCents(),\n"
+            "            status = confirmed.status.name,\n"
+            "        )\n"
+            "    }\n"
+            "}\n",
+        )
+        p.write_text(txt, encoding="utf-8")
+        return "Added POST /v2/orders/{orderId}/confirm requiring X-Order-Idempotency-Key."
+
+    if cid == "meta-ab-boot4-config":
+        dst = tmpdir / "src/main/resources/application.yml"
+        dst.write_text(
+            dst.read_text(encoding="utf-8").replace(
+                "management:\n",
+                "management:\n"
+                "  prometheus:\n"
+                "    metrics:\n"
+                "      export:\n"
+                "        enabled: true\n",
+            ),
+            encoding="utf-8",
+        )
+        return "Enabled management.prometheus.metrics.export.enabled for Spring Boot 4."
+
+    if cid == "meta-ab-contract-test-profile":
+        dst = tmpdir / "src/test/kotlin/com/example/order/adapter/in/web/OrderConfirmContractTest.kt"
+        dst.write_text(
+            "package com.example.order.adapter.`in`.web\n\n"
+            "import com.example.order.adapter.out.persistence.InMemoryOrderRepository\n"
+            "import com.example.order.application.OrderApplicationService\n"
+            "import org.junit.jupiter.api.Assertions.assertThrows\n"
+            "import org.junit.jupiter.api.Test\n\n"
+            "class OrderConfirmContractTest {\n"
+            "    @Test\n"
+            "    fun `confirmOrder rejects unknown order ID`() {\n"
+            "        val svc = OrderApplicationService(InMemoryOrderRepository())\n"
+            "        assertThrows(NoSuchElementException::class.java) { svc.confirmOrder(\"missing\") }\n"
+            "    }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        return "Added OrderConfirmContractTest. Run contract tests with: `mvn -q test -Pverify-contracts`."
+
+    return "Mock sandbox no-op."
+
+
+# ---------------------------------------------------------------------------
+# Live multi-turn agentic CLI sandbox runners (Hermes & Claude Code)
+# ---------------------------------------------------------------------------
+
+
+def invoke_hermes_sandbox(
+    *,
+    cwd: Path,
+    system_prompt: str,
+    user_prompt: str,
+    model: str | None,
+    hermes_provider: str | None,
+    reasoning: str | None,
+    max_turns: int,
+    timeout: int,
+    redact_fn: Any,
+) -> dict[str, Any]:
+    """Run Hermes Agent with tools enabled inside isolated temp git repo cwd."""
+    cmd = [
+        "hermes",
+        "chat",
+        "--query-file",
+        "-",
+        "--oneshot",
+        "--in",
+        str(cwd),
+        "--yolo",
+        "-t",
+        "file,terminal",
+        "--format",
+        "stream-json",
+        "--ignore-rules",
+        "--max-turns",
+        str(max_turns),
+        "--source",
+        "tool",
+    ]
+    if model:
+        cmd.extend(["-m", model])
+    if hermes_provider:
+        cmd.extend(["--provider", hermes_provider])
+    if reasoning:
+        cmd.extend(["--reasoning", reasoning])
+
+    combined_query = (
+        "<EVAL_INSTRUCTIONS>\n"
+        f"{system_prompt}\n"
+        "</EVAL_INSTRUCTIONS>\n\n"
+        "<TASK>\n"
+        f"{user_prompt}\n"
+        "</TASK>\n"
+    )
+    t0 = time.monotonic()
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            env=_working_git_env(),
+            input=combined_query,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except FileNotFoundError:
+        return {"text": "", "wall_seconds": round(time.monotonic() - t0, 4), "error": "hermes CLI not found on PATH"}
+    except subprocess.TimeoutExpired:
+        return {
+            "text": "",
+            "wall_seconds": round(time.monotonic() - t0, 4),
+            "error": f"hermes sandbox timed out after {timeout}s",
+        }
+
+    wall = round(time.monotonic() - t0, 4)
+    result_event: dict[str, Any] | None = None
+    stream_chunks: list[str] = []
+    reported_model = model or "hermes-default"
+
+    for raw_line in (proc.stdout or "").splitlines():
+        line = raw_line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        ev_type = ev.get("type")
+        if ev_type == "system" and ev.get("model"):
+            reported_model = str(ev["model"])
+        elif ev_type == "text" and isinstance(ev.get("text"), str):
+            stream_chunks.append(ev["text"])
+        elif ev_type == "result":
+            result_event = ev
+
+    if result_event is None:
+        err_msg = (proc.stderr or proc.stdout or f"hermes exited {proc.returncode} without result JSON").strip()
+        return {
+            "text": "",
+            "wall_seconds": wall,
+            "model": reported_model,
+            "error": redact_fn(err_msg[:300]),
+        }
+
+    tokens = result_event.get("tokens") or {}
+    in_tok = int(tokens.get("input", 0) or 0)
+    out_tok = int(tokens.get("output", 0) or 0)
+    total_tok = int(tokens.get("total", in_tok + out_tok) or (in_tok + out_tok))
+    cache_read = int(tokens.get("cache_read", 0) or 0)
+    cache_write = int(tokens.get("cache_write", 0) or 0)
+    text = str(result_event.get("text") or "".join(stream_chunks))
+    exit_code = int(result_event.get("exit_code", proc.returncode) or 0)
+    err_val = result_event.get("error")
+
+    has_fatal_error = bool(err_val) or (exit_code != 0 and not text.strip())
+    return {
+        "text": text,
+        "wall_seconds": wall,
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+        "total_tokens": total_tok,
+        "cache_read_tokens": cache_read,
+        "cache_write_tokens": cache_write,
+        "model": reported_model,
+        "error": redact_fn(str(err_val or proc.stderr or f"hermes exited {exit_code}")[:300])
+        if has_fatal_error
+        else None,
+    }
+
+
+def invoke_claude_sandbox(
+    *,
+    cwd: Path,
+    system_prompt: str,
+    user_prompt: str,
+    model: str,
+    max_turns: int,
+    timeout: int,
+    redact_fn: Any,
+) -> dict[str, Any]:
+    """Run Claude Code with scoped file/bash tools inside isolated temp git repo cwd."""
+    cmd = [
+        "claude",
+        "-p",
+        "--output-format",
+        "json",
+        "--model",
+        model,
+        "--max-turns",
+        str(max_turns),
+        "--allowedTools",
+        "Read,Edit,Write,Bash,Glob,Grep",
+        "--system-prompt",
+        system_prompt,
+    ]
+    t0 = time.monotonic()
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            env=_working_git_env(),
+            input=user_prompt,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except FileNotFoundError:
+        return {"text": "", "wall_seconds": round(time.monotonic() - t0, 4), "error": "claude CLI not found on PATH"}
+    except subprocess.TimeoutExpired:
+        return {
+            "text": "",
+            "wall_seconds": round(time.monotonic() - t0, 4),
+            "error": f"claude sandbox timed out after {timeout}s",
+        }
+
+    wall = round(time.monotonic() - t0, 4)
+    stdout = (proc.stdout or "").strip()
+    stderr = (proc.stderr or "").strip()
+    payload: dict[str, Any] | None = None
+    if stdout:
+        try:
+            loaded = json.loads(stdout)
+            if isinstance(loaded, dict):
+                payload = loaded
+        except json.JSONDecodeError:
+            payload = None
+
+    if payload is None:
+        err_msg = stderr or stdout or f"claude exited {proc.returncode} with non-JSON output"
+        return {"text": "", "wall_seconds": wall, "model": model, "error": redact_fn(err_msg[:300])}
+
+    usage = payload.get("usage") or {}
+    cache_read = int(usage.get("cache_read_input_tokens", 0) or 0)
+    cache_write = int(usage.get("cache_creation_input_tokens", 0) or 0)
+    in_tok = int(usage.get("input_tokens", 0) or 0) + cache_write + cache_read
+    out_tok = int(usage.get("output_tokens", 0) or 0)
+    total_tok = in_tok + out_tok
+    cost = payload.get("total_cost_usd")
+    cost_f = float(cost) if isinstance(cost, (int, float)) else None
+    result_text = str(payload.get("result") or "")
+    has_err = proc.returncode != 0 or bool(payload.get("is_error"))
+    return {
+        "text": "" if has_err else result_text,
+        "wall_seconds": wall,
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+        "total_tokens": total_tok,
+        "cache_read_tokens": cache_read,
+        "cache_write_tokens": cache_write,
+        "cost_usd": cost_f,
+        "model": model,
+        "error": redact_fn((result_text or stderr or f"claude exited {proc.returncode}")[:300]) if has_err else None,
+    }

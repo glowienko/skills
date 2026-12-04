@@ -3,12 +3,12 @@
   "name": "glowienko",
   "description": "Deterministic agent skills, fresh-context adversarial subagents, and static/test gates for Kotlin/Spring Boot, GitHub release workflows, SonarQube, and Kubernetes/Argo CD.",
   "owner": {
-    "name": "glowienko",
-    "url": "https://github.com/glowienko"
+    "name": "Patryk Głowienko",
+    "url": "https://glowienko.com"
   },
   "plugins": [
     {
-      "name": "skills",
+      "name": "glow",
       "description": "Production harness-engineering skills and subagents for Kotlin/Spring Boot, GitHub, SonarQube, Kubernetes, and Argo CD.",
       "source": "./",
       "category": "development"

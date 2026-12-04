@@ -1,0 +1,66 @@
+{
+  "groups": [
+    {"name": "spring.application"},
+    {"name": "spring.jpa"},
+    {"name": "spring.datasource"},
+    {"name": "spring.mvc.pathmatch"},
+    {"name": "server"},
+    {"name": "management.endpoints.web.exposure"},
+    {"name": "management.prometheus.metrics.export"},
+    {"name": "management.metrics.export.prometheus"}
+  ],
+  "properties": [
+    {
+      "name": "spring.application.name",
+      "type": "java.lang.String",
+      "description": "Application name."
+    },
+    {
+      "name": "spring.jpa.open-in-view",
+      "type": "java.lang.Boolean",
+      "description": "Register OpenEntityManagerInViewInterceptor."
+    },
+    {
+      "name": "spring.datasource.url",
+      "type": "java.lang.String"
+    },
+    {
+      "name": "spring.datasource.username",
+      "type": "java.lang.String"
+    },
+    {
+      "name": "spring.datasource.password",
+      "type": "java.lang.String"
+    },
+    {
+      "name": "server.port",
+      "type": "java.lang.Integer"
+    },
+    {
+      "name": "management.endpoints.web.exposure.include",
+      "type": "java.util.Set<java.lang.String>"
+    },
+    {
+      "name": "management.prometheus.metrics.export.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Whether exporting of metrics to Prometheus is enabled."
+    },
+    {
+      "name": "management.metrics.export.prometheus.enabled",
+      "type": "java.lang.Boolean",
+      "deprecation": {
+        "level": "error",
+        "replacement": "management.prometheus.metrics.export.enabled",
+        "reason": "Removed in Spring Boot 4; use management.prometheus.metrics.export.enabled."
+      }
+    },
+    {
+      "name": "spring.mvc.pathmatch.matching-strategy",
+      "type": "java.lang.String",
+      "deprecation": {
+        "level": "error",
+        "reason": "Removed in Spring Boot 4; PathPatternParser is the only supported strategy."
+      }
+    }
+  ]
+}

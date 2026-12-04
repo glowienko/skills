@@ -8,7 +8,7 @@ argument-hint: <create|maintain|visualize> <target module, project skill path, o
 
 # Formal Verify
 
-Build, maintain, or visualize deterministic formal verification suites that prove critical invariants mechanically. Set `S=<skill-dir>/../scripts` (or `<repo>/scripts` from a local checkout).
+Build, maintain, or visualize deterministic formal verification suites that prove critical invariants mechanically. Set `S=<skill-dir>/../scripts` (flat install) or `<skill-dir>/../../scripts` (plugin / repo checkout).
 
 ## Tool selection
 

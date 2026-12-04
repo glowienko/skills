@@ -1,0 +1,18 @@
+spring:
+  application:
+    name: jvm-order-service
+  jpa:
+    open-in-view: false
+  datasource:
+    url: jdbc:postgresql://localhost:5432/orders
+    username: orders_app
+    password: ${DB_PASSWORD}
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

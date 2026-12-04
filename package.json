@@ -12,6 +12,7 @@
     "skills/",
     "agents/",
     "scripts/",
+    "plugin.json",
     ".claude-plugin/",
     "README.md",
     "LICENSE"
@@ -42,9 +43,10 @@
     "argocd",
     "sonarqube"
   ],
+  "homepage": "https://glowienko.com",
   "repository": {
     "type": "git",
     "url": "https://github.com/glowienko/skills.git"
   },
-  "author": "glowienko"
+  "author": "Patryk Głowienko <https://glowienko.com>"
 }

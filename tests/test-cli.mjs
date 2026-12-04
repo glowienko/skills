@@ -31,8 +31,9 @@ test('list prints all groups and subagents', () => {
     assert.match(res.stdout, /\[verify\]/);
     assert.match(res.stdout, /formal-verify/);
     assert.match(res.stdout, /create-service-verifier/);
-    assert.match(res.stdout, /\[think\]/);
+    assert.match(res.stdout, /\[harness\]/);
     assert.match(res.stdout, /sharpen-problem/);
+    assert.match(res.stdout, /refine-plan/);
     assert.match(res.stdout, /harden-harness/);
     assert.match(res.stdout, /setup-agent-docs/);
     assert.match(res.stdout, /maintain-agent-docs/);
@@ -55,16 +56,21 @@ test('install --group verify installs formal-verify (with tlc-to-mermaid), creat
   }
 });
 
-test('install --group think installs sharpen-problem, harden-harness, and shared scripts', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-think-'));
-  try {
-    const res = runCli(['install', '--group', 'think', '--target', 'agents'], home);
-    assert.equal(res.status, 0, res.stderr);
-    assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'sharpen-problem', 'SKILL.md')));
-    assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'harden-harness', 'SKILL.md')));
-    assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'scripts', 'evidence-log.sh')));
-  } finally {
-    fs.rmSync(home, { recursive: true, force: true });
+test('install --group harness (and legacy alias --group think) installs harness skills and shared scripts', () => {
+  for (const groupName of ['harness', 'think']) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), `gs-cli-${groupName}-`));
+    try {
+      const res = runCli(['install', '--group', groupName, '--target', 'agents'], home);
+      assert.equal(res.status, 0, res.stderr);
+      assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'sharpen-problem', 'SKILL.md')));
+      assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'refine-plan', 'SKILL.md')));
+      assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'harden-harness', 'SKILL.md')));
+      assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'setup-agent-docs', 'SKILL.md')));
+      assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'maintain-agent-docs', 'SKILL.md')));
+      assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'scripts', 'evidence-log.sh')));
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   }
 });
 
