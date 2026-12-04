@@ -1,0 +1,13 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "glow",
+  "version": "0.1.0",
+  "description": "Deterministic agent skills, fresh-context adversarial subagents, and static/test gates for Kotlin/Spring Boot, GitHub workflows, SonarQube, and Kubernetes/Argo CD.",
+  "author": {
+    "name": "Patryk Głowienko",
+    "url": "https://glowienko.com"
+  },
+  "homepage": "https://glowienko.com",
+  "repository": "https://github.com/glowienko/skills",
+  "license": "MIT"
+}

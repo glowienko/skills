@@ -8,7 +8,7 @@ argument-hint: <service-name> [--target-dir .agents/skills]
 
 # Create Service Verifier
 
-Generate a self-contained, deterministic verification suite for a service repository. Set `S=<skill-dir>/../scripts` (or `<repo>/scripts` from a local checkout).
+Generate a self-contained, deterministic verification suite for a service repository. Set `S=<skill-dir>/../scripts` (flat install) or `<skill-dir>/../../scripts` (plugin / repo checkout).
 
 1. **Discover service shape.** Run `$S/build-commands.sh` to detect Maven or Gradle and documented commands. Check the repo root for `Dockerfile` / `compose*.yml`, health endpoint path (e.g. `/actuator/health`), and integration/E2E test profiles. Done when build tool, test commands, container files, and health probe are known.
 2. **Generate scripts** under `<target-dir>/verify-<service>/scripts/` (default `<target-dir>`: `.agents/skills`), all `set -euo pipefail` and executable:

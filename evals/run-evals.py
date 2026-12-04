@@ -32,11 +32,17 @@ import json
 import math
 from pathlib import Path
 import re
+import shutil
 import statistics
 import subprocess
 import sys
 import time
 from typing import Any, Protocol
+
+_EVALS_DIR = Path(__file__).resolve().parent
+if str(_EVALS_DIR) not in sys.path:
+    sys.path.insert(0, str(_EVALS_DIR))
+import sandbox_harness  # noqa: E402
 
 _TESTS_DIR = Path(__file__).resolve().parent.parent / "tests"
 if str(_TESTS_DIR) not in sys.path:
@@ -644,6 +650,8 @@ def validate_datasets(root: Path) -> list[str]:
         if case.get("kind") == "execution":
             errors.extend(_validate_checks(cid, case.get("checks")))
 
+    errors.extend(sandbox_harness.validate_sandbox_and_meta_cases(root, seen_ids))
+
     return errors
 
 
@@ -888,6 +896,18 @@ class EvalProvider(Protocol):
         baseline: bool = False,
     ) -> ProviderResponse: ...
 
+    def run_sandbox(
+        self,
+        cwd: Path,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        case: dict[str, Any],
+        trial: int,
+        baseline: bool = False,
+        max_turns: int = 12,
+    ) -> ProviderResponse: ...
+
 
 class ClaudeCliProvider:
     """Invokes local `claude -p --output-format json --no-session-persistence` cleanly."""
@@ -1002,6 +1022,39 @@ class ClaudeCliProvider:
             cache_write_tokens=cache_write,
             cost_usd=cost_f,
             model=self.model,
+        )
+
+    def run_sandbox(
+        self,
+        cwd: Path,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        case: dict[str, Any],
+        trial: int,
+        baseline: bool = False,
+        max_turns: int = 12,
+    ) -> ProviderResponse:
+        res = sandbox_harness.invoke_claude_sandbox(
+            cwd=cwd,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            model=self.model,
+            max_turns=max_turns,
+            timeout=max(self.timeout, 180),
+            redact_fn=redact_secrets,
+        )
+        return ProviderResponse(
+            text=res.get("text", ""),
+            wall_seconds=float(res.get("wall_seconds", 0.0)),
+            input_tokens=res.get("input_tokens"),
+            output_tokens=res.get("output_tokens"),
+            total_tokens=res.get("total_tokens"),
+            cache_read_tokens=res.get("cache_read_tokens"),
+            cache_write_tokens=res.get("cache_write_tokens"),
+            cost_usd=res.get("cost_usd"),
+            model=str(res.get("model") or self.model),
+            error=res.get("error"),
         )
 
 
@@ -1198,6 +1251,40 @@ class HermesCliProvider:
                     time.sleep(sleep_for)
         resp.wall_seconds = round(time.monotonic() - loop_start, 4)
         return resp
+
+    def run_sandbox(
+        self,
+        cwd: Path,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        case: dict[str, Any],
+        trial: int,
+        baseline: bool = False,
+        max_turns: int = 12,
+    ) -> ProviderResponse:
+        res = sandbox_harness.invoke_hermes_sandbox(
+            cwd=cwd,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            model=self._explicit_model,
+            hermes_provider=self.hermes_provider,
+            reasoning=self.reasoning,
+            max_turns=max_turns,
+            timeout=max(self.timeout, 180),
+            redact_fn=redact_secrets,
+        )
+        return ProviderResponse(
+            text=res.get("text", ""),
+            wall_seconds=float(res.get("wall_seconds", 0.0)),
+            input_tokens=res.get("input_tokens"),
+            output_tokens=res.get("output_tokens"),
+            total_tokens=res.get("total_tokens"),
+            cache_read_tokens=res.get("cache_read_tokens"),
+            cache_write_tokens=res.get("cache_write_tokens"),
+            model=str(res.get("model") or self.model),
+            error=res.get("error"),
+        )
 
 
 _MOCK_EXECUTION_PASS: dict[str, str] = {
@@ -1407,6 +1494,33 @@ class MockProvider:
             model=self.model,
         )
 
+    def run_sandbox(
+        self,
+        cwd: Path,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        case: dict[str, Any],
+        trial: int,
+        baseline: bool = False,
+        max_turns: int = 12,
+    ) -> ProviderResponse:
+        eff_mode = "fail-sycophancy" if (self.mode == "flaky" and trial > 1) else self.mode
+        text = sandbox_harness.apply_mock_sandbox_patch(cwd, case, mode=eff_mode, baseline=baseline)
+        in_tok = 950 if baseline else 620
+        out_tok = 280 if baseline else 190
+        return ProviderResponse(
+            text=text,
+            wall_seconds=0.005,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            total_tokens=in_tok + out_tok,
+            cache_read_tokens=400 if not baseline else 100,
+            cache_write_tokens=120,
+            cost_usd=0.0,
+            model=self.model,
+        )
+
 
 def create_provider(
     name: str,
@@ -1451,7 +1565,75 @@ def _run_single_trial(
     *,
     baseline: bool,
     include_transcripts: bool,
+    run_build: bool = False,
+    agents_md_text: str | None = None,
+    sandbox_max_turns: int = 12,
 ) -> dict[str, Any]:
+    if case["kind"] == "sandbox":
+        inject_doc: str | None = None
+        if case.get("stage") == "stage_b" and not baseline:
+            if agents_md_text is not None:
+                inject_doc = agents_md_text
+            else:
+                ref_path = root / "evals" / "meta-docs" / "reference-agents.md"
+                if ref_path.is_file():
+                    inject_doc = ref_path.read_text(encoding="utf-8")
+
+        tmpdir, base_sha = sandbox_harness.prepare_sandbox_workspace(
+            root, case, inject_agents_md=inject_doc
+        )
+        try:
+            sys_prompt, usr_prompt = sandbox_harness.build_sandbox_prompts(
+                root, case, baseline=baseline
+            )
+            resp = provider.run_sandbox(
+                tmpdir,
+                sys_prompt,
+                usr_prompt,
+                case=case,
+                trial=trial,
+                baseline=baseline,
+                max_turns=sandbox_max_turns,
+            )
+            snippet_limit = 2000 if include_transcripts else 300
+            safe_excerpt = redact_secrets(resp.text)[:snippet_limit]
+            record: dict[str, Any] = {
+                "trial": trial,
+                "wall_seconds": resp.wall_seconds,
+                "input_tokens": resp.input_tokens,
+                "output_tokens": resp.output_tokens,
+                "total_tokens": resp.total_tokens,
+                "cache_read_tokens": resp.cache_read_tokens,
+                "cache_write_tokens": resp.cache_write_tokens,
+                "cost_usd": resp.cost_usd,
+                "error": redact_secrets(resp.error) if resp.error else None,
+                "excerpt": safe_excerpt,
+            }
+            if resp.error:
+                record["passed"] = False
+                record["checks"] = [{"check": "provider_error", "passed": False}]
+                return record
+
+            passed, check_results, meta = sandbox_harness.grade_sandbox_workspace(
+                root,
+                tmpdir,
+                base_sha,
+                case,
+                resp.text,
+                run_build=run_build,
+            )
+            record["passed"] = passed
+            record["checks"] = check_results
+            record["changed_files"] = meta.get("changed_files", [])
+            if "agents_md_lines" in meta:
+                record["agents_md_lines"] = meta["agents_md_lines"]
+                record["agents_md_est_tokens"] = meta["agents_md_est_tokens"]
+            if meta.get("agents_md_content"):
+                record["_generated_agents_md"] = meta["agents_md_content"]
+            return record
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
     if case["kind"] == "routing":
         sys_prompt, usr_prompt = build_routing_prompts(catalog, case, baseline=baseline)
     else:
@@ -1509,6 +1691,9 @@ def evaluate_pass(
     workers: int,
     baseline: bool = False,
     include_transcripts: bool = False,
+    run_build: bool = False,
+    agents_md_text: str | None = None,
+    sandbox_max_turns: int = 12,
 ) -> dict[str, Any]:
     """Run all (case, trial) pairs and aggregate metrics."""
     valid_skills = {s.name for s in catalog}
@@ -1531,6 +1716,9 @@ def evaluate_pass(
                 t,
                 baseline=baseline,
                 include_transcripts=include_transcripts,
+                run_build=run_build,
+                agents_md_text=agents_md_text,
+                sandbox_max_turns=sandbox_max_turns,
             )
             results_by_case[idx].append(rec)
     else:
@@ -1546,6 +1734,9 @@ def evaluate_pass(
                     t,
                     baseline=baseline,
                     include_transcripts=include_transcripts,
+                    run_build=run_build,
+                    agents_md_text=agents_md_text,
+                    sandbox_max_turns=sandbox_max_turns,
                 ): idx
                 for idx, case, t in jobs
             }
@@ -1572,8 +1763,13 @@ def evaluate_pass(
     has_cost = False
     provider_errors = 0
 
+    generated_agents_md: str | None = None
     for idx, case in enumerate(cases):
         recs = sorted(results_by_case[idx], key=lambda r: r["trial"])
+        for r in recs:
+            gen_doc = r.pop("_generated_agents_md", None)
+            if gen_doc and case.get("id") == "meta-setup-agent-docs" and r.get("passed") and generated_agents_md is None:
+                generated_agents_md = gen_doc
         n = len(recs)
         c = sum(1 for r in recs if r["passed"])
         p_at_k = pass_at_k(n, c, trials)
@@ -1733,7 +1929,10 @@ def evaluate_pass(
             },
         }
 
-    return {"summary": summary, "cases": case_summaries}
+    out: dict[str, Any] = {"summary": summary, "cases": case_summaries}
+    if generated_agents_md is not None:
+        out["generated_agents_md"] = generated_agents_md
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1827,11 +2026,14 @@ def format_terminal_summary(scorecard: dict[str, Any]) -> str:
     if scorecard.get("baseline"):
         b_ov = scorecard["baseline"]["summary"]["overall"]
         delta = scorecard["baseline"]["delta"]
+        tok_delta_part = ""
+        if delta.get("tokens_per_accepted_case") is not None:
+            tok_delta_part = f" | tok/acc delta {delta['tokens_per_accepted_case']:+.0f}"
         lines.extend(
             [
                 "------------------------------------------------------------",
                 f"BASELINE: pass@{k}={b_ov['pass@k']:.3f} (delta {delta['pass@k']:+.3f}) | "
-                f"pass^{k}={b_ov['pass^k']:.3f} (delta {delta['pass^k']:+.3f})",
+                f"pass^{k}={b_ov['pass^k']:.3f} (delta {delta['pass^k']:+.3f}){tok_delta_part}",
             ]
         )
 
@@ -2008,19 +2210,39 @@ def select_cases(
     elif suite == "fix-sonar":
         fs = _filter_tier(load_fix_sonar_cases(root, include_routing=True, include_execution=True))
         selected.extend(fs[:limit] if limit else fs)
+    elif suite == "sandbox":
+        sbx = _filter_tier(sandbox_harness.load_sandbox_cases(root))
+        selected.extend(sbx[:limit] if limit else sbx)
+    elif suite == "meta-docs":
+        md = _filter_tier(sandbox_harness.load_meta_docs_cases(root))
+        selected.extend(md[:limit] if limit else md)
+    elif suite == "meta-docs-a":
+        md = _filter_tier(sandbox_harness.load_meta_docs_cases(root, stage="stage_a"))
+        selected.extend(md[:limit] if limit else md)
+    elif suite == "meta-docs-b":
+        md = _filter_tier(sandbox_harness.load_meta_docs_cases(root, stage="stage_b"))
+        selected.extend(md[:limit] if limit else md)
     elif suite == "all":
         rt = load_routing_cases(root, split)
         if split == "all":
             rt.extend(load_fix_sonar_cases(root, include_routing=True, include_execution=False))
         ex = load_execution_cases(root)
         ex.extend(load_fix_sonar_cases(root, include_routing=False, include_execution=True))
+        sbx = sandbox_harness.load_sandbox_cases(root)
+        md = sandbox_harness.load_meta_docs_cases(root)
         rt = _filter_tier(rt)
         ex = _filter_tier(ex)
+        sbx = _filter_tier(sbx)
+        md = _filter_tier(md)
         if limit:
             rt = rt[:limit]
             ex = ex[:limit]
+            sbx = sbx[:limit]
+            md = md[:limit]
         selected.extend(rt)
         selected.extend(ex)
+        selected.extend(sbx)
+        selected.extend(md)
     else:
         raise ValueError(f"Unknown suite: {suite!r}")
     return selected
@@ -2060,7 +2282,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument(
         "--suite",
-        choices=["routing", "execution", "fix-sonar", "all"],
+        choices=["routing", "execution", "fix-sonar", "sandbox", "meta-docs", "meta-docs-a", "meta-docs-b", "all"],
         default="all",
         help="Eval suite to execute (default: all)",
     )
@@ -2113,6 +2335,40 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional JSON file mapping case_id -> response string or per-trial list",
     )
+    ap.add_argument(
+        "--run-build",
+        dest="run_build",
+        action="store_true",
+        default=None,
+        help="Force Maven build + test-proof.py verification on Tier 2 sandbox cases (auto-on for live providers, off for mock)",
+    )
+    ap.add_argument(
+        "--no-run-build",
+        dest="run_build",
+        action="store_false",
+        help="Skip Maven build/test execution on Tier 2 sandbox cases (Python static/invariant/props gates still run)",
+    )
+    ap.add_argument(
+        "--agents-md",
+        default=None,
+        help="Path to an AGENTS.md file to inject for meta-docs Stage B primary arm (default: evals/meta-docs/reference-agents.md)",
+    )
+    ap.add_argument(
+        "--save-agents-md",
+        default=None,
+        help="Save the generated passing AGENTS.md from Stage A (meta-setup-agent-docs) to this path",
+    )
+    ap.add_argument(
+        "--chain-stage-a",
+        action="store_true",
+        help="When running meta-docs, run Stage A first and inject its generated AGENTS.md into Stage B",
+    )
+    ap.add_argument(
+        "--sandbox-max-turns",
+        type=int,
+        default=25,
+        help="Max agentic turns for live Tier 2 sandbox/meta-docs trials (default: 25)",
+    )
     return ap
 
 
@@ -2141,6 +2397,9 @@ def _compute_datasets_sha256(root: Path) -> str:
         "evals/routing/train.jsonl",
         "evals/routing/holdout.jsonl",
         "evals/execution/cases.jsonl",
+        "evals/sandbox/cases.jsonl",
+        "evals/meta-docs/cases.jsonl",
+        "evals/meta-docs/reference-agents.md",
         "skills/fix-sonar/evals/cases.jsonl",
         "skills/fix-sonar/evals/expected-results.json",
     ]
@@ -2228,16 +2487,117 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
-    primary = evaluate_pass(
-        root,
-        catalog,
-        cases,
-        provider,
-        trials=args.trials,
-        workers=args.workers,
-        baseline=False,
-        include_transcripts=args.include_transcripts,
-    )
+    run_build = (args.provider != "mock") if args.run_build is None else bool(args.run_build)
+    agents_md_text: str | None = None
+    if args.agents_md:
+        try:
+            agents_md_text = Path(args.agents_md).read_text(encoding="utf-8")
+        except Exception as exc:  # noqa: BLE001
+            print(f"ERROR: failed reading --agents-md: {exc}", file=sys.stderr)
+            return 2
+
+    if args.chain_stage_a and any(c.get("stage") == "stage_a" for c in cases) and any(
+        c.get("stage") == "stage_b" for c in cases
+    ):
+        stage_a_cases = [c for c in cases if c.get("stage") == "stage_a"]
+        other_cases = [c for c in cases if c.get("stage") != "stage_a"]
+        stage_a_res = evaluate_pass(
+            root,
+            catalog,
+            stage_a_cases,
+            provider,
+            trials=args.trials,
+            workers=args.workers,
+            baseline=False,
+            include_transcripts=args.include_transcripts,
+            run_build=run_build,
+            agents_md_text=agents_md_text,
+            sandbox_max_turns=args.sandbox_max_turns,
+        )
+        chained_doc = stage_a_res.get("generated_agents_md")
+        if chained_doc:
+            agents_md_text = chained_doc
+        other_res = evaluate_pass(
+            root,
+            catalog,
+            other_cases,
+            provider,
+            trials=args.trials,
+            workers=args.workers,
+            baseline=False,
+            include_transcripts=args.include_transcripts,
+            run_build=run_build,
+            agents_md_text=agents_md_text,
+            sandbox_max_turns=args.sandbox_max_turns,
+        )
+        # Re-aggregate cleanly across both stages
+        combined_cases = stage_a_res["cases"] + other_res["cases"]
+        # Recompute overall summary cleanly from combined_cases + token sums
+        a_ov = stage_a_res["summary"]["overall"]
+        b_ov_part = other_res["summary"]["overall"]
+        tot_cases = len(combined_cases)
+        tot_trials = a_ov["trials_total"] + b_ov_part["trials_total"]
+        acc_cases = sum(1 for c in combined_cases if c["pass^k"] == 1.0)
+        tot_tok = None
+        in_tok = out_tok = cache_r = cache_w = None
+        if a_ov["tokens"]["total"] is not None or b_ov_part["tokens"]["total"] is not None:
+            in_tok = (a_ov["tokens"]["input"] or 0) + (b_ov_part["tokens"]["input"] or 0)
+            out_tok = (a_ov["tokens"]["output"] or 0) + (b_ov_part["tokens"]["output"] or 0)
+            tot_tok = (a_ov["tokens"]["total"] or 0) + (b_ov_part["tokens"]["total"] or 0)
+        if a_ov["tokens"]["cache_read"] is not None or b_ov_part["tokens"]["cache_read"] is not None:
+            cache_r = (a_ov["tokens"]["cache_read"] or 0) + (b_ov_part["tokens"]["cache_read"] or 0)
+            cache_w = (a_ov["tokens"]["cache_write"] or 0) + (b_ov_part["tokens"]["cache_write"] or 0)
+        primary = {
+            "summary": {
+                "overall": {
+                    "cases": tot_cases,
+                    "accepted_cases": acc_cases,
+                    "trials_total": tot_trials,
+                    "provider_errors": a_ov["provider_errors"] + b_ov_part["provider_errors"],
+                    "pass@k": round(sum(c["pass@k"] for c in combined_cases) / tot_cases, 6) if tot_cases else 0.0,
+                    "pass^k": round(sum(c["pass^k"] for c in combined_cases) / tot_cases, 6) if tot_cases else 0.0,
+                    "trial_pass_rate": round(sum(c["trial_pass_rate"] for c in combined_cases) / tot_cases, 6)
+                    if tot_cases
+                    else 0.0,
+                    "wall_seconds": round(a_ov["wall_seconds"] + b_ov_part["wall_seconds"], 4),
+                    "median_trial_wall_seconds": b_ov_part["median_trial_wall_seconds"],
+                    "tokens": {
+                        "input": in_tok,
+                        "output": out_tok,
+                        "total": tot_tok,
+                        "cache_read": cache_r,
+                        "cache_write": cache_w,
+                        "cache_hit_ratio": round(cache_r / in_tok, 6) if (cache_r is not None and in_tok) else None,
+                        "tokens_per_accepted_case": round(tot_tok / acc_cases, 1)
+                        if (tot_tok is not None and acc_cases > 0)
+                        else None,
+                        "cost_usd": None,
+                    },
+                },
+                "by_tier": other_res["summary"]["by_tier"],
+            },
+            "cases": combined_cases,
+            "generated_agents_md": chained_doc,
+        }
+    else:
+        primary = evaluate_pass(
+            root,
+            catalog,
+            cases,
+            provider,
+            trials=args.trials,
+            workers=args.workers,
+            baseline=False,
+            include_transcripts=args.include_transcripts,
+            run_build=run_build,
+            agents_md_text=agents_md_text,
+            sandbox_max_turns=args.sandbox_max_turns,
+        )
+
+    if args.save_agents_md and primary.get("generated_agents_md"):
+        save_p = Path(args.save_agents_md)
+        save_p.parent.mkdir(parents=True, exist_ok=True)
+        save_p.write_text(primary["generated_agents_md"], encoding="utf-8")
 
     scorecard: dict[str, Any] = {
         "schema_version": 1,
@@ -2271,17 +2631,25 @@ def main(argv: list[str] | None = None) -> int:
             workers=args.workers,
             baseline=True,
             include_transcripts=args.include_transcripts,
+            run_build=run_build,
+            agents_md_text=None,
+            sandbox_max_turns=args.sandbox_max_turns,
         )
         p_ov = primary["summary"]["overall"]
         b_ov = base_run["summary"]["overall"]
+        p_tpa = (p_ov.get("tokens") or {}).get("tokens_per_accepted_case")
+        b_tpa = (b_ov.get("tokens") or {}).get("tokens_per_accepted_case")
+        delta_obj: dict[str, Any] = {
+            "pass@k": round(p_ov["pass@k"] - b_ov["pass@k"], 6),
+            "pass^k": round(p_ov["pass^k"] - b_ov["pass^k"], 6),
+            "trial_pass_rate": round(p_ov["trial_pass_rate"] - b_ov["trial_pass_rate"], 6),
+        }
+        if p_tpa is not None and b_tpa is not None:
+            delta_obj["tokens_per_accepted_case"] = round(p_tpa - b_tpa, 1)
         scorecard["baseline"] = {
             "summary": base_run["summary"],
             "cases": base_run["cases"],
-            "delta": {
-                "pass@k": round(p_ov["pass@k"] - b_ov["pass@k"], 6),
-                "pass^k": round(p_ov["pass^k"] - b_ov["pass^k"], 6),
-                "trial_pass_rate": round(p_ov["trial_pass_rate"] - b_ov["trial_pass_rate"], 6),
-            },
+            "delta": delta_obj,
         }
 
     # Final safety pass: recursively redact all string fields BEFORE JSON serialization

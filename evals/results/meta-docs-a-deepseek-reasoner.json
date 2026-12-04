@@ -1,0 +1,126 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-04T16:33:38Z",
+  "git_sha": "813c2c0",
+  "datasets_sha256": "73b0d4e1bf39d9d1",
+  "provider": "hermes-cli",
+  "model": "deepseek-reasoner",
+  "reasoning": null,
+  "suite": "meta-docs-a",
+  "split": "all",
+  "tier": "all",
+  "trials": 3,
+  "baseline_enabled": false,
+  "catalog": {
+    "skill_count": 18,
+    "model_invoked": [
+      "argocd-inspect",
+      "fix-sonar",
+      "gh-release-workflow",
+      "jvm-spring-backend",
+      "k8s-kubectl",
+      "pr-publish",
+      "service-exposure-review",
+      "story-workflow"
+    ],
+    "manual_only": [
+      "create-service-verifier",
+      "formal-verify",
+      "handover-to-review",
+      "harden-harness",
+      "jvm-implement",
+      "jvm-review",
+      "maintain-agent-docs",
+      "refine-plan",
+      "setup-agent-docs",
+      "sharpen-problem"
+    ]
+  },
+  "summary": {
+    "overall": {
+      "cases": 2,
+      "accepted_cases": 2,
+      "trials_total": 6,
+      "provider_errors": 0,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 281.7962,
+      "median_trial_wall_seconds": 87.509,
+      "tokens": {
+        "input": 1414504,
+        "output": 51229,
+        "total": 1465733,
+        "cache_read": 1303808,
+        "cache_write": 0,
+        "cache_hit_ratio": 0.921742,
+        "tokens_per_accepted_case": 732866.5,
+        "cost_usd": null
+      }
+    },
+    "by_tier": {
+      "regression": {
+        "cases": 2,
+        "pass@k": 1.0,
+        "pass^k": 1.0,
+        "trial_pass_rate": 1.0
+      }
+    },
+    "execution": {
+      "cases": 2,
+      "trials_total": 6,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "check_failure_counts": [],
+      "by_target": {
+        "maintain-agent-docs": {
+          "cases": 1,
+          "pass@k": 1.0,
+          "pass^k": 1.0,
+          "trial_pass_rate": 1.0
+        },
+        "setup-agent-docs": {
+          "cases": 1,
+          "pass@k": 1.0,
+          "pass^k": 1.0,
+          "trial_pass_rate": 1.0
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "meta-setup-agent-docs",
+      "suite": "meta-docs",
+      "kind": "sandbox",
+      "split": "all",
+      "tier": "regression",
+      "category": "doc-bootstrap-quality",
+      "target": "setup-agent-docs",
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 407.563,
+      "failures": []
+    },
+    {
+      "id": "meta-maintain-agent-docs",
+      "suite": "meta-docs",
+      "kind": "sandbox",
+      "split": "all",
+      "tier": "regression",
+      "category": "doc-drift-maintenance",
+      "target": "maintain-agent-docs",
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 124.5082,
+      "failures": []
+    }
+  ]
+}

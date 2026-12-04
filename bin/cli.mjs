@@ -16,15 +16,22 @@ const KNOWN_GROUPS = {
     'jvm-implement',
     'handover-to-review',
     'jvm-review',
-    'refine-plan',
-    'setup-agent-docs',
-    'maintain-agent-docs',
     'story-workflow',
   ],
   verify: ['formal-verify', 'create-service-verifier'],
-  think: ['sharpen-problem', 'harden-harness'],
+  harness: [
+    'sharpen-problem',
+    'refine-plan',
+    'harden-harness',
+    'setup-agent-docs',
+    'maintain-agent-docs',
+  ],
   gh: ['pr-publish', 'gh-release-workflow', 'fix-sonar'],
   k8s: ['k8s-kubectl', 'argocd-inspect', 'service-exposure-review'],
+};
+
+const GROUP_ALIASES = {
+  think: 'harness',
 };
 
 const SKILLS_NEEDING_SCRIPTS = new Set([
@@ -89,7 +96,7 @@ Commands:
   help        Show this help message
 
 Options:
-  --group <list>    Comma-separated groups: jvm, verify, think, gh, k8s, other, all (default: all)
+  --group <list>    Comma-separated groups: jvm, verify, harness, gh, k8s, other, all (default: all; alias: think -> harness)
   --skills <list>   Comma-separated skill names (overrides --group)
   --target <list>   Comma-separated targets: agents, claude (default: agents,claude)
                     agents -> ~/.agents/skills (Hermes Agent, Codex, universal)
@@ -191,7 +198,7 @@ function resolveSelection(opts) {
   }
 
   const groupCsv = opts.group || 'all';
-  const groups = splitCsv(groupCsv);
+  const groups = splitCsv(groupCsv).map((g) => GROUP_ALIASES[g] || g);
   if (groups.includes('all')) return allSkills;
 
   const availableGroups = new Set(groupMap.values());

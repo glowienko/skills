@@ -263,6 +263,53 @@ class LintSkillsTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("agents/reviewer.md", res.stdout)
 
+    def test_plugin_checkout_double_dot_scripts_path_passes(self):
+        self._write("scripts/helper.sh", "#!/usr/bin/env bash\n")
+        self._write(
+            "skills/demo-skill/SKILL.md",
+            "---\nname: demo-skill\ndescription: Desc.\n---\n"
+            "Set `S=<skill-dir>/../scripts` or `<skill-dir>/../../scripts` and run `$S/helper.sh`.\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_root_plugin_json_valid_and_mismatch_detection(self):
+        self._write(
+            "plugin.json",
+            json.dumps({
+                "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+                "name": "test",
+                "version": "0.1.0",
+            }),
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+        # Mismatched name fails
+        self._write(
+            "plugin.json",
+            json.dumps({
+                "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+                "name": "other",
+            }),
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("does not match .claude-plugin/plugin.json", res.stdout)
+
+        # Unsupported Agent Plugins v1.0.0 key fails
+        self._write(
+            "plugin.json",
+            json.dumps({
+                "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+                "name": "test",
+                "skills": ["./skills/demo-skill"],
+            }),
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("unsupported Agent Plugins v1.0.0 key", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,7 +7,7 @@ argument-hint: '[reframe|sharpen] <problem statement, ticket, or design question
 
 # Sharpen Problem
 
-Turn a vague or locally framed task into a crisp, primary-source-grounded brief with a binary correctness oracle before planning or coding. Set `S=<skill-dir>/../scripts` (or `<repo>/scripts` from a local checkout).
+Turn a vague or locally framed task into a crisp, primary-source-grounded brief with a binary correctness oracle before planning or coding. Set `S=<skill-dir>/../scripts` (flat install) or `<skill-dir>/../../scripts` (plugin / repo checkout).
 
 Choose the mode from what is missing (or run Mode A then Mode B):
 - **Mode A (Reframe):** the problem feels stuck, ambiguous, or trapped in local phrasing.

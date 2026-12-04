@@ -1,0 +1,6 @@
+target/
+*.class
+.idea/
+.scratch/
+!**/adapter/out/
+!**/adapter/out/**

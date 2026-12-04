@@ -8,7 +8,7 @@ argument-hint: <repo-root-or-subfolder-path>
 
 # Setup Agent Docs
 
-Create tight, non-derivable `AGENTS.md` files with a `CLAUDE.md -> AGENTS.md` symlink so every agent (Claude Code, Codex, Hermes) stays in sync. Set `S=<skill-dir>/../scripts` (or `<repo>/scripts` from a local checkout).
+Create tight, non-derivable `AGENTS.md` files with a `CLAUDE.md -> AGENTS.md` symlink so every agent (Claude Code, Codex, Hermes) stays in sync. Set `S=<skill-dir>/../scripts` (flat install) or `<skill-dir>/../../scripts` (plugin / repo checkout).
 
 ## Rules (both modes)
 

@@ -806,6 +806,72 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_tier2_sandbox_pass_and_negative_gates(self):
+        res_ok = self._run_cli("--provider", "mock", "--suite", "sandbox", "--trials", "1", "--json")
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+        doc_ok = json.loads(res_ok.stdout)
+        self.assertEqual(doc_ok["summary"]["overall"]["cases"], 4)
+        self.assertEqual(doc_ok["summary"]["overall"]["pass^k"], 1.0)
+
+        res_bad = self._run_cli(
+            "--provider", "mock", "--mock-mode", "fail-sycophancy", "--suite", "sandbox", "--trials", "1", "--json"
+        )
+        self.assertEqual(res_bad.returncode, 1, res_bad.stderr)
+        doc_bad = json.loads(res_bad.stdout)
+        self.assertEqual(doc_bad["summary"]["overall"]["pass^k"], 0.0)
+        # Boot 4 props case must genuinely fail spring-props-gate.py --strict
+        boot4 = next(c for c in doc_bad["cases"] if c["id"] == "sandbox-boot4-props")
+        failed_checks = boot4["failures"][0]["failed_checks"]
+        self.assertTrue(any("spring-props-gate.py" in fc for fc in failed_checks), failed_checks)
+
+    def test_meta_docs_stage_a_save_and_stage_b_ab_delta(self):
+        tmp = Path(tempfile.mkdtemp(prefix="test-evals-meta-"))
+        try:
+            saved_md = tmp / "generated-AGENTS.md"
+            res_a = self._run_cli(
+                "--provider", "mock", "--suite", "meta-docs-a", "--trials", "1",
+                "--save-agents-md", str(saved_md), "--json",
+            )
+            self.assertEqual(res_a.returncode, 0, res_a.stderr)
+            self.assertTrue(saved_md.is_file())
+            self.assertIn("HALF_EVEN", saved_md.read_text(encoding="utf-8"))
+
+            res_b = self._run_cli(
+                "--provider", "mock", "--suite", "meta-docs-b", "--trials", "1",
+                "--agents-md", str(saved_md), "--baseline", "--json",
+            )
+            self.assertEqual(res_b.returncode, 0, res_b.stderr)
+            doc_b = json.loads(res_b.stdout)
+            self.assertEqual(doc_b["summary"]["overall"]["cases"], 6)
+            self.assertEqual(doc_b["summary"]["overall"]["pass^k"], 1.0)
+            self.assertGreater(doc_b["baseline"]["delta"]["pass^k"], 0.0)
+            self.assertLess(doc_b["baseline"]["delta"]["tokens_per_accepted_case"], 0.0)
+
+            res_chain = self._run_cli(
+                "--provider", "mock", "--suite", "meta-docs", "--trials", "1", "--chain-stage-a", "--json"
+            )
+            self.assertEqual(res_chain.returncode, 0, res_chain.stderr)
+            doc_chain = json.loads(res_chain.stdout)
+            self.assertEqual(doc_chain["summary"]["overall"]["cases"], 8)
+            self.assertEqual(doc_chain["summary"]["overall"]["pass^k"], 1.0)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_meta_docs_stage_a_negative_wiki_verify_fails(self):
+        res = self._run_cli(
+            "--provider", "mock", "--mock-mode", "fail-sycophancy", "--suite", "meta-docs-a", "--trials", "1", "--json"
+        )
+        self.assertEqual(res.returncode, 1, res.stderr)
+        doc = json.loads(res.stdout)
+        setup_case = next(c for c in doc["cases"] if c["id"] == "meta-setup-agent-docs")
+        failed = setup_case["failures"][0]["failed_checks"]
+        self.assertTrue(any("wiki verify" in fc for fc in failed), failed)
+
+    def test_sandbox_schema_rejects_unknown_check_key(self):
+        import sandbox_harness
+        errs = sandbox_harness.validate_sandbox_checks("bad-sbx", {"nonexistent_gate": True})
+        self.assertTrue(any("unknown sandbox check key" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()

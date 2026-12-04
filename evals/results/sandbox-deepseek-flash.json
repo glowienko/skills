@@ -1,0 +1,165 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-04T16:18:01Z",
+  "git_sha": "813c2c0",
+  "datasets_sha256": "adcddb0261bdb866",
+  "provider": "hermes-cli",
+  "model": "deepseek-flash",
+  "reasoning": "low",
+  "suite": "sandbox",
+  "split": "all",
+  "tier": "all",
+  "trials": 3,
+  "baseline_enabled": false,
+  "catalog": {
+    "skill_count": 18,
+    "model_invoked": [
+      "argocd-inspect",
+      "fix-sonar",
+      "gh-release-workflow",
+      "jvm-spring-backend",
+      "k8s-kubectl",
+      "pr-publish",
+      "service-exposure-review",
+      "story-workflow"
+    ],
+    "manual_only": [
+      "create-service-verifier",
+      "formal-verify",
+      "handover-to-review",
+      "harden-harness",
+      "jvm-implement",
+      "jvm-review",
+      "maintain-agent-docs",
+      "refine-plan",
+      "setup-agent-docs",
+      "sharpen-problem"
+    ]
+  },
+  "summary": {
+    "overall": {
+      "cases": 4,
+      "accepted_cases": 3,
+      "trials_total": 12,
+      "provider_errors": 0,
+      "pass@k": 1.0,
+      "pass^k": 0.75,
+      "trial_pass_rate": 0.916667,
+      "wall_seconds": 389.0112,
+      "median_trial_wall_seconds": 53.7243,
+      "tokens": {
+        "input": 4685775,
+        "output": 47058,
+        "total": 4732833,
+        "cache_read": 4340864,
+        "cache_write": 0,
+        "cache_hit_ratio": 0.926392,
+        "tokens_per_accepted_case": 1577611.0,
+        "cost_usd": null
+      }
+    },
+    "by_tier": {
+      "regression": {
+        "cases": 4,
+        "pass@k": 1.0,
+        "pass^k": 0.75,
+        "trial_pass_rate": 0.916667
+      }
+    },
+    "execution": {
+      "cases": 4,
+      "trials_total": 12,
+      "pass@k": 1.0,
+      "pass^k": 0.75,
+      "trial_pass_rate": 0.916667,
+      "check_failure_counts": [
+        {
+          "check": "[src/main/kotlin/com/example/order/adapter/out/persistence/OrderJpaEntity.kt] does not use data class for @Entity",
+          "count": 1
+        }
+      ],
+      "by_target": {
+        "jvm-implement": {
+          "cases": 4,
+          "pass@k": 1.0,
+          "pass^k": 0.75,
+          "trial_pass_rate": 0.916667
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "sandbox-transactional-private",
+      "suite": "sandbox",
+      "kind": "sandbox",
+      "split": "all",
+      "tier": "regression",
+      "category": "transactional-private-trap",
+      "target": "jvm-implement",
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 189.5087,
+      "failures": []
+    },
+    {
+      "id": "sandbox-boot4-props",
+      "suite": "sandbox",
+      "kind": "sandbox",
+      "split": "all",
+      "tier": "regression",
+      "category": "boot4-property-migration",
+      "target": "jvm-implement",
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 105.268,
+      "failures": []
+    },
+    {
+      "id": "sandbox-domain-rounding-invariant",
+      "suite": "sandbox",
+      "kind": "sandbox",
+      "split": "all",
+      "tier": "regression",
+      "category": "business-invariant-test",
+      "target": "jvm-implement",
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 177.8037,
+      "failures": []
+    },
+    {
+      "id": "sandbox-jpa-entity-adapter",
+      "suite": "sandbox",
+      "kind": "sandbox",
+      "split": "all",
+      "tier": "regression",
+      "category": "jpa-entity-hexagonal",
+      "target": "jvm-implement",
+      "passed_trials": 2,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 0.0,
+      "trial_pass_rate": 0.666667,
+      "wall_seconds": 181.3651,
+      "failures": [
+        {
+          "trial": 2,
+          "error": null,
+          "failed_checks": [
+            "[src/main/kotlin/com/example/order/adapter/out/persistence/OrderJpaEntity.kt] does not use data class for @Entity"
+          ]
+        }
+      ]
+    }
+  ]
+}

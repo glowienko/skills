@@ -8,7 +8,7 @@ argument-hint: '<fixed point> | pr <number or link> [out of scope: ...]'
 
 # JVM review
 
-Local mode reviews the working tree against a fixed point. PR mode (`pr <n>`) reviews a remote PR from a clone of its repository and posts only the findings the user picks. Both are read-only on code. Set `S=<skill-dir>/../scripts` (or `<repo>/scripts` from a local checkout) and `P=<skill-dir>/scripts/pr-review.py`.
+Local mode reviews the working tree against a fixed point. PR mode (`pr <n>`) reviews a remote PR from a clone of its repository and posts only the findings the user picks. Both are read-only on code. Set `S=<skill-dir>/../scripts` (flat install) or `<skill-dir>/../../scripts` (plugin / repo checkout) and `P=<skill-dir>/scripts/pr-review.py`.
 
 ## Steps
 

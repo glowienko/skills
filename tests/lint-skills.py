@@ -43,13 +43,17 @@ from frontmatter import (  # noqa: E402
 )
 
 REF_RE = re.compile(
-    r"(?P<prefix>\$S/|(?:<skill-dir>/\.\./)|(?:\.\./[A-Za-z0-9._-]+/)|(?:\.\./)|(?:~/.(?:agents|claude)/skills/[A-Za-z0-9._-]+/)|(?:<skill-dir>/))?"
+    r"(?P<prefix>\$S/|(?:<skill-dir>/\.\./\.\./)|(?:<skill-dir>/\.\./)|(?:\.\./[A-Za-z0-9._-]+/)|(?:\.\./)|(?:~/.(?:agents|claude)/skills/[A-Za-z0-9._-]+/)|(?:<skill-dir>/))?"
     r"(?P<path>(?:scripts|references)/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)"
 )
 SHARED_S_RE = re.compile(r"\$S/(?P<name>[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)")
 HARDCODED_HOME_RE = re.compile(r"~/\.(?:agents|claude)/skills/")
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 RESERVED_NAME_WORDS = ("claude", "anthropic")
+AGENT_PLUGINS_V1_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+AGENT_PLUGINS_V1_KEYS = frozenset(
+    {"$schema", "name", "version", "description", "author", "homepage", "repository", "license", "keywords", "extensions"}
+)
 KNOWN_GROUPS_BLOCK_RE = re.compile(r"const\s+KNOWN_GROUPS\s*=\s*\{(?P<body>[\s\S]*?)\};")
 ARRAY_RE = re.compile(r":\s*\[(?P<items>[\s\S]*?)\]")
 QUOTED_STR_RE = re.compile(r"""['"]([A-Za-z0-9._-]+)['"]""")
@@ -105,7 +109,7 @@ def check_references(root: Path, skill_dir: Path, text: str) -> list[str]:
         if prefix == "$S/":
             # Already checked above (e.g. $S/scripts/...)
             continue
-        if prefix in ("../", "<skill-dir>/../"):
+        if prefix in ("../", "<skill-dir>/../", "<skill-dir>/../../"):
             if rel_path.startswith("scripts/"):
                 target = root / rel_path
                 if not target.exists():
@@ -225,6 +229,7 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
 
     # 4b. Registration in .claude-plugin/plugin.json
     plugin_path = root / ".claude-plugin" / "plugin.json"
+    claude_plugin_name: str | None = None
     if not plugin_path.is_file():
         errors.append("missing .claude-plugin/plugin.json")
     else:
@@ -233,6 +238,7 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
         except json.JSONDecodeError as exc:
             errors.append(f".claude-plugin/plugin.json: invalid JSON: {exc}")
         else:
+            claude_plugin_name = plugin.get("name")
             plugin_skills: set[str] = set()
             for item in plugin.get("skills", []):
                 norm = item.lstrip("./")
@@ -244,6 +250,30 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
                 errors.append(f".claude-plugin/plugin.json: skill `{missing}` is not registered")
             for extra in sorted(plugin_skills - discovered):
                 errors.append(f".claude-plugin/plugin.json: registered skill `{extra}` does not exist under skills/")
+
+    # 4c. Root plugin.json (Agent Plugins v1.0.0 manifest for Hermes & portable clients)
+    root_plugin_path = root / "plugin.json"
+    if root_plugin_path.is_file():
+        try:
+            root_plugin = json.loads(root_plugin_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            errors.append(f"plugin.json: invalid JSON: {exc}")
+        else:
+            if not isinstance(root_plugin, dict):
+                errors.append("plugin.json: root must be a JSON object")
+            else:
+                if root_plugin.get("$schema") != AGENT_PLUGINS_V1_SCHEMA:
+                    errors.append(f"plugin.json: `$schema` must be `{AGENT_PLUGINS_V1_SCHEMA}`")
+                rname = root_plugin.get("name")
+                if not isinstance(rname, str) or not rname.strip():
+                    errors.append("plugin.json: missing non-empty `name`")
+                elif claude_plugin_name and rname != claude_plugin_name:
+                    errors.append(
+                        f"plugin.json: `name: {rname}` does not match .claude-plugin/plugin.json `name: {claude_plugin_name}`"
+                    )
+                unknown_keys = sorted(set(root_plugin.keys()) - AGENT_PLUGINS_V1_KEYS)
+                if unknown_keys:
+                    errors.append(f"plugin.json: unsupported Agent Plugins v1.0.0 key(s): {', '.join(unknown_keys)}")
 
     return errors
 

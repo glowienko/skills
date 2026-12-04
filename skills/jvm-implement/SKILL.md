@@ -8,7 +8,7 @@ argument-hint: <plan, ADR, spec, or ticket>
 
 # JVM Implement
 
-Implement the plan, spec, or tickets in a Java, Kotlin, or mixed JVM repository. Set `S=<skill-dir>/../scripts` (or `<repo>/scripts` from a local checkout).
+Implement the plan, spec, or tickets in a Java, Kotlin, or mixed JVM repository. Set `S=<skill-dir>/../scripts` (flat install) or `<skill-dir>/../../scripts` (plugin / repo checkout).
 
 1. **Pin baseline.** Run `$S/pin-diff.sh HEAD` to record `FIXED_POINT`, restate scope and out-of-scope, and wait for user confirmation. When building on a stacked PR, verify parent PR state (`gh pr list`) before assuming the stack base. Done when `FIXED_POINT` is pinned and scope is confirmed.
 2. **Discover build, stack & code map.** Run `$S/build-commands.sh` to resolve the Maven/Gradle targeted and full-suite commands, detected `LANGUAGES` (`java`/`kotlin`), and pinned `JAVA_VERSION` / `KOTLIN_VERSION` / `SPRING_BOOT_VERSION` (see [references/build-setup.md](references/build-setup.md) to document custom flags in `AGENTS.md`). Before reading whole Java/Kotlin source files in an unfamiliar package, run `python3 $S/jvm-outline.py <target-dir> [--annotations-only] --max-lines 120` to map Spring/JPA/Kafka stereotypes, types, and public signatures with line numbers, then read only the exact line ranges needed. Done when commands, stack versions, and target entry points are known.
