@@ -3,7 +3,7 @@
 test-proof.py: Parse Maven Surefire/Failsafe and Gradle JUnit XML test reports,
 verify freshness against source files, and emit a deterministic proof block.
 
-Usage: test-proof.py [--root DIR] [--allow-skipped]
+Usage: test-proof.py [--root DIR] [--task TASK] [--allow-skipped]
 
 Scans:
   - Maven:  **/target/*-reports/TEST-*.xml
@@ -49,8 +49,8 @@ def is_jvm_src_dir(rel_parts: tuple[str, ...]) -> bool:
     return False
 
 
-def find_reports(root: Path) -> list[Path]:
-    """Find Surefire/Failsafe and Gradle JUnit XML report files."""
+def find_reports(root: Path, task: str | None = None) -> list[Path]:
+    """Find Surefire/Failsafe and Gradle JUnit XML report files, deduplicating sibling tasks by newest report."""
     reports: set[Path] = set()
     for dirpath, dirnames, filenames in os.walk(root):
         p = Path(dirpath)
@@ -60,26 +60,57 @@ def find_reports(root: Path) -> list[Path]:
             dirnames[:] = sorted(d for d in dirnames if d.endswith("-reports"))
         elif rel_parts and rel_parts[-1] == "build":
             dirnames[:] = sorted(d for d in dirnames if d == "test-results")
+        elif task and len(rel_parts) >= 2 and rel_parts[-2] == "build" and rel_parts[-1] == "test-results":
+            dirnames[:] = sorted(d for d in dirnames if d == task)
         else:
             dirnames[:] = sorted(
                 d for d in dirnames if d not in {".git", "node_modules", ".idea", ".gradle", ".scratch", ".claude", ".worktrees"}
             )
         is_maven_report = (
-            len(rel_parts) >= 2
+            not task
+            and len(rel_parts) >= 2
             and rel_parts[-2] == "target"
             and rel_parts[-1].endswith("-reports")
         )
         is_gradle_report = False
         for i in range(len(rel_parts) - 1):
             if rel_parts[i] == "build" and rel_parts[i + 1] == "test-results":
-                is_gradle_report = True
+                if not task or (i + 2 < len(rel_parts) and rel_parts[i + 2] == task):
+                    is_gradle_report = True
                 break
         if not (is_maven_report or is_gradle_report):
             continue
         for fname in sorted(filenames):
             if fname.startswith("TEST-") and fname.endswith(".xml"):
                 reports.add(p / fname)
-    return sorted(reports)
+    return deduplicate_reports(root, sorted(reports))
+
+
+def _report_dedupe_key(root: Path, rpt: Path) -> tuple[Path, str]:
+    """Key a report by (module report container dir, XML filename) so sibling test tasks do not double-count."""
+    rel_parts = rpt.relative_to(root).parts
+    for i in range(len(rel_parts) - 1):
+        if rel_parts[i] == "build" and rel_parts[i + 1] == "test-results":
+            return (root.joinpath(*rel_parts[: i + 2]), rpt.name)
+    if len(rel_parts) >= 3 and rel_parts[-3] == "target" and rel_parts[-2].endswith("-reports"):
+        return (root.joinpath(*rel_parts[:-2]), rpt.name)
+    return (rpt.parent, rpt.name)
+
+
+def deduplicate_reports(root: Path, reports: list[Path]) -> list[Path]:
+    """When the same TEST-*.xml exists in sibling task dirs (e.g. unitTest/ and test/), keep the newest copy."""
+    chosen: dict[tuple[Path, str], tuple[float, int, Path]] = {}
+    for rpt in reports:
+        try:
+            mtime = rpt.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        is_default_test_task = 1 if rpt.parent.name == "test" else 0
+        key = _report_dedupe_key(root, rpt)
+        prev = chosen.get(key)
+        if prev is None or (mtime, is_default_test_task) > (prev[0], prev[1]):
+            chosen[key] = (mtime, is_default_test_task, rpt)
+    return sorted(entry[2] for entry in chosen.values())
 
 
 def newest_source_file(root: Path) -> tuple[float, Path | None]:
@@ -153,6 +184,7 @@ def parse_report(xml_path: Path) -> tuple[int, int, int, int, list[str]]:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", default=".", help="Project root to scan (default: current directory)")
+    ap.add_argument("--task", default=None, help="Restrict Gradle scan to one build/test-results/<task> directory")
     ap.add_argument("--allow-skipped", action="store_true", help="Allow skipped tests without failing")
     args = ap.parse_args()
 
@@ -161,7 +193,7 @@ def main() -> int:
         print(f"ERROR: root directory does not exist: {root}", file=sys.stderr)
         return 2
 
-    reports = find_reports(root)
+    reports = find_reports(root, task=args.task)
     if not reports:
         print(
             "ERROR: no JUnit XML reports found (checked target/*-reports/TEST-*.xml and build/test-results/**/TEST-*.xml)",

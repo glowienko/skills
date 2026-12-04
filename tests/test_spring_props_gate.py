@@ -435,6 +435,44 @@ class SpringPropsGateTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("Boot 4.1.2", proc.stdout)
 
+    def test_detects_boot_version_from_monorepo_subdir_libs_versions_toml(self):
+        fake_home = self.tmp / "fake_home_monorepo"
+        jar_path = (
+            fake_home
+            / ".gradle"
+            / "caches"
+            / "modules-2"
+            / "files-2.1"
+            / "org.springframework.boot"
+            / "spring-boot-autoconfigure"
+            / "4.1.3"
+            / "deadbeef"
+            / "spring-boot-autoconfigure-4.1.3.jar"
+        )
+        jar_path.parent.mkdir(parents=True)
+        with zipfile.ZipFile(jar_path, "w") as zf:
+            zf.writestr(
+                "META-INF/spring-configuration-metadata.json",
+                json.dumps({"properties": [{"name": "server.port", "type": "java.lang.Integer"}]}),
+            )
+        toml = self.repo / "backend" / "gradle" / "libs.versions.toml"
+        toml.parent.mkdir(parents=True)
+        toml.write_text('[versions]\nspring-boot = "4.1.3"\n', encoding="utf-8")
+        res = self.repo / "backend" / "src" / "main" / "resources"
+        res.mkdir(parents=True)
+        (res / "application.yml").write_text("server:\n  port: 8080\n", encoding="utf-8")
+
+        env = dict(os.environ, HOME=str(fake_home))
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), "--all"],
+            cwd=str(self.repo),
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Boot 4.1.3", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

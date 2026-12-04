@@ -37,7 +37,7 @@ const SKILLS_NEEDING_SCRIPTS = new Set([
   'setup-agent-docs',
   'story-workflow',
 ]);
-const SKILLS_NEEDING_AGENTS = new Set(['jvm-review', 'refine-plan', 'story-workflow']);
+const SKILLS_NEEDING_AGENTS = new Set(['jvm-implement', 'jvm-review', 'refine-plan', 'story-workflow']);
 
 const MANIFEST_NAME = '.skills-manifest.json';
 

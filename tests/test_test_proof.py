@@ -187,6 +187,60 @@ class TestProofTests(unittest.TestCase):
         self.assertEqual(res2.returncode, 1)
         self.assertIn("STALE: backend/gradle/libs.versions.toml", res2.stderr)
 
+    def test_gradle_sibling_tasks_dedupe_without_double_count_or_false_staleness(self):
+        # Earlier fast unitTest run created XML before a source edit
+        stale_unit = self.repo / "backend" / "build" / "test-results" / "unitTest" / "TEST-UnitTest.xml"
+        write_xml(stale_unit, tests=5)
+        os.utime(stale_unit, (1_700_000_050, 1_700_000_050))
+
+        # Source edited after unitTest
+        os.utime(self.src, (1_700_000_100, 1_700_000_100))
+
+        # Full test task ran after the edit, covering both UnitTest and E2eTest
+        fresh_unit = self.repo / "backend" / "build" / "test-results" / "test" / "TEST-UnitTest.xml"
+        fresh_e2e = self.repo / "backend" / "build" / "test-results" / "test" / "TEST-E2eTest.xml"
+        write_xml(fresh_unit, tests=5)
+        write_xml(fresh_e2e, tests=3)
+        os.utime(fresh_unit, (1_700_000_200, 1_700_000_200))
+        os.utime(fresh_e2e, (1_700_000_200, 1_700_000_200))
+
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn(f"TESTS: 8 passed, 0 failed, 0 skipped | fresh: yes | sha: {self.sha}", res.stdout)
+
+    def test_gradle_partial_rerun_still_flags_uncovered_stale_test(self):
+        stale_other = self.repo / "backend" / "build" / "test-results" / "unitTest" / "TEST-OtherTest.xml"
+        write_xml(stale_other, tests=4)
+        os.utime(stale_other, (1_700_000_050, 1_700_000_050))
+
+        os.utime(self.src, (1_700_000_100, 1_700_000_100))
+
+        fresh_e2e = self.repo / "backend" / "build" / "test-results" / "test" / "TEST-E2eTest.xml"
+        write_xml(fresh_e2e, tests=2)
+        os.utime(fresh_e2e, (1_700_000_200, 1_700_000_200))
+
+        # Default scan catches that OtherTest is stale
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("fresh: no", res.stdout)
+
+        # Explicit --task test restricts scan to build/test-results/test only
+        res_task = self._run("--task", "test")
+        self.assertEqual(res_task.returncode, 0, res_task.stdout + res_task.stderr)
+        self.assertIn("TESTS: 2 passed, 0 failed, 0 skipped | fresh: yes |", res_task.stdout)
+
+    def test_multimodule_gradle_same_filename_not_collapsed(self):
+        r1 = self.repo / "mod-a" / "build" / "test-results" / "test" / "TEST-AppTest.xml"
+        r2 = self.repo / "mod-b" / "build" / "test-results" / "test" / "TEST-AppTest.xml"
+        write_xml(r1, tests=3)
+        write_xml(r2, tests=4)
+        os.utime(r1, (1_700_000_100, 1_700_000_100))
+        os.utime(r2, (1_700_000_100, 1_700_000_100))
+
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("TESTS: 7 passed, 0 failed, 0 skipped | fresh: yes |", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

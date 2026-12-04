@@ -84,13 +84,26 @@ test('install --group jvm installs jvm-implement, handover-to-review, shared scr
   }
 });
 
-test('install --skills jvm-implement installs shared scripts without subagents', () => {
+test('install --skills jvm-implement installs shared scripts and jvm-reviewer subagent', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-impl-'));
   try {
     const res = runCli(['install', '--skills', 'jvm-implement', '--target', 'claude'], home);
     assert.equal(res.status, 0, res.stderr);
     assert.ok(fs.existsSync(path.join(home, '.claude', 'skills', 'jvm-implement', 'SKILL.md')));
     assert.ok(fs.existsSync(path.join(home, '.claude', 'skills', 'scripts', 'test-proof.py')));
+    assert.ok(fs.existsSync(path.join(home, '.claude', 'agents', 'jvm-reviewer.md')));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('install --skills formal-verify installs shared scripts without subagents', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-fv-'));
+  try {
+    const res = runCli(['install', '--skills', 'formal-verify', '--target', 'claude'], home);
+    assert.equal(res.status, 0, res.stderr);
+    assert.ok(fs.existsSync(path.join(home, '.claude', 'skills', 'formal-verify', 'SKILL.md')));
+    assert.ok(fs.existsSync(path.join(home, '.claude', 'skills', 'scripts', 'verify-drift.sh')));
     assert.ok(!fs.existsSync(path.join(home, '.claude', 'agents', 'jvm-reviewer.md')));
   } finally {
     fs.rmSync(home, { recursive: true, force: true });

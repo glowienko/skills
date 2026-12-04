@@ -328,9 +328,8 @@ def _resolve_m2_pom(group_id: str, artifact_id: str, version: str) -> Path | Non
     return candidates[0][1]
 
 
-def detect_spring_boot_version(repo_root: Path) -> str | None:
-    """Detect pinned Spring Boot version from pom.xml (walking parent POMs in ~/.m2), Gradle, or libs.versions.toml."""
-    pom = repo_root / "pom.xml"
+def _detect_boot_version_in_dir(base_dir: Path) -> str | None:
+    pom = base_dir / "pom.xml"
     if pom.is_file():
         cur_pom: Path | None = pom
         for _ in range(6):
@@ -347,20 +346,39 @@ def detect_spring_boot_version(repo_root: Path) -> str | None:
             cur_pom = _resolve_m2_pom(g, a, v)
 
     for name in ("build.gradle.kts", "build.gradle"):
-        gf = repo_root / name
+        gf = base_dir / name
         if gf.is_file():
             txt = gf.read_text(encoding="utf-8", errors="ignore")
             m = re.search(r"""org\.springframework\.boot["']?\s*\)?\s*version\s*["']([^"']+)["']""", txt)
             if m:
                 return m.group(1).strip()
 
-    catalog = repo_root / "gradle" / "libs.versions.toml"
+    catalog = base_dir / "gradle" / "libs.versions.toml"
     if catalog.is_file():
         txt = catalog.read_text(encoding="utf-8", errors="ignore")
         m = re.search(r"""spring[-_]?boot\s*=\s*["']([^"']+)["']""", txt, re.IGNORECASE)
         if m:
             return m.group(1).strip()
 
+    return None
+
+
+def _candidate_jvm_build_dirs(repo_root: Path) -> list[Path]:
+    """Return repo_root followed by shallow monorepo JVM build roots (depth 1-2)."""
+    dirs = [repo_root]
+    for depth1 in sorted(p for p in repo_root.iterdir() if p.is_dir() and p.name not in SKIP_DIRS and not p.name.startswith(".")):
+        dirs.append(depth1)
+        for depth2 in sorted(p for p in depth1.iterdir() if p.is_dir() and p.name not in SKIP_DIRS and not p.name.startswith(".")):
+            dirs.append(depth2)
+    return dirs
+
+
+def detect_spring_boot_version(repo_root: Path) -> str | None:
+    """Detect pinned Spring Boot version from pom.xml (walking parent POMs in ~/.m2), Gradle, or libs.versions.toml (root or monorepo subdirs)."""
+    for candidate in _candidate_jvm_build_dirs(repo_root):
+        found = _detect_boot_version_in_dir(candidate)
+        if found:
+            return found
     return None
 
 
