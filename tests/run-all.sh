@@ -50,6 +50,7 @@ root_plugin = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
 plugin = json.loads((root / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
 marketplace = json.loads((root / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
 assert root_plugin["name"] == plugin["name"] == marketplace["plugins"][0]["name"], "plugin names must match across manifests"
+# Manifest version parity is enforced once, by lint-skills.py (step 14).
 for s in plugin.get("skills", []):
     assert (root / s / "SKILL.md").is_file(), f"missing skill in plugin.json: {s}"
 for a in plugin.get("agents", []):
@@ -139,6 +140,9 @@ echo "== 21. Unit tests: evals harness (offline mock) =="
 python3 -B -m unittest -v tests/test_evals.py
 python3 -B evals/run-evals.py --provider mock --suite all --trials 3 >/dev/null
 echo "ok - evals/run-evals.py mock smoke passed"
+
+echo "== 22. Unit tests: bump-version.sh =="
+./tests/test-bump-version.sh
 
 echo ""
 echo "ALL CHECKS PASSED"

@@ -45,8 +45,23 @@ class LintSkillsTests(unittest.TestCase):
         )
         self._write(
             ".claude-plugin/plugin.json",
-            json.dumps({"name": "test", "skills": ["./skills/demo-skill"]}),
+            json.dumps({"name": "test", "version": "0.1.0", "skills": ["./skills/demo-skill"]}),
         )
+        self._write(
+            ".claude-plugin/marketplace.json",
+            json.dumps({"name": "test-marketplace", "plugins": [{"name": "test", "version": "0.1.0"}]}),
+        )
+        self._write(
+            "plugin.json",
+            json.dumps(
+                {
+                    "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+                    "name": "test",
+                    "version": "0.1.0",
+                }
+            ),
+        )
+        self._write("package.json", json.dumps({"name": "test", "version": "0.1.0"}))
 
     def _run(self, *extra: str) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -291,6 +306,7 @@ class LintSkillsTests(unittest.TestCase):
             json.dumps({
                 "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
                 "name": "other",
+                "version": "0.1.0",
             }),
         )
         res = self._run()
@@ -303,12 +319,84 @@ class LintSkillsTests(unittest.TestCase):
             json.dumps({
                 "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
                 "name": "test",
+                "version": "0.1.0",
                 "skills": ["./skills/demo-skill"],
             }),
         )
         res = self._run()
         self.assertEqual(res.returncode, 1)
         self.assertIn("unsupported Agent Plugins v1.0.0 key", res.stdout)
+
+    def test_manifest_version_mismatch_fails(self):
+        self._write("package.json", json.dumps({"name": "test", "version": "9.9.9"}))
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("manifest version mismatch", res.stdout)
+        self.assertIn("package.json=9.9.9", res.stdout)
+
+    def test_missing_manifest_fails(self):
+        (self.repo / "package.json").unlink()
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("package.json: missing manifest", res.stdout)
+
+    def test_invalid_manifest_semver_fails(self):
+        self._write("plugin.json", json.dumps({
+            "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+            "name": "test",
+            "version": "1.2",
+        }))
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("is not a valid SemVer", res.stdout)
+
+    def test_marketplace_missing_plugin_version_fails(self):
+        self._write(
+            ".claude-plugin/marketplace.json",
+            json.dumps({"name": "test-marketplace", "plugins": [{"name": "test"}]}),
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("missing `plugins.0.version`", res.stdout)
+
+    def test_marketplace_only_version_mismatch_fails(self):
+        self._write(
+            ".claude-plugin/marketplace.json",
+            json.dumps({"name": "test-marketplace", "plugins": [{"name": "test", "version": "9.9.9"}]}),
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("manifest version mismatch", res.stdout)
+        self.assertIn(".claude-plugin/marketplace.json=9.9.9", res.stdout)
+
+    def test_manifest_semver_edge_cases_fail(self):
+        # Leading zeros, a trailing newline, and non-ASCII digits are not SemVer 2.0.0.
+        for bad in ("01.2.3", "1.2.3\n", "١.٢.٣"):
+            with self.subTest(version=bad):
+                self._write(
+                    "plugin.json",
+                    json.dumps({
+                        "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+                        "name": "test",
+                        "version": bad,
+                    }),
+                )
+                res = self._run()
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("is not a valid SemVer", res.stdout)
+
+    def test_skill_md_version_boilerplate_not_required(self):
+        # SKILL.md files inherit the plugin version; no per-skill version is enforced.
+        self._write(
+            "skills/demo-skill/SKILL.md",
+            "---\n"
+            "name: demo-skill\n"
+            "description: Use when testing lint-skills. Runs demo checks.\n"
+            "---\n\n"
+            "Run `scripts/check.sh` and consult [guide](references/guide.md).\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
 
 if __name__ == "__main__":
