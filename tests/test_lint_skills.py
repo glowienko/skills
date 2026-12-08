@@ -359,6 +359,32 @@ class LintSkillsTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("missing `plugins.0.version`", res.stdout)
 
+    def test_marketplace_only_version_mismatch_fails(self):
+        self._write(
+            ".claude-plugin/marketplace.json",
+            json.dumps({"name": "test-marketplace", "plugins": [{"name": "test", "version": "9.9.9"}]}),
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("manifest version mismatch", res.stdout)
+        self.assertIn(".claude-plugin/marketplace.json=9.9.9", res.stdout)
+
+    def test_manifest_semver_edge_cases_fail(self):
+        # Leading zeros, a trailing newline, and non-ASCII digits are not SemVer 2.0.0.
+        for bad in ("01.2.3", "1.2.3\n", "١.٢.٣"):
+            with self.subTest(version=bad):
+                self._write(
+                    "plugin.json",
+                    json.dumps({
+                        "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+                        "name": "test",
+                        "version": bad,
+                    }),
+                )
+                res = self._run()
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("is not a valid SemVer", res.stdout)
+
     def test_skill_md_version_boilerplate_not_required(self):
         # SKILL.md files inherit the plugin version; no per-skill version is enforced.
         self._write(

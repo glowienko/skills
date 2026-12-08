@@ -21,18 +21,24 @@ ko() {
   failed=$((failed + 1))
 }
 
-# Build an isolated repo whose four manifests share $2 (default 0.1.0).
-# The marketplace starts without plugins[0].version so first-run init is covered.
+# Build an isolated repo whose manifests share $2 (default 0.1.0).
+# $3, when set, seeds plugins[0].version in the marketplace too; omitting it covers
+# the first-run initialization path, setting it covers steady-state bumps.
 make_repo() {
-  local dir="$1" version="${2:-0.1.0}"
+  local dir="$1" version="${2:-0.1.0}" marketplace_version="${3:-}"
   mkdir -p "$dir/scripts" "$dir/.claude-plugin"
   cp "$SCRIPT" "$dir/scripts/bump-version.sh"
   chmod +x "$dir/scripts/bump-version.sh"
   printf '{\n  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",\n  "name": "glow",\n  "version": "%s"\n}\n' \
     "$version" > "$dir/plugin.json"
   printf '{\n  "name": "glow",\n  "version": "%s"\n}\n' "$version" > "$dir/.claude-plugin/plugin.json"
-  printf '{\n  "name": "glowienko",\n  "plugins": [\n    {\n      "name": "glow",\n      "source": "./"\n    }\n  ]\n}\n' \
-    > "$dir/.claude-plugin/marketplace.json"
+  if [[ -n "$marketplace_version" ]]; then
+    printf '{\n  "name": "glowienko",\n  "plugins": [\n    {\n      "name": "glow",\n      "source": "./",\n      "version": "%s"\n    }\n  ]\n}\n' \
+      "$marketplace_version" > "$dir/.claude-plugin/marketplace.json"
+  else
+    printf '{\n  "name": "glowienko",\n  "plugins": [\n    {\n      "name": "glow",\n      "source": "./"\n    }\n  ]\n}\n' \
+      > "$dir/.claude-plugin/marketplace.json"
+  fi
   printf '{\n  "name": "@glowienko/skills",\n  "version": "%s"\n}\n' "$version" > "$dir/package.json"
 }
 
@@ -211,6 +217,87 @@ if [[ "$leftovers" == "0" ]]; then
 else
   ko "successful bump left $leftovers temp file(s) behind"
 fi
+
+# 11. Steady state: all four manifests already carry the version
+R="$TMP/steady-state"
+make_repo "$R" "1.0.0" "1.0.0"
+rc=0
+out="$(run "$R" patch)" || rc=$?
+assert_prints "steady-state patch prints VERSION line" 0 "VERSION: 1.0.0 -> 1.0.1" "$out" "$rc"
+assert_all_versions "steady-state patch" "$R" "1.0.1"
+
+# 12. Mismatch located only in marketplace.json's plugins[0].version
+R="$TMP/marketplace-mismatch"
+make_repo "$R" "0.1.0" "9.9.9"
+before="$(checksums "$R")"
+rc=0
+out="$(run "$R" patch)" || rc=$?
+assert_prints "marketplace-only mismatch exits 1" 1 "manifest version mismatch" "$out" "$rc"
+if [[ "$out" == *"marketplace.json=9.9.9"* ]]; then
+  ok "marketplace-only mismatch names the offending manifest"
+else
+  ko "marketplace-only mismatch does not name the offending manifest" "$out"
+fi
+if [[ "$(checksums "$R")" == "$before" ]]; then
+  ok "marketplace-only mismatch writes nothing"
+else
+  ko "marketplace-only mismatch mutated a manifest"
+fi
+
+# 13. Explicit X.Y.Z must be strictly greater (downgrade and no-op rejected)
+R="$TMP/explicit-monotonic"
+make_repo "$R" "1.2.3" "1.2.3"
+before="$(checksums "$R")"
+for bad in "1.2.2" "1.2.3"; do
+  rc=0
+  out="$(run "$R" "$bad")" || rc=$?
+  assert_prints "explicit $bad rejected" 2 "must be strictly greater than current version 1.2.3" "$out" "$rc"
+done
+if [[ "$(checksums "$R")" == "$before" ]]; then
+  ok "rejected explicit targets write nothing"
+else
+  ko "rejected explicit target mutated a manifest"
+fi
+
+# 14. Manifest versions that only look like SemVer are rejected
+idx=0
+for bad in "01.2.3" $'1.2.3\n' "١.٢.٣"; do
+  idx=$((idx + 1))
+  printf -v label '%q' "$bad"
+  R="$TMP/semver-edge-$idx"
+  make_repo "$R" "0.1.0" "0.1.0"
+  python3 - "$R/plugin.json" "$bad" <<'PY'
+import json
+import sys
+
+path, bad_version = sys.argv[1], sys.argv[2]
+with open(path, encoding="utf-8") as handle:
+    data = json.load(handle)
+data["version"] = bad_version
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(data, handle, indent=2)
+    handle.write("\n")
+PY
+  before="$(checksums "$R")"
+  rc=0
+  out="$(run "$R" patch)" || rc=$?
+  assert_prints "manifest version $label rejected" 1 "is not a valid SemVer" "$out" "$rc"
+  if [[ "$(checksums "$R")" == "$before" ]]; then
+    ok "manifest version $label writes nothing"
+  else
+    ko "manifest version $label mutated a manifest"
+  fi
+done
+
+# 15. Bump target arguments must be strict SemVer too
+R="$TMP/target-edges"
+make_repo "$R" "0.1.0" "0.1.0"
+for bad in "01.2.3" $'1.2.3\n' "١.٢.٣"; do
+  printf -v label '%q' "$bad"
+  rc=0
+  out="$(run "$R" "$bad")" || rc=$?
+  assert_prints "bump target $label rejected" 2 "invalid bump target" "$out" "$rc"
+done
 
 echo "$passed tests passed, $failed failed"
 [[ "$failed" -eq 0 ]]

@@ -6,10 +6,11 @@
 # Validates that plugin.json, .claude-plugin/plugin.json,
 # .claude-plugin/marketplace.json (plugins[0].version) and package.json all exist
 # and currently share one valid SemVer, then rewrites all four together. The
-# marketplace version is initialized on first run when absent.
+# marketplace version is initialized on first run when absent. An explicit X.Y.Z
+# must be strictly greater than the current version.
 #
 # Prints `VERSION: <old> -> <new>`; with --dry-run nothing is written.
-# Exit codes: 0 ok, 1 manifest validation failed, 2 usage error.
+# Exit codes: 0 ok, 1 manifest validation failed, 2 usage error or non-increasing target.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -24,7 +25,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
+# SemVer 2.0.0 core: ASCII digits, no leading zeros. \A/\Z stop a trailing
+# newline from passing, which `$` would silently accept.
+SEMVER_RE = re.compile(r"\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
 
 # (relative path, key path to the version field)
 MANIFESTS: tuple[tuple[str, tuple[object, ...]], ...] = (
@@ -40,12 +43,13 @@ Usage: ./scripts/bump-version.sh <patch|minor|major|X.Y.Z> [--dry-run]
 
 Bumps the SemVer shared by plugin.json, .claude-plugin/plugin.json,
 .claude-plugin/marketplace.json (plugins[0].version) and package.json.
+An explicit X.Y.Z must be strictly greater than the current version.
 
 Options:
   --dry-run   Print the computed version without modifying any file.
   -h, --help  Show this help.
 
-Exit codes: 0 ok, 1 manifest validation failed, 2 usage error."""
+Exit codes: 0 ok, 1 manifest validation failed, 2 usage error or non-increasing target."""
 
 
 def dotted(key_path: tuple[object, ...]) -> str:
@@ -146,6 +150,9 @@ def main(argv: list[str]) -> int:
     elif target == "major":
         new = f"{major + 1}.0.0"
     else:
+        new_tuple = tuple(int(part) for part in target.split("."))
+        if new_tuple <= (major, minor, patch):
+            fail(f"target version {target} must be strictly greater than current version {old}", code=2)
         new = target
 
     for rel, key_path in MANIFESTS:
@@ -162,12 +169,12 @@ def main(argv: list[str]) -> int:
                 text = json.dumps(docs[rel], indent=2, ensure_ascii=False) + "\n"
                 fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
                 tmp = Path(tmp_name)
+                staged.append((tmp, path))
                 with os.fdopen(fd, "w", encoding="utf-8") as handle:
                     handle.write(text)
                     handle.flush()
                     os.fsync(handle.fileno())
                 os.chmod(tmp, path.stat().st_mode & 0o777)
-                staged.append((tmp, path))
         except BaseException:
             for tmp, _ in staged:
                 tmp.unlink(missing_ok=True)

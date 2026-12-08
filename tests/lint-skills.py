@@ -19,8 +19,9 @@ Checks:
      .claude-plugin/plugin.json (skills), with no dangling registrations.
   5. All four manifests (plugin.json, .claude-plugin/plugin.json,
      .claude-plugin/marketplace.json `plugins[0].version`, package.json) exist and
-     carry the exact same valid SemVer (`^\\d+\\.\\d+\\.\\d+$`). Individual SKILL.md
-     files intentionally inherit the plugin version and carry no version of their own.
+     carry the exact same strict SemVer 2.0.0 version (ASCII digits, no leading
+     zeros). Individual SKILL.md files intentionally inherit the plugin version
+     and carry no version of their own.
 
 Exit codes:
   0  PASS
@@ -58,7 +59,9 @@ AGENT_PLUGINS_V1_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema
 AGENT_PLUGINS_V1_KEYS = frozenset(
     {"$schema", "name", "version", "description", "author", "homepage", "repository", "license", "keywords", "extensions"}
 )
-SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
+# SemVer 2.0.0 core: ASCII digits, no leading zeros, and \A/\Z so a trailing
+# newline never passes. Mirrored in scripts/bump-version.sh and the CI gate.
+SEMVER_RE = re.compile(r"\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
 # Every manifest that must carry the plugin version, with the key path to it.
 VERSION_MANIFESTS: tuple[tuple[str, tuple[object, ...]], ...] = (
     ("plugin.json", ("version",)),
