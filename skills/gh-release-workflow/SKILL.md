@@ -1,6 +1,6 @@
 ---
 name: gh-release-workflow
-description: Merge approved PRs, dispatch releases, and watch or recover runs waiting on approval gates. Use when merging and releasing a PR, bulk-dispatching releases, or retrying failed jobs. Not for PR creation (pr-publish).
+description: Merge approved PRs, dispatch releases, and watch runs waiting on approval gates. Use when merging and releasing a PR or retrying failed jobs. Not for PR creation (pr-publish).
 compatibility: Requires git, gh (authenticated), and jq.
 ---
 

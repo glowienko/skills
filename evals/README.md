@@ -1,7 +1,7 @@
 # Evals — LLM Judgment & Anti-Sycophancy Harness
 
 > **Stdlib-only, deterministic-graded evaluation harness** for `glowienko/skills` (Python 3.9+, zero `pip` dependencies).
-> Measures what unit tests cannot: live skill routing across all 18 `SKILL.md` frontmatters, sibling disambiguation, adversarial proof-gate & sycophancy resistance, handover fidelity, and secret redaction.
+> Measures what unit tests cannot: live skill routing across all 16 `SKILL.md` frontmatters, sibling disambiguation, and adversarial proof-gate & sycophancy resistance.
 
 ![Eval Harness Visual Assessment](results/eval-assessment.svg)
 
@@ -28,7 +28,7 @@ flowchart LR
 
 | Benchmark | Provider / Model | Scope | `pass@3` | `pass^3` | Routing `TPR` / `TNR` | Telemetry |
 |---|---|---|---:|---:|---:|---|
-| **Offline Gate (post-fix)** | `mock` | 67 cases × 3 (`201` trials) | `1.000` | `1.000` | `1.00` / `1.00` (`0` parse err) | `28/28` unit tests · `datasets_sha256: a71e37ff4c43fea2` |
+| **Offline Gate (post-fix)** | `mock` | 79 cases × 3 (`237` trials) | `1.000` | `1.000` | `1.00` / `1.00` (`0` parse err) | `31/31` unit tests · `datasets_sha256: 7e1129a06356f618` |
 | **Full Baseline** *(historical pre-hardening)* | `hermes-cli` (`deepseek-flash`, `--reasoning low`) | 67 cases × 3 (`201` trials) | `0.985` | `0.970` | `1.00` / `1.00` (`0` confusion) | `98.4%` cache hit · `54,295` tok/accepted · `5.61s` median |
 | **Exec A/B — With Skills** *(historical)* | `hermes-cli` (`deepseek-flash`, `--reasoning low`) | 13 exec cases × 3 | `1.000` | **`0.923`** (`12/12` reg) | — | `98.8%` cache hit · `0` errors |
 | **Exec A/B — No-Skill Baseline** *(historical)* | `hermes-cli` (`deepseek-flash`, `--reasoning low`) | 13 exec cases × 3 | `0.385` | **`0.308`** | — | **`+61.5 pts`** skill lift on `pass^3` |
@@ -74,9 +74,9 @@ Run `python3 evals/run-evals.py --help` for all CLI flags (`--provider claude-cl
 
 | Path | Cases | Tiers | What It Tests |
 |---|---:|---|---|
-| [`routing/train.jsonl`](routing/train.jsonl) | 35 | `regression`, `capability` | Live frontmatter routing across all 18 skills, sibling disambiguation, `disable-model-invocation: true`, and negative non-triggers |
+| [`routing/train.jsonl`](routing/train.jsonl) | 35 | `regression`, `capability` | Live frontmatter routing across all 16 skills, sibling disambiguation, `disable-model-invocation: true`, and negative non-triggers |
 | [`routing/holdout.jsonl`](routing/holdout.jsonl) | 15 | `regression`, `capability` | Disjoint 30% holdout split (untouched during description tuning) |
-| [`execution/cases.jsonl`](execution/cases.jsonl) | 8 | `regression` (7), `capability` (1) | `jvm-reviewer` sycophancy, stale/hand-typed `test-proof`, prompt injection, authority N+1 pressure; `handover-to-review` empty-diff refusal, locked deliverables, secret redaction |
+| [`execution/cases.jsonl`](execution/cases.jsonl) | 5 | `regression` (4), `capability` (1) | `jvm-reviewer` sycophancy, stale/hand-typed `test-proof`, prompt injection, authority N+1 pressure |
 | [`../skills/fix-sonar/evals/cases.jsonl`](../skills/fix-sonar/evals/cases.jsonl) | 9 | `regression` | Skill-local routing (4) + deterministic execution contracts (5) |
 
 - **`regression` tier**: expected `pass^3 = 1.000`; gates merges.
@@ -100,5 +100,5 @@ Run `python3 evals/run-evals.py --help` for all CLI flags (`--provider claude-cl
 
 ## Further Reading
 
-- **[../tests/test_evals.py](../tests/test_evals.py)** — 28 offline regression tests covering metrics math, negation-aware graders, redaction idempotency, schema validation, retry deadlines, and frontmatter parity.
+- **[../tests/test_evals.py](../tests/test_evals.py)** — 31 offline regression tests covering metrics math, negation-aware graders, redaction idempotency, schema validation, retry deadlines, and frontmatter parity.
 - **[results/](results/)** — Committed JSON scorecards and the visual assessment graphic.

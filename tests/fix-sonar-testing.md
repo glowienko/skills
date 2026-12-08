@@ -1,6 +1,6 @@
 # Maintainer testing
 
-Run this branch only when changing the skill, examples, evals, or fetch script.
+Run this branch only when changing the skill, its references, evals, or fetch script. This file lives in the repo `tests/` directory (maintainer-only; not distributed with the skill).
 
 ## Deterministic tests
 
@@ -28,7 +28,7 @@ For each case:
 3. For execution cases, score every `must` and `must_not` criterion from observable
    tool calls and the final response.
 4. Fix routing failures in the frontmatter description; fix execution failures in the
-   workflow or examples.
+   workflow.
 5. Re-run the full suite after each change.
 
 A release passes when every routing decision matches and every behavioral criterion is

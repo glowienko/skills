@@ -1,6 +1,6 @@
 ---
 name: jvm-spring-backend
-description: House rules for Java, Kotlin, and Spring Boot services covering design, testing, Spring invariants, and doc checks. Use when writing or reviewing JVM/Spring backend code or tests. Not for frontend or non-JVM tasks.
+description: House rules for Java, Kotlin, and Spring Boot — design, testing, Spring invariants, docs. Use when writing or reviewing JVM/Spring backend code. Not for frontend or non-JVM tasks.
 ---
 
 # JVM Spring Backend

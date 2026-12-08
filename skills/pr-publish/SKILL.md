@@ -1,6 +1,6 @@
 ---
 name: pr-publish
-description: Publish committed work to GitHub as a PR and watch CI to green. Use when a branch needs a new PR, PR update, stacked PR, or CI monitoring. Not for reviews (jvm-review) or merges (gh-release-workflow).
+description: Publish a branch as a GitHub PR and watch CI to green. Use for a new PR, PR update, stacked PR, or CI monitoring. Not for reviews (jvm-review) or merges (gh-release-workflow).
 compatibility: Requires git, gh (authenticated), and jq.
 ---
 

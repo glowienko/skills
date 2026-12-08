@@ -14,7 +14,6 @@ const KNOWN_GROUPS = {
   jvm: [
     'jvm-spring-backend',
     'jvm-implement',
-    'handover-to-review',
     'jvm-review',
     'story-workflow',
   ],
@@ -27,7 +26,7 @@ const KNOWN_GROUPS = {
     'maintain-agent-docs',
   ],
   gh: ['pr-publish', 'gh-release-workflow', 'fix-sonar'],
-  k8s: ['k8s-kubectl', 'argocd-inspect', 'service-exposure-review'],
+  k8s: ['k8s-kubectl', 'argocd-inspect'],
 };
 
 const GROUP_ALIASES = {

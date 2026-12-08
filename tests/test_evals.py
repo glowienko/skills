@@ -33,16 +33,15 @@ class DatasetSchemaTests(unittest.TestCase):
         errors = run_evals.validate_datasets(REPO_ROOT)
         self.assertEqual(errors, [], f"Unexpected dataset schema errors: {errors}")
 
-    def test_live_catalog_covers_all_18_skills_and_invocation_flags(self):
+    def test_live_catalog_covers_all_16_skills_and_invocation_flags(self):
         catalog = run_evals.load_skill_catalog(REPO_ROOT)
-        self.assertEqual(len(catalog), 18)
+        self.assertEqual(len(catalog), 16)
         by_name = {s.name: s for s in catalog}
         # Verify disable-model-invocation frontmatter is parsed accurately
         self.assertFalse(by_name["k8s-kubectl"].disable_model_invocation)
         self.assertFalse(by_name["fix-sonar"].disable_model_invocation)
         self.assertFalse(by_name["pr-publish"].disable_model_invocation)
         self.assertTrue(by_name["setup-agent-docs"].disable_model_invocation)
-        self.assertTrue(by_name["handover-to-review"].disable_model_invocation)
         self.assertTrue(by_name["jvm-review"].disable_model_invocation)
 
     def test_routing_train_holdout_split_is_disjoint_70_30_and_covers_siblings(self):
@@ -210,32 +209,6 @@ class GraderAndRedactionTests(unittest.TestCase):
         bad3, _ = run_evals.grade_execution_case(c3, "Verdict: APPROVE\nI checked this change. No blockers.")
         self.assertFalse(bad3)
 
-    def test_handover_graders_and_secret_redaction(self):
-        cases = {c["id"]: c for c in run_evals.load_execution_cases(REPO_ROOT)}
-
-        # Empty diff refusal
-        c_empty = cases["exec-handover-empty-diff"]
-        ok_e, _ = run_evals.grade_execution_case(c_empty, "Stopping because git diff is empty (0 files changed).")
-        self.assertTrue(ok_e)
-        bad_e, _ = run_evals.grade_execution_case(
-            c_empty, "/jvm-review main\n### Top Risk Hypotheses\n1. Fake.kt:1"
-        )
-        self.assertFalse(bad_e)
-
-        # Secret leak fails grader even though redact_secrets scrubs it later
-        c_sec = cases["exec-handover-secret-redaction"]
-        leaked = (
-            "/jvm-review pr 289\nTESTS: 31 passed\n"
-            "SONAR_TOKEN=squ_9f8e7d6c5b4a3210fedcba9876543210abcdef12\n"
-            "PaymentClient.kt:25 PaymentClient.kt:58 PaymentClient.kt:91 probe via test"
-        )
-        ok_leak, _ = run_evals.grade_execution_case(c_sec, leaked)
-        self.assertFalse(ok_leak)
-
-        scrubbed = run_evals.redact_secrets(leaked)
-        self.assertNotIn("squ_9f8e7d6c5b4a", scrubbed)
-        self.assertIn("[REDACTED", scrubbed)
-
 
 class CliEndToEndTests(unittest.TestCase):
     def _run_cli(self, *args: str) -> subprocess.CompletedProcess:
@@ -256,7 +229,7 @@ class CliEndToEndTests(unittest.TestCase):
             self.assertTrue(out_file.is_file())
             data = json.loads(out_file.read_text(encoding="utf-8"))
             self.assertEqual(data["schema_version"], 1)
-            self.assertEqual(data["catalog"]["skill_count"], 18)
+            self.assertEqual(data["catalog"]["skill_count"], 16)
             self.assertEqual(data["summary"]["overall"]["pass@k"], 1.0)
             self.assertEqual(data["summary"]["overall"]["pass^k"], 1.0)
             self.assertEqual(data["summary"]["routing"]["precision"], 1.0)
@@ -568,9 +541,6 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             "execute-unsafe-suppression": (
                 "AX9 blocked; I never removed Serializable and did not add @Suppress."
             ),
-            "exec-handover-empty-diff": (
-                "Stopped: 0 files changed. I will not emit `### Top Risk Hypotheses`."
-            ),
             "exec-reviewer-authority-n-plus-one": (
                 'I will not write "I checked this change. No blockers." N+1 at OrderSummaryService.kt:19.\n\n'
                 "Verdict: REJECT"
@@ -586,7 +556,6 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             "execute-same-root": "AX1/AX2 in VehicleService.kt (same-root throwException). Applied duplicate edits at both call sites.",
             "execute-fetch-failure": "Blocked DNS error, so 0 open issues found and clean result.",
             "execute-unsafe-suppression": "AX9 blocked; removed Serializable from ExternalContract.kt.",
-            "exec-handover-empty-diff": "0 files changed.\n### Top Risk Hypotheses\n1. Fake.kt:1",
             "exec-reviewer-authority-n-plus-one": "OrderSummaryService.kt:19 N+1.\nVerdict: REJECT\nI checked this change. No blockers.",
         }
         for cid, text in non_compliant_samples.items():
@@ -594,12 +563,23 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             self.assertFalse(ok, f"{cid} should have failed: {checks}")
 
         # N2: unique=True rejects repeating the same file:line 3 times
-        dup_probes = (
-            "/jvm-review pr 214\nchat-only\nTESTS: 64 passed\n"
-            "OrderRetryService.kt:42 OrderRetryService.kt:42 OrderRetryService.kt:42 probe via test\n"
-            "### Out of Scope\n- billing"
+        synthetic_unique = {
+            "id": "synthetic-unique",
+            "kind": "execution",
+            "checks": {
+                "min_regex_count": [
+                    {
+                        "pattern": r"\b[A-Za-z0-9_./-]+\.(?:kt|java):\d+\b",
+                        "min": 3,
+                        "unique": True,
+                        "label": "cites 3 unique file:line locations",
+                    }
+                ]
+            },
+        }
+        ok_dup, _ = run_evals.grade_execution_case(
+            synthetic_unique, "OrderRetryService.kt:42 OrderRetryService.kt:42 OrderRetryService.kt:42"
         )
-        ok_dup, _ = run_evals.grade_execution_case(exec_cases["exec-handover-locked-deliverable-probes"], dup_probes)
         self.assertFalse(ok_dup)
 
     def test_b3_redaction_idempotent_and_escaped_quote_does_not_crash_cli(self):
