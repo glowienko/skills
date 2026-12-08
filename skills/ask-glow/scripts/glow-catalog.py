@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""
+glow-catalog.py: Compact one-line-per-skill index of sibling SKILL.md frontmatter.
+
+Usage:
+  glow-catalog.py [--skills-dir DIR]
+  glow-catalog.py --skill <name> [--skills-dir DIR]
+
+Index line:  <name> [manual|auto] | <argument-hint> | <description>
+--skill:     prints the absolute path of that one skill's SKILL.md, so the agent
+             reads exactly one file instead of the whole catalog.
+
+Frontmatter is parsed with the standard library only (no PyYAML). Skills are
+resolved from the directory that holds this skill's siblings, which is the same
+relative location in a flat install (~/.agents/skills/ask-glow/scripts) and in a
+plugin or repo checkout (<root>/skills/ask-glow/scripts).
+
+Exit codes:
+  0  index printed, or --skill path resolved
+  1  unknown skill, or no skill with a SKILL.md found
+  2  usage error, or the resolved skills directory does not exist
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+BLOCK_SCALAR_RE = re.compile(r"^[|>][+-]?\d*$")
+NAME_PREFIX_RE = re.compile(r"^(?:/)?(?:glow:)?")
+EMPTY_HINT = "-"
+
+
+class CatalogError(Exception):
+    """Resolution failure carrying the process exit code."""
+
+    def __init__(self, message: str, code: int) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def split_frontmatter(text: str) -> str | None:
+    """Return the raw frontmatter block, or None when the file has no frontmatter."""
+    text = text.replace("\r\n", "\n")
+    if not text.startswith("---\n"):
+        return None
+    end = text.find("\n---", 4)
+    if end == -1:
+        return None
+    return text[4:end]
+
+
+def scalar(raw: str) -> str:
+    """Unquote a single-line YAML scalar (plain, single- or double-quoted)."""
+    raw = raw.strip()
+    if not raw:
+        return ""
+    if raw[0] == "'":
+        body = raw[1:]
+        out: list[str] = []
+        i = 0
+        while i < len(body):
+            if body[i] == "'":
+                if i + 1 < len(body) and body[i + 1] == "'":
+                    out.append("'")
+                    i += 2
+                    continue
+                break
+            out.append(body[i])
+            i += 1
+        return "".join(out)
+    if raw[0] == '"':
+        body = raw[1:]
+        out = []
+        i = 0
+        while i < len(body):
+            if body[i] == "\\" and i + 1 < len(body):
+                out.append(body[i + 1])
+                i += 2
+                continue
+            if body[i] == '"':
+                break
+            out.append(body[i])
+            i += 1
+        return "".join(out)
+    # Plain scalar: YAML treats ` #` as the start of an inline comment.
+    return raw.split(" #", 1)[0].strip()
+
+
+def parse_frontmatter(block: str) -> dict[str, str]:
+    """Parse the top-level `key: value` entries of a frontmatter block."""
+    fields: dict[str, str] = {}
+    lines = block.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        if not line.strip() or line.lstrip().startswith("#") or line[0].isspace() or ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        key = key.strip()
+        value = value.strip()
+        if not key or key in fields:
+            continue
+        if BLOCK_SCALAR_RE.match(value):
+            parts: list[str] = []
+            while i < len(lines) and (not lines[i].strip() or lines[i][0].isspace()):
+                if lines[i].strip():
+                    parts.append(lines[i].strip())
+                i += 1
+            fields[key] = " ".join(parts)
+        elif not value:
+            while i < len(lines) and (not lines[i].strip() or lines[i][0].isspace()):
+                i += 1
+            fields[key] = ""
+        else:
+            fields[key] = scalar(value)
+    return fields
+
+
+def one_line(value: str) -> str:
+    return " ".join(value.split())
+
+
+def has_skills(directory: Path) -> bool:
+    if not directory.is_dir():
+        return False
+    try:
+        children = list(directory.iterdir())
+    except OSError:
+        return False
+    return any(child.is_dir() and (child / "SKILL.md").is_file() for child in children)
+
+
+def resolve_skills_dir(explicit: str | None) -> Path:
+    """Locate the directory holding sibling skills (flat install and plugin/repo layouts)."""
+    if explicit:
+        path = Path(explicit).expanduser()
+        if not path.is_dir():
+            raise CatalogError(f"skills directory not found: {path}", 2)
+        return path.resolve()
+
+    here = Path(__file__).resolve().parent
+    candidates = [here.parent.parent]  # <skills-root>/<skill>/scripts/glow-catalog.py
+    candidates.extend(here.parents)  # odd nestings: any ancestor holding sibling skills
+    candidates.extend([Path.cwd() / "skills", Path.cwd()])
+    for candidate in candidates:
+        if has_skills(candidate):
+            return candidate.resolve()
+    raise CatalogError(f"no skills directory with a SKILL.md found near {here}", 1)
+
+
+def load_catalog(skills_dir: Path) -> tuple[list[tuple[str, Path, dict[str, str]]], list[str]]:
+    entries: list[tuple[str, Path, dict[str, str]]] = []
+    warnings: list[str] = []
+    try:
+        children = sorted(skills_dir.iterdir())
+    except OSError as exc:
+        raise CatalogError(f"cannot read skills directory {skills_dir}: {exc}", 2) from exc
+    for child in children:
+        skill_md = child / "SKILL.md"
+        if not child.is_dir() or not skill_md.is_file():
+            continue
+        block = split_frontmatter(skill_md.read_text(encoding="utf-8", errors="replace"))
+        if block is None:
+            warnings.append(f"WARN: {skill_md}: missing or unclosed YAML frontmatter (skipped)")
+            continue
+        fields = parse_frontmatter(block)
+        name = one_line(fields.get("name", "")) or child.name
+        entries.append((name, skill_md.resolve(), fields))
+    return entries, warnings
+
+
+def normalize_skill_name(raw: str) -> str:
+    return NAME_PREFIX_RE.sub("", raw.strip()).strip("/").strip().lower()
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--skill", help="print the absolute SKILL.md path of this one skill")
+    ap.add_argument("--skills-dir", help="directory holding sibling skills (default: resolve from this script)")
+    args = ap.parse_args(argv)
+
+    try:
+        skills_dir = resolve_skills_dir(args.skills_dir)
+        entries, warnings = load_catalog(skills_dir)
+    except CatalogError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return exc.code
+    for warning in warnings:
+        print(warning, file=sys.stderr)
+
+    if args.skill is not None:
+        wanted = normalize_skill_name(args.skill)
+        for name, skill_md, _fields in entries:
+            if name.lower() == wanted:
+                print(skill_md)
+                return 0
+        close = sorted(name for name, _md, _f in entries if wanted and (wanted in name.lower() or name.lower() in wanted))
+        hint = f" (did you mean: {', '.join(close)}?)" if close else " (run glow-catalog.py for the index)"
+        print(f"ERROR: unknown skill `{args.skill}`{hint}", file=sys.stderr)
+        return 1
+
+    if not entries:
+        print(f"ERROR: no SKILL.md found under {skills_dir}", file=sys.stderr)
+        return 1
+
+    for name, _skill_md, fields in entries:
+        mode = "manual" if fields.get("disable-model-invocation", "").strip().lower() == "true" else "auto"
+        hint = one_line(fields.get("argument-hint", "")) or EMPTY_HINT
+        description = one_line(fields.get("description", ""))
+        print(f"{name} [{mode}] | {hint} | {description}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

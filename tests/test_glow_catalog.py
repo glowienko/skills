@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Deterministic unit tests for skills/ask-glow/scripts/glow-catalog.py (stdlib only)."""
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = REPO_ROOT / "skills" / "ask-glow" / "scripts" / "glow-catalog.py"
+INDEX_LINE_RE = re.compile(r"^[a-z0-9-]+ \[(?:manual|auto)\] \| .* \| .+$")
+
+
+def write_skill(skills_dir: Path, folder: str, frontmatter: list[str], body: str = "Body\n") -> Path:
+    skill_dir = skills_dir / folder
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    skill_md = skill_dir / "SKILL.md"
+    skill_md.write_text("---\n" + "\n".join(frontmatter) + "\n---\n\n" + body, encoding="utf-8")
+    return skill_md
+
+
+class GlowCatalogTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="test-glow-catalog-"))
+        self.skills = self.tmp / "skills"
+        self.skills.mkdir()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run(self, *args: str, cwd: Path | None = None, script: Path | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(script or SCRIPT), *args],
+            capture_output=True,
+            text=True,
+            cwd=str(cwd) if cwd else None,
+        )
+
+    def test_index_prints_one_line_per_skill_sorted_by_name(self):
+        write_skill(self.skills, "zeta-skill", ["name: zeta-skill", "description: Last skill."])
+        write_skill(
+            self.skills,
+            "alpha-skill",
+            [
+                "name: alpha-skill",
+                "description: First skill.",
+                "disable-model-invocation: true",
+                "argument-hint: <target module>",
+            ],
+        )
+        res = self._run("--skills-dir", str(self.skills))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(
+            res.stdout.splitlines(),
+            [
+                "alpha-skill [manual] | <target module> | First skill.",
+                "zeta-skill [auto] | - | Last skill.",
+            ],
+        )
+
+    def test_quoted_and_block_scalar_values_are_parsed(self):
+        write_skill(
+            self.skills,
+            "quoted",
+            [
+                "name: quoted",
+                'description: "Reviews code: finds bugs."',
+                "argument-hint: '[gaps | verify]'",
+            ],
+        )
+        write_skill(
+            self.skills,
+            "folded",
+            [
+                "name: folded",
+                "description: >-",
+                "  Maintains memory: enforces",
+                "  the write-back contract.",
+            ],
+        )
+        res = self._run("--skills-dir", str(self.skills))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn('quoted [auto] | [gaps | verify] | Reviews code: finds bugs.', res.stdout)
+        self.assertIn("folded [auto] | - | Maintains memory: enforces the write-back contract.", res.stdout)
+
+    def test_directories_without_skill_md_are_skipped_and_broken_frontmatter_warns(self):
+        write_skill(self.skills, "good", ["name: good", "description: Fine."])
+        (self.skills / "not-a-skill").mkdir()
+        (self.skills / "not-a-skill" / "README.md").write_text("no skill here\n", encoding="utf-8")
+        (self.skills / "broken").mkdir()
+        (self.skills / "broken" / "SKILL.md").write_text("# no frontmatter\n", encoding="utf-8")
+
+        res = self._run("--skills-dir", str(self.skills))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.splitlines(), ["good [auto] | - | Fine."])
+        self.assertIn("WARN:", res.stderr)
+        self.assertIn("broken", res.stderr)
+
+    def test_empty_skills_dir_exits_1(self):
+        res = self._run("--skills-dir", str(self.skills))
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("no SKILL.md found", res.stderr)
+
+    def test_missing_skills_dir_exits_2(self):
+        res = self._run("--skills-dir", str(self.tmp / "nope"))
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("skills directory not found", res.stderr)
+
+    def test_skill_flag_prints_absolute_path_and_accepts_glow_prefixes(self):
+        skill_md = write_skill(self.skills, "formal-verify", ["name: formal-verify", "description: Verify."])
+        for raw in ("formal-verify", "glow:formal-verify", "/glow:formal-verify", "  Formal-Verify  "):
+            with self.subTest(raw=raw):
+                res = self._run("--skills-dir", str(self.skills), "--skill", raw)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(res.stdout.strip(), str(skill_md.resolve()))
+                self.assertTrue(Path(res.stdout.strip()).is_absolute())
+
+    def test_unknown_skill_exits_1_and_suggests_close_names(self):
+        write_skill(self.skills, "formal-verify", ["name: formal-verify", "description: Verify."])
+        res = self._run("--skills-dir", str(self.skills), "--skill", "verify")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("unknown skill `verify`", res.stderr)
+        self.assertIn("formal-verify", res.stderr)
+
+        res_none = self._run("--skills-dir", str(self.skills), "--skill", "totally-unrelated")
+        self.assertEqual(res_none.returncode, 1)
+        self.assertIn("unknown skill", res_none.stderr)
+
+    def _install_script(self, skills_root: Path) -> Path:
+        target = skills_root / "ask-glow" / "scripts"
+        target.mkdir(parents=True, exist_ok=True)
+        installed = target / "glow-catalog.py"
+        shutil.copy2(SCRIPT, installed)
+        return installed
+
+    def test_resolves_sibling_skills_in_flat_install_layout(self):
+        flat_root = self.tmp / "home" / ".agents" / "skills"
+        installed = self._install_script(flat_root)
+        write_skill(
+            flat_root,
+            "ask-glow",
+            ["name: ask-glow", "description: Recommends a skill.", "disable-model-invocation: true"],
+        )
+        write_skill(flat_root, "jvm-review", ["name: jvm-review", "description: Review.", "disable-model-invocation: true"])
+
+        res = self._run(cwd=self.tmp, script=installed)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("jvm-review [manual] | - | Review.", res.stdout)
+        self.assertIn("ask-glow [manual]", res.stdout)
+
+        one = self._run("--skill", "jvm-review", cwd=self.tmp, script=installed)
+        self.assertEqual(one.returncode, 0, one.stdout + one.stderr)
+        self.assertEqual(one.stdout.strip(), str((flat_root / "jvm-review" / "SKILL.md").resolve()))
+
+    def test_resolves_sibling_skills_in_plugin_repo_layout(self):
+        repo_skills = self.tmp / "repo" / "skills"
+        installed = self._install_script(repo_skills)
+        write_skill(repo_skills, "k8s-kubectl", ["name: k8s-kubectl", "description: Inspect pods."])
+
+        res = self._run(cwd=self.tmp / "repo", script=installed)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("k8s-kubectl [auto] | - | Inspect pods.", res.stdout)
+
+    def test_script_is_stdlib_only(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"^\s*(?:import|from)\s+yaml\b", source, re.MULTILINE))
+
+    def test_live_repo_catalog_covers_every_skill_and_resolves_one(self):
+        live_skills = REPO_ROOT / "skills"
+        expected = sorted(d.name for d in live_skills.iterdir() if d.is_dir() and (d / "SKILL.md").is_file())
+
+        res = self._run("--skills-dir", str(live_skills))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        lines = res.stdout.splitlines()
+        self.assertEqual(len(lines), len(expected))
+        for line in lines:
+            self.assertRegex(line, INDEX_LINE_RE)
+        self.assertEqual(sorted(line.split(" ", 1)[0] for line in lines), expected)
+        self.assertTrue(any(line.startswith("ask-glow [manual]") for line in lines))
+
+        one = self._run("--skills-dir", str(live_skills), "--skill", "formal-verify")
+        self.assertEqual(one.returncode, 0, one.stdout + one.stderr)
+        self.assertEqual(one.stdout.strip(), str((live_skills / "formal-verify" / "SKILL.md").resolve()))
+
+
+if __name__ == "__main__":
+    unittest.main()
