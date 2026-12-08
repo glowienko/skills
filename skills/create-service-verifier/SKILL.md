@@ -26,6 +26,6 @@ Generate a self-contained, deterministic verification suite for a service reposi
    - Exact command table (`preflight.sh`, `verify.sh --fast`, `verify.sh`, `run-e2e-proof.sh`, `verify-docker.sh`) and a no-prose hand-off block requiring verbatim script outputs.
 4. **Prove before hand-off.**
    - Run `bash -n` on every generated script.
-   - Prove each gate fails closed on a synthetic negative case (e.g. invalid `--base` or failing assertion exits non-zero) and log with `$S/evidence-log.sh`.
+   - Prove each gate fails closed on a synthetic negative case (e.g. invalid `--base` or failing assertion exits non-zero).
    - Run `verify.sh --fast` and confirm exit `0`.
    Done when syntax, negative proof, and green `--fast` run all succeed.

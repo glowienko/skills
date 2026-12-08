@@ -50,8 +50,6 @@ Verdict rules: `APPROVE` (with or without warnings) needs zero BLOCKERs and `Res
 
 ## Comment format
 
-For calibrated Kotlin concurrency comment examples, see [examples/kotlin-coroutine-findings.md](examples/kotlin-coroutine-findings.md).
-
 ~~~markdown
 **<Severity>: <short title>.** <one paragraph: the concrete failure scenario>
 

@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# Deterministic unit tests for scripts/jvm-gates.sh (positive & negative).
+# The sibling gates are stubbed: each stub writes a marker file and prints its status line.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT="$REPO_ROOT/scripts/jvm-gates.sh"
+
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/test-jvm-gates.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
+
+fail() {
+  echo "not ok - $1" >&2
+  echo "--- stdout ---" >&2
+  cat "$TMP/out" >&2 || true
+  echo "--- stderr ---" >&2
+  cat "$TMP/err" >&2 || true
+  exit 1
+}
+
+pass() {
+  echo "ok - $1"
+}
+
+# Fixture: a bin dir holding jvm-gates.sh plus stub gates, and a git repo with one commit.
+BIN="$TMP/bin"
+mkdir -p "$BIN"
+cp "$SCRIPT" "$BIN/jvm-gates.sh"
+chmod +x "$BIN/jvm-gates.sh"
+
+make_stub() {
+  local name="$1" line="$2"
+  cat > "$BIN/$name.py" <<EOF
+#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+
+name = "$name"
+d = Path(os.environ["STUB_DIR"])
+d.joinpath("ran-" + name).write_text(" ".join(sys.argv[1:]), encoding="utf-8")
+d.joinpath("cwd-" + name).write_text(os.path.realpath(os.getcwd()), encoding="utf-8")
+with d.joinpath("order.log").open("a", encoding="utf-8") as fh:
+    fh.write(name + "\n")
+extra = d.joinpath("extra-" + name)
+if extra.exists():
+    print(extra.read_text(encoding="utf-8"), end="")
+override = d.joinpath("status-" + name)
+print(override.read_text(encoding="utf-8").strip() if override.exists() else "$line")
+rc = int(os.environ.get("FAIL_RC", "0")) if os.environ.get("FAIL_GATE") == name else 0
+sys.exit(rc)
+EOF
+}
+make_stub test-proof "TESTS: 3 passed, 0 failed, 0 skipped | fresh: yes | sha: abc1234"
+make_stub jvm-invariant-gate "JVM-INVARIANTS: PASS (0 violations)"
+make_stub spring-props-gate "SPRING-PROPS: PASS (0 new issues)"
+make_stub static-gate "STATIC: PASS (0 blockers, 0 warnings)"
+
+REPO="$TMP/repo"
+mkdir -p "$REPO/src"
+git -C "$REPO" init -q
+git -C "$REPO" config user.email "test@example.com"
+git -C "$REPO" config user.name "Test"
+echo "# readme" > "$REPO/README.md"
+echo "class A" > "$REPO/src/A.kt"
+git -C "$REPO" add .
+git -C "$REPO" commit -q -m "initial"
+
+# Fresh per-case state: marker dir and no injected failures.
+new_case() {
+  export STUB_DIR="$TMP/markers-$1"
+  mkdir -p "$STUB_DIR"
+  unset FAIL_GATE FAIL_RC || true
+}
+
+# run_jvm ARGS...: run the copied script inside the fixture repo; records RC, out, err.
+run_jvm() {
+  RC=0
+  (cd "$REPO" && "$BIN/jvm-gates.sh" "$@") >"$TMP/out" 2>"$TMP/err" || RC=$?
+}
+
+# --- negative: missing --base ---
+new_case nobase
+run_jvm
+[ "$RC" -eq 2 ] || fail "missing --base should exit 2, got $RC"
+grep -q -- "--base" "$TMP/err" || fail "missing --base should explain on stderr"
+pass "missing --base exits 2 with a message on stderr"
+
+# --- positive: all gates pass with a .kt change (untracked file) ---
+new_case allpass
+echo "class B" > "$REPO/src/B.kt"
+run_jvm --base HEAD
+[ "$RC" -eq 0 ] || fail "all-pass should exit 0, got $RC"
+[ "$(grep -c '^GATE ' "$TMP/out")" -eq 4 ] || fail "all-pass should print 4 GATE lines"
+grep -qx "GATE test-proof: PASS" "$TMP/out" || fail "missing GATE test-proof: PASS"
+grep -qx "TESTS: 3 passed, 0 failed, 0 skipped | fresh: yes | sha: abc1234" "$TMP/out" \
+  || fail "TESTS status line must be verbatim"
+grep -qx "GATE static: PASS" "$TMP/out" || fail "missing GATE static: PASS"
+[ -f "$STUB_DIR/ran-static-gate" ] || fail "static-gate should run when .kt is untracked"
+rm -f "$REPO/src/B.kt"
+pass "all gates pass: 4 GATE lines, status lines verbatim, exit 0"
+
+# --- positive: .kt change tracked-modified triggers static-gate ---
+new_case tracked
+echo "class A2" >> "$REPO/src/A.kt"
+run_jvm --base HEAD --fix
+[ "$RC" -eq 0 ] || fail "tracked .kt change should pass, got $RC"
+[ -f "$STUB_DIR/ran-static-gate" ] || fail "static-gate should run on tracked .kt change"
+grep -q -- "--fix" "$STUB_DIR/ran-static-gate" || fail "--fix should be forwarded to static-gate"
+git -C "$REPO" checkout -q -- src/A.kt
+pass "tracked .kt change triggers static-gate and forwards --fix"
+
+# --- negative: .md-only change must not run static-gate ---
+new_case mdonly
+echo "more" >> "$REPO/README.md"
+run_jvm --base HEAD
+[ "$RC" -eq 0 ] || fail "md-only change should exit 0, got $RC"
+[ "$(grep -c '^GATE ' "$TMP/out")" -eq 3 ] || fail "md-only change should print 3 GATE lines"
+[ ! -e "$STUB_DIR/ran-static-gate" ] || fail "static-gate must not run for a .md-only change"
+git -C "$REPO" checkout -q -- README.md
+pass ".md-only change does not run static-gate (3 GATE lines)"
+
+# --- negative: invariant failure stops the run and skips spring-props ---
+new_case invfail
+echo "class C" > "$REPO/src/C.kt"
+export FAIL_GATE=jvm-invariant-gate FAIL_RC=3
+run_jvm --base HEAD
+unset FAIL_GATE FAIL_RC
+[ "$RC" -eq 3 ] || fail "invariant failure should exit with its code 3, got $RC"
+grep -qx "GATE jvm-invariant: FAIL (exit 3)" "$TMP/out" || fail "missing GATE jvm-invariant FAIL line"
+[ ! -e "$STUB_DIR/ran-spring-props-gate" ] || fail "spring-props must not run after invariant failure"
+[ "$(tail -1 "$STUB_DIR/order.log")" = "jvm-invariant-gate" ] || fail "no gate may run after the failing invariant gate"
+grep -q "jvm-invariant output" "$TMP/err" || fail "captured tail should be printed to stderr"
+rm -f "$REPO/src/C.kt"
+pass "invariant failure exits with its code, skips later gates, prints tail to stderr"
+
+# --- positive: subdirectory invocation still gates the whole repo from its root ---
+new_case subdir
+echo "class Top" > "$REPO/Top.kt"
+mkdir -p "$REPO/src/sub"
+RC=0
+(cd "$REPO/src/sub" && "$BIN/jvm-gates.sh" --base HEAD) >"$TMP/out" 2>"$TMP/err" || RC=$?
+[ "$RC" -eq 0 ] || fail "subdirectory run should exit 0, got $RC"
+[ -f "$STUB_DIR/ran-static-gate" ] || fail "root-level untracked .kt must trigger static-gate from a subdirectory"
+[ "$(cat "$STUB_DIR/cwd-test-proof")" = "$(cd "$REPO" && pwd -P)" ] || fail "test-proof must run from the repo root"
+rm -f "$REPO/Top.kt"
+pass "subdirectory invocation runs gates from the repo root and sees root-level .kt files"
+
+# --- positive: static-gate runs before test-proof when Kotlin changed ---
+new_case order
+echo "class O" > "$REPO/src/O.kt"
+run_jvm --base HEAD
+[ "$RC" -eq 0 ] || fail "order case should pass, got $RC"
+[ "$(head -1 "$STUB_DIR/order.log")" = "static-gate" ] || fail "static-gate must run before test-proof"
+rm -f "$REPO/src/O.kt"
+pass "static-gate runs before test-proof so --fix edits precede the freshness check"
+
+# --- positive: WARNING lines from a passing gate are forwarded ---
+new_case warn
+echo "class W" > "$REPO/src/W.kt"
+echo "WARNING: deprecated property spring.foo" > "$STUB_DIR/extra-spring-props-gate"
+run_jvm --base HEAD
+[ "$RC" -eq 0 ] || fail "warning case should still pass, got $RC"
+grep -qx "WARNING: deprecated property spring.foo" "$TMP/out" || fail "WARNING lines must be forwarded on pass"
+rm -f "$REPO/src/W.kt"
+pass "WARNING lines from a passing gate are forwarded verbatim"
+
+# --- positive: a static gate that skipped its tools is labelled SKIP, not PASS ---
+new_case skip
+echo "class S" > "$REPO/src/S.kt"
+echo "STATIC: SKIP (tool not installed / not configured)" > "$STUB_DIR/status-static-gate"
+run_jvm --base HEAD
+[ "$RC" -eq 0 ] || fail "skipped static gate should exit 0, got $RC"
+grep -qx "GATE static: SKIP" "$TMP/out" || fail "skipped static gate must print GATE static: SKIP"
+! grep -q "GATE static: PASS" "$TMP/out" || fail "skipped static gate must not claim PASS"
+rm -f "$REPO/src/S.kt"
+pass "STATIC: SKIP is labelled GATE static: SKIP, never PASS"
+
+echo "ALL jvm-gates CHECKS PASSED"

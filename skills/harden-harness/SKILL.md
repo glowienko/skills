@@ -7,7 +7,7 @@ argument-hint: '[correct <failure> | reflect [focus area]]'
 
 # Harden Harness
 
-Turn failures and session friction into permanent mechanical guardrails or durable (>6-month) harness updates. Set `S=<skill-dir>/../scripts` (flat install) or `<skill-dir>/../../scripts` (plugin / repo checkout).
+Turn failures and session friction into permanent mechanical guardrails or durable (>6-month) harness updates.
 
 Choose the entry mode:
 - **Mode A (Correct a failure):** you already have a concrete bug, review finding, or repeated agent mistake to prevent permanently.
@@ -26,9 +26,9 @@ Pick the **highest feasible rung** that catches the failure class mechanically:
 Steps:
 1. **Name the failure class** and why it slipped past existing checks.
 2. **Select rung** from the ladder above and state why higher rungs do not fit.
-3. **Prove red.** Run the new rule/test against a broken or synthetic-violation variant; confirm non-zero exit and log it via `$S/evidence-log.sh --file .scratch/evidence.tsv --phase red ...`.
+3. **Prove red.** Run the new rule/test against a broken or synthetic-violation variant; confirm non-zero exit.
 4. **Prove green.** Restore or fix production code, run the full check suite, and confirm exit `0`.
-5. **Update `AGENTS.md` under `## Enforcement`:** add `| Invariant | Enforced by | Negative test |` pointing to the exact rule/test file. Done when red/green proof is logged and the enforcement row matches disk.
+5. **Update `AGENTS.md` under `## Enforcement`:** add `| Invariant | Enforced by | Negative test |` pointing to the exact rule/test file. Done when red/green runs succeeded and the enforcement row matches disk.
 
 ## Mode B: Session retro (durable learnings)
 

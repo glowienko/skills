@@ -20,7 +20,7 @@ Build, maintain, or visualize deterministic formal verification suites that prov
 
 ## Non-negotiable rules
 
-1. **Red first.** Prove every new invariant or model fails on a deliberately broken variant before trusting a green run; log both red and green runs with `$S/evidence-log.sh`.
+1. **Red first.** Prove every new invariant or model fails on a deliberately broken variant before trusting a green run.
 2. **Findings stay findings.** When a check fails on real code, fix the code or escalate the spec contradiction — never weaken the invariant.
 3. **Track coverage and sync SHA.** Record `metadata.sync_sha: "<git rev-parse HEAD>"` in frontmatter and list covered paths under `## Covered files` so drift is machine-checkable.
 
@@ -28,7 +28,7 @@ Build, maintain, or visualize deterministic formal verification suites that prov
 
 1. **Scope.** List the exact source files and state safety/liveness properties in one sentence each with an observable failure condition. Done when covered files and failure conditions are locked.
 2. **Select & author.** Write the TLA+ spec (`.tla` + `.cfg`), property test, or Lincheck test until it compiles/parses cleanly. Done when the checker parses/compiles with exit `0`.
-3. **Prove red.** Introduce a minimal synthetic fault, run the checker, confirm a counterexample/failure, record via `$S/evidence-log.sh --file .scratch/evidence.tsv --phase red ...`, and revert the fault.
+3. **Prove red.** Introduce a minimal synthetic fault, run the checker, confirm a counterexample/failure, and revert the fault.
 4. **Prove green.** Run against real code and confirm exit `0` with zero violations.
 5. **Emit project-local skill.** Write `.agents/skills/verify-<area>/SKILL.md` with frontmatter (`name`, `description`, `metadata:\n  sync_sha: "<HEAD>"`), `## Covered files`, exact run command, and invariant list. Done when `$S/verify-drift.sh --skill <path>` exits `0`.
 

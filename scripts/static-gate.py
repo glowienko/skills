@@ -12,7 +12,10 @@ that predates the change never blocks it; a function made more complex reappears
 message carries the new number.
 
 Severity: complexity rules are BLOCKER, every other finding WARNING.
-Exit: 0 PASS, 1 FAIL (blockers), 2 tool, config, or usage error (never a silent PASS).
+Missing tools: a tool absent from PATH is a BLOCKER (exit 2) only when the repo configures it (detekt:
+repo config; ktlint: .editorconfig/pom/gradle mentions ktlint). Otherwise it is skipped with a WARNING;
+when no tool remains, `STATIC: SKIP (tool not installed / not configured)` and exit 0.
+Exit: 0 PASS or SKIP, 1 FAIL (blockers), 2 tool, config, or usage error (never a silent PASS).
 """
 
 import argparse
@@ -27,6 +30,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 BLOCKER_RULES = {"CyclomaticComplexMethod", "CognitiveComplexMethod", "NestedBlockDepth", "LongMethod"}
 DETEKT_CONFIG_NAMES = {"detekt.yml", "detekt.yaml", ".detekt.yml", "detekt-config.yml"}
+GRADLE_BUILD_NAMES = {"build.gradle", "build.gradle.kts", "libs.versions.toml"}
 SKIP_DIRS = {".git", "target", "build", "node_modules", ".idea", ".scratch", ".claude", ".worktrees"}
 FINDING = re.compile(r"^(?P<path>.+?\.kts?):(?P<line>\d+):(?:\d+:)?\s*(?P<msg>.*)$")
 
@@ -70,11 +74,15 @@ def detekt_config(root: str) -> tuple[list[str], str]:
             return [], f"repo ({os.path.relpath(pom, root)} detekt-maven-plugin, default rules)"
     for cfg in repo_files(root, DETEKT_CONFIG_NAMES):
         return ["--config", cfg], f"repo ({os.path.relpath(cfg, root)})"
+    for build in repo_files(root, GRADLE_BUILD_NAMES):
+        with open(build, encoding="utf-8", errors="ignore") as fh:
+            if "detekt" in fh.read():
+                return [], f"repo ({os.path.relpath(build, root)} detekt Gradle plugin, default rules)"
     return ["--config", os.path.join(HERE, "detekt.yml")], "bundled"
 
 
 def ktlint_configured(root: str) -> bool:
-    for f in repo_files(root, {"pom.xml", ".editorconfig", "build.gradle", "build.gradle.kts"}):
+    for f in repo_files(root, {"pom.xml", ".editorconfig", *GRADLE_BUILD_NAMES}):
         with open(f, encoding="utf-8", errors="ignore") as fh:
             if "ktlint" in fh.read():
                 return True
@@ -133,10 +141,6 @@ def main() -> int:
     ap.add_argument("--base", required=True)
     ap.add_argument("--fix", action="store_true")
     args = ap.parse_args()
-    for tool in ("detekt", "ktlint"):
-        if not shutil.which(tool):
-            print(f"ERROR: `{tool}` not on PATH; install with `brew install {tool}`", file=sys.stderr)
-            return 2
     try:
         root = git("rev-parse", "--show-toplevel").strip()
         os.chdir(root)
@@ -149,18 +153,35 @@ def main() -> int:
         print("STATIC: PASS (no Kotlin files changed)")
         return 0
 
-    if args.fix:
-        to_format = files if ktlint_configured(root) else sorted(untracked)
+    cfg_args, cfg_name = detekt_config(root)
+    has_ktlint = ktlint_configured(root)
+    own = {"detekt": cfg_name != "bundled", "ktlint": has_ktlint}
+    runnable = []
+    for tool in ("detekt", "ktlint"):
+        if shutil.which(tool):
+            runnable.append(tool)
+        elif own[tool]:
+            print(f"ERROR: `{tool}` not on PATH; install with `brew install {tool}`", file=sys.stderr)
+            return 2
+        else:
+            print(f"WARNING: {tool} not installed and not configured in repo; skipping {tool}")
+    if not runnable:
+        print("STATIC: SKIP (tool not installed / not configured)")
+        return 0
+
+    if args.fix and "ktlint" in runnable:
+        to_format = files if has_ktlint else sorted(untracked)
         if to_format:
             subprocess.run(["ktlint", "-F", *to_format], capture_output=True)
 
-    cfg_args, cfg_name = detekt_config(root)
     detekt = ["detekt", "--build-upon-default-config", *cfg_args]
     ktlint = ["ktlint", "--relative"]
     base_dir, base_files = base_snapshot(args.base, changed, root)
     try:
         report = []
         for name, tool in (("detekt", detekt), ("ktlint", ktlint)):
+            if name not in runnable:
+                continue
             before = without_lines(findings(tool, base_dir, base_files))
             lines_by_key = collections.defaultdict(list)
             for (path, line, msg), n in findings(tool, root, files).items():
@@ -181,13 +202,16 @@ def main() -> int:
 
     blockers = sum(n for sev, n, _ in report if sev == "BLOCKER")
     warnings = sum(n for sev, n, _ in report) - blockers
-    has_ktlint = ktlint_configured(root)
-    print(f"CONFIG: detekt {cfg_name}; ktlint {'repo' if has_ktlint else 'official style (bundled)'}")
-    missing = [t for t, own in (("detekt", cfg_name != "bundled"), ("ktlint", has_ktlint)) if not own]
-    if missing:
-        print(f"WARNING: repo has no {' or '.join(missing)} config of its own; CI does not enforce these rules.")
+    skipped = [t for t in ("detekt", "ktlint") if t not in runnable]
+    detekt_label = "skipped (not installed)" if "detekt" in skipped else cfg_name
+    ktlint_label = "skipped (not installed)" if "ktlint" in skipped else ("repo" if has_ktlint else "official style (bundled)")
+    print(f"CONFIG: detekt {detekt_label}; ktlint {ktlint_label}")
+    unowned = [t for t in runnable if not own[t]]
+    if unowned:
+        print(f"WARNING: repo has no {' or '.join(unowned)} config of its own; CI does not enforce these rules.")
     print("\n".join(line for _, _, line in report) if report else "(no new findings)")
-    print(f"STATIC: {'FAIL' if blockers else 'PASS'} ({blockers} blockers, {warnings} warnings)")
+    skip_note = f"; skipped: {', '.join(skipped)}" if skipped else ""
+    print(f"STATIC: {'FAIL' if blockers else 'PASS'} ({blockers} blockers, {warnings} warnings{skip_note})")
     return 1 if blockers else 0
 
 

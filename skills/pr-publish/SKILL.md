@@ -1,6 +1,6 @@
 ---
 name: pr-publish
-description: Publish committed work to GitHub as a pull request and optionally watch CI checks to green. Use when a branch is ready to push and needs a new PR, an update to its open PR, a stacked PR, or deterministic CI check monitoring. Reviews go to jvm-review; merging and post-merge releases go to gh-release-workflow.
+description: Publish committed work to GitHub as a PR and watch CI to green. Use when a branch needs a new PR, PR update, stacked PR, or CI monitoring. Not for reviews (jvm-review) or merges (gh-release-workflow).
 compatibility: Requires git, gh (authenticated), and jq.
 ---
 

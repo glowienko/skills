@@ -67,7 +67,6 @@ test('install --group harness (and legacy alias --group think) installs harness 
       assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'harden-harness', 'SKILL.md')));
       assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'setup-agent-docs', 'SKILL.md')));
       assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'maintain-agent-docs', 'SKILL.md')));
-      assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'scripts', 'evidence-log.sh')));
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }

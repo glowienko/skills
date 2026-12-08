@@ -1,6 +1,6 @@
 {
   "name": "@glowienko/skills",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Deterministic agent skills, fresh-context subagents, and static/test gates for Kotlin/Spring Boot, GitHub workflows, SonarQube, and Kubernetes/Argo CD.",
   "license": "MIT",
   "type": "module",
