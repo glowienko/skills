@@ -13,8 +13,7 @@ Loaded when `.java` files are present or changed. Target the repo's pinned `JAVA
 - Prefer functional Stream pipelines (`map`, `filter`, `flatMap`, `groupingBy`, `toList()`) over
   mutable accumulator loops unless early exit, checked exceptions, or measured hot-path perf
   makes a loop clearer.
-- Constructor injection with `private final` fields (no `@Autowired` / `@Inject` on fields —
-  **BLOCKER**).
+- Constructor injection with `private final` fields (field injection is gate-enforced).
 - Never return `null` for collections (return empty collections); use `Optional` for absent return
   values, never for fields or method parameters.
 - Use pattern matching for `instanceof` and `switch` instead of casts and `if` chains.
@@ -40,10 +39,8 @@ static String describe(OrderCommandResult result) {
 
 ## BigDecimal & money
 
-- Never construct `BigDecimal` from a `float`/`double` literal or variable: `new BigDecimal(0.1)`
-  stores the binary approximation. Use `BigDecimal.valueOf(0.1)` (goes through the shortest
-  decimal string) or `new BigDecimal("0.1")` — the rule flags the ctor form (**BLOCKER**,
-  `jvm-invariant-gate.py`).
+- Never construct `BigDecimal` from a `float`/`double`: `new BigDecimal(0.1)` stores the binary
+  approximation. Use `BigDecimal.valueOf(0.1)` or `new BigDecimal("0.1")`.
 - Prefer integer minor units (`long` cents) for money; when using `BigDecimal`, carry the
   `Currency` and an explicit `RoundingMode`, and decide rounding at the boundary only.
 - Compare with `compareTo`, never `equals` (`0.10` and `0.1` are `equals`-unequal with different

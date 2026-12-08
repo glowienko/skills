@@ -256,7 +256,7 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
                     )
                 # Auto-invocable skills (not `disable-model-invocation: true`) must keep
                 # the description short enough to sit in the always-loaded skill catalog.
-                auto_invocable = fm.get("disable-model-invocation", "false") != "true"
+                auto_invocable = fm.get("disable-model-invocation", "false").strip().lower() != "true"
                 if auto_invocable and len(desc) > MAX_AUTO_DESCRIPTION_CHARS:
                     errors.append(
                         f"skills/{entry.name}/SKILL.md: auto-invocable `description` is {len(desc)} chars "

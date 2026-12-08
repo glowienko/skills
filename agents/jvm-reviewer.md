@@ -30,7 +30,7 @@ Reject hand-typed test summaries. If `test-proof.py` output is missing, `fresh: 
   - Spec breaks: behaviour that contradicts the spec, locked deliverables, or the out-of-scope list.
   - Persistence: N+1 queries from lazy loads in loops, unbounded result sets, wrong `@Transactional` rollback or propagation semantics (verify version-specific behaviour via Context7/docs when unsure).
   - Transactions & consistency: network I/O held inside a transaction, DB-plus-message dual writes, non-idempotent retries.
-  - Concurrency races: shared mutable state, unbounded executors, blocking calls on coroutine or event-loop threads, `runCatching` inside `suspend` swallowing `CancellationException`, lost `ThreadLocal`/`MDC` context across suspension points.
+  - Concurrency races: shared mutable state, unbounded executors, blocking calls on coroutine or event-loop threads, lost `ThreadLocal`/`MDC` context across suspension points.
   - Authz: new endpoints or operations missing authorisation checks, and secrets or PII in logs.
 - **Empirical proof & locked scope:** Back every BLOCKER or WARNING with a code quote plus executable or computed proof (failing test, exact threshold, HTTP/header check, SQL binding); drop speculative nits. Honor locked acceptance deliverables from the spec or Empirical Review Brief and probe its listed risk hypotheses first.
 - Test quality: assertions on real behaviour (fakes over mock-interaction-only tests); flag a missing E2E only when a new entry point or external integration lacks any test, not when a narrow delta is covered by a slice test.

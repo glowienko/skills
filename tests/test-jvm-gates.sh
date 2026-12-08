@@ -36,8 +36,16 @@ import os, sys
 from pathlib import Path
 
 name = "$name"
-Path(os.environ["STUB_DIR"], "ran-" + name).write_text(" ".join(sys.argv[1:]), encoding="utf-8")
-print("$line")
+d = Path(os.environ["STUB_DIR"])
+d.joinpath("ran-" + name).write_text(" ".join(sys.argv[1:]), encoding="utf-8")
+d.joinpath("cwd-" + name).write_text(os.path.realpath(os.getcwd()), encoding="utf-8")
+with d.joinpath("order.log").open("a", encoding="utf-8") as fh:
+    fh.write(name + "\n")
+extra = d.joinpath("extra-" + name)
+if extra.exists():
+    print(extra.read_text(encoding="utf-8"), end="")
+override = d.joinpath("status-" + name)
+print(override.read_text(encoding="utf-8").strip() if override.exists() else "$line")
 rc = int(os.environ.get("FAIL_RC", "0")) if os.environ.get("FAIL_GATE") == name else 0
 sys.exit(rc)
 EOF
@@ -120,9 +128,51 @@ unset FAIL_GATE FAIL_RC
 [ "$RC" -eq 3 ] || fail "invariant failure should exit with its code 3, got $RC"
 grep -qx "GATE jvm-invariant: FAIL (exit 3)" "$TMP/out" || fail "missing GATE jvm-invariant FAIL line"
 [ ! -e "$STUB_DIR/ran-spring-props-gate" ] || fail "spring-props must not run after invariant failure"
-[ ! -e "$STUB_DIR/ran-static-gate" ] || fail "static-gate must not run after invariant failure"
+[ "$(tail -1 "$STUB_DIR/order.log")" = "jvm-invariant-gate" ] || fail "no gate may run after the failing invariant gate"
 grep -q "jvm-invariant output" "$TMP/err" || fail "captured tail should be printed to stderr"
 rm -f "$REPO/src/C.kt"
 pass "invariant failure exits with its code, skips later gates, prints tail to stderr"
+
+# --- positive: subdirectory invocation still gates the whole repo from its root ---
+new_case subdir
+echo "class Top" > "$REPO/Top.kt"
+mkdir -p "$REPO/src/sub"
+RC=0
+(cd "$REPO/src/sub" && "$BIN/jvm-gates.sh" --base HEAD) >"$TMP/out" 2>"$TMP/err" || RC=$?
+[ "$RC" -eq 0 ] || fail "subdirectory run should exit 0, got $RC"
+[ -f "$STUB_DIR/ran-static-gate" ] || fail "root-level untracked .kt must trigger static-gate from a subdirectory"
+[ "$(cat "$STUB_DIR/cwd-test-proof")" = "$(cd "$REPO" && pwd -P)" ] || fail "test-proof must run from the repo root"
+rm -f "$REPO/Top.kt"
+pass "subdirectory invocation runs gates from the repo root and sees root-level .kt files"
+
+# --- positive: static-gate runs before test-proof when Kotlin changed ---
+new_case order
+echo "class O" > "$REPO/src/O.kt"
+run_jvm --base HEAD
+[ "$RC" -eq 0 ] || fail "order case should pass, got $RC"
+[ "$(head -1 "$STUB_DIR/order.log")" = "static-gate" ] || fail "static-gate must run before test-proof"
+rm -f "$REPO/src/O.kt"
+pass "static-gate runs before test-proof so --fix edits precede the freshness check"
+
+# --- positive: WARNING lines from a passing gate are forwarded ---
+new_case warn
+echo "class W" > "$REPO/src/W.kt"
+echo "WARNING: deprecated property spring.foo" > "$STUB_DIR/extra-spring-props-gate"
+run_jvm --base HEAD
+[ "$RC" -eq 0 ] || fail "warning case should still pass, got $RC"
+grep -qx "WARNING: deprecated property spring.foo" "$TMP/out" || fail "WARNING lines must be forwarded on pass"
+rm -f "$REPO/src/W.kt"
+pass "WARNING lines from a passing gate are forwarded verbatim"
+
+# --- positive: a static gate that skipped its tools is labelled SKIP, not PASS ---
+new_case skip
+echo "class S" > "$REPO/src/S.kt"
+echo "STATIC: SKIP (tool not installed / not configured)" > "$STUB_DIR/status-static-gate"
+run_jvm --base HEAD
+[ "$RC" -eq 0 ] || fail "skipped static gate should exit 0, got $RC"
+grep -qx "GATE static: SKIP" "$TMP/out" || fail "skipped static gate must print GATE static: SKIP"
+! grep -q "GATE static: PASS" "$TMP/out" || fail "skipped static gate must not claim PASS"
+rm -f "$REPO/src/S.kt"
+pass "STATIC: SKIP is labelled GATE static: SKIP, never PASS"
 
 echo "ALL jvm-gates CHECKS PASSED"

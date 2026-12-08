@@ -25,12 +25,12 @@ Implement the plan, spec, or ticket in a Java, Kotlin, or mixed JVM repo. Set `S
    Done when each check is proven by green tests or marked N/A, and Step 4 exits `0`.
 6. **Knowledge backfill.** Apply `maintain-agent-docs` to record any non-derivable decision in `AGENTS.md`.
 7. **Fresh-context review loop (max 2 rounds).** Read-only, local, via `jvm-reviewer`. Leave PR posting, approval, and merging to the human.
-   - **Round 1.** Commit so `HEAD` matches `test-proof.py`'s `sha:`. Dispatch a fresh, read-only `jvm-reviewer` subagent (never forked) with `FIXED_POINT..HEAD` (diff inline when ≤300 lines), the spec, out-of-scope list, and verbatim Step 4 outputs. On `Verdict: BLOCKED` for stale proof, rerun Step 4 and re-dispatch once.
-   - **Triage.** Accept a finding only if it is **(a)** a reproducible defect (with a regression test), **(b)** a real hazard (duplication, dead code, hidden coupling, misleading name, missing non-derivable `AGENTS.md` fact), or **(c)** a provably more concise equivalent. Decline nits, speculation, out-of-scope items, and `NOTE`-only polish. Apply every accepted BLOCKER fix regardless of size; product or architecture choices go to `Open decisions`.
-   - **Stop at Round 1** when no fixes are applied. Unresolved BLOCKERs still block PR readiness.
-   - **Round 2 (hard stop).** Commit Round 1's fixes and rerun the full suite plus Step 4. Dispatch Round 2 seeded with Round 1's accepted findings, the `<r1_sha>..<r2_sha>` diff, and refreshed Step 4 outputs. Triage with the same rules, commit in-bounds fixes, verify Step 4 exits `0` (`fresh: yes`), and stop. Remaining BLOCKERs go to `Open decisions`.
+   - **Round 1.** Commit, then refresh Step 4 (`$S/jvm-gates.sh`) so `test-proof.py`'s `sha:` matches `HEAD`. Dispatch a fresh read-only `jvm-reviewer` (never forked) with `FIXED_POINT..HEAD` (diff inline when ≤300 lines), the spec, out-of-scope list, and verbatim Step 4 outputs. On `Verdict: BLOCKED` for stale proof, rerun Step 4 and re-dispatch once.
+   - **Triage.** Accept a finding only if it is **(a)** a reproducible defect (+ regression test), **(b)** a real hazard (duplication, dead code, hidden coupling, misleading name, missing non-derivable `AGENTS.md` fact), or **(c)** a provably more concise equivalent. Decline nits, speculation, out-of-scope items, `NOTE`-only polish. Apply every accepted finding (BLOCKER fixes regardless of size); move product or architecture choices to `Open decisions`.
+   - **Stop at Round 1** when no fixes are applied. Unresolved BLOCKERs block PR readiness.
+   - **Round 2 (hard stop).** Commit Round 1's fixes and rerun the full suite plus Step 4. Dispatch Round 2 seeded with Round 1's accepted findings, the `<r1_sha>..<r2_sha>` diff, and refreshed Step 4 outputs. Triage the same way, commit accepted fixes, verify Step 4 exits `0` (`fresh: yes`), and stop. Remaining BLOCKERs go to `Open decisions`.
 
-   Done when the loop stops, Step 4 exits `0` at `HEAD` with no unverified edits, and every finding is accepted, declined, or an open decision.
+   Done when the loop stops, Step 4 exits `0` at `HEAD`, and every finding is accepted, declined, or open.
 
 ## Hand-off
 

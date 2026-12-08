@@ -30,6 +30,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 BLOCKER_RULES = {"CyclomaticComplexMethod", "CognitiveComplexMethod", "NestedBlockDepth", "LongMethod"}
 DETEKT_CONFIG_NAMES = {"detekt.yml", "detekt.yaml", ".detekt.yml", "detekt-config.yml"}
+GRADLE_BUILD_NAMES = {"build.gradle", "build.gradle.kts", "libs.versions.toml"}
 SKIP_DIRS = {".git", "target", "build", "node_modules", ".idea", ".scratch", ".claude", ".worktrees"}
 FINDING = re.compile(r"^(?P<path>.+?\.kts?):(?P<line>\d+):(?:\d+:)?\s*(?P<msg>.*)$")
 
@@ -73,11 +74,15 @@ def detekt_config(root: str) -> tuple[list[str], str]:
             return [], f"repo ({os.path.relpath(pom, root)} detekt-maven-plugin, default rules)"
     for cfg in repo_files(root, DETEKT_CONFIG_NAMES):
         return ["--config", cfg], f"repo ({os.path.relpath(cfg, root)})"
+    for build in repo_files(root, GRADLE_BUILD_NAMES):
+        with open(build, encoding="utf-8", errors="ignore") as fh:
+            if "detekt" in fh.read():
+                return [], f"repo ({os.path.relpath(build, root)} detekt Gradle plugin, default rules)"
     return ["--config", os.path.join(HERE, "detekt.yml")], "bundled"
 
 
 def ktlint_configured(root: str) -> bool:
-    for f in repo_files(root, {"pom.xml", ".editorconfig", "build.gradle", "build.gradle.kts"}):
+    for f in repo_files(root, {"pom.xml", ".editorconfig", *GRADLE_BUILD_NAMES}):
         with open(f, encoding="utf-8", errors="ignore") as fh:
             if "ktlint" in fh.read():
                 return True
@@ -150,11 +155,12 @@ def main() -> int:
 
     cfg_args, cfg_name = detekt_config(root)
     has_ktlint = ktlint_configured(root)
+    own = {"detekt": cfg_name != "bundled", "ktlint": has_ktlint}
     runnable = []
-    for tool, own in (("detekt", cfg_name != "bundled"), ("ktlint", has_ktlint)):
+    for tool in ("detekt", "ktlint"):
         if shutil.which(tool):
             runnable.append(tool)
-        elif own:
+        elif own[tool]:
             print(f"ERROR: `{tool}` not on PATH; install with `brew install {tool}`", file=sys.stderr)
             return 2
         else:
@@ -196,12 +202,16 @@ def main() -> int:
 
     blockers = sum(n for sev, n, _ in report if sev == "BLOCKER")
     warnings = sum(n for sev, n, _ in report) - blockers
-    print(f"CONFIG: detekt {cfg_name}; ktlint {'repo' if has_ktlint else 'official style (bundled)'}")
-    missing = [t for t, own in (("detekt", cfg_name != "bundled"), ("ktlint", has_ktlint)) if not own]
-    if missing:
-        print(f"WARNING: repo has no {' or '.join(missing)} config of its own; CI does not enforce these rules.")
+    skipped = [t for t in ("detekt", "ktlint") if t not in runnable]
+    detekt_label = "skipped (not installed)" if "detekt" in skipped else cfg_name
+    ktlint_label = "skipped (not installed)" if "ktlint" in skipped else ("repo" if has_ktlint else "official style (bundled)")
+    print(f"CONFIG: detekt {detekt_label}; ktlint {ktlint_label}")
+    unowned = [t for t in runnable if not own[t]]
+    if unowned:
+        print(f"WARNING: repo has no {' or '.join(unowned)} config of its own; CI does not enforce these rules.")
     print("\n".join(line for _, _, line in report) if report else "(no new findings)")
-    print(f"STATIC: {'FAIL' if blockers else 'PASS'} ({blockers} blockers, {warnings} warnings)")
+    skip_note = f"; skipped: {', '.join(skipped)}" if skipped else ""
+    print(f"STATIC: {'FAIL' if blockers else 'PASS'} ({blockers} blockers, {warnings} warnings{skip_note})")
     return 1 if blockers else 0
 
 

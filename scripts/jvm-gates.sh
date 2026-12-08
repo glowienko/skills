@@ -3,9 +3,10 @@
 # Usage: scripts/jvm-gates.sh --base <REF> [--fix]
 #   test-proof.py (no --base; reads the build's test reports), jvm-invariant-gate.py, spring-props-gate.py,
 #   and static-gate.py (only when .kt/.kts files changed or are untracked).
-# Each gate's full output goes to a temp file; only its machine status line (TESTS:, JVM-INVARIANTS:,
-# SPRING-PROPS:, STATIC:) is printed verbatim. On the first non-zero exit, the captured tail goes to stderr
-# and the script exits with that gate's exit code.
+# Gates run from the repo root. static-gate.py runs first so its `ktlint -F` edits precede test-proof.py's
+# freshness check. Each gate's output goes to a temp file; its machine status line (TESTS:, JVM-INVARIANTS:,
+# SPRING-PROPS:, STATIC:) is printed verbatim, and its WARNING: lines are forwarded on success. On the first
+# non-zero exit, the captured tail goes to stderr and the script exits with that gate's exit code.
 set -euo pipefail
 
 S="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -49,6 +50,9 @@ if [ -z "$BASE" ]; then
   exit 2
 fi
 
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "ERROR: not inside a git repository" >&2; exit 2; }
+cd "$ROOT"
+
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/jvm-gates.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -57,7 +61,7 @@ status_line() {
   grep -E '^(TESTS|JVM-INVARIANTS|SPRING-PROPS|STATIC):' "$1" | tail -1 || true
 }
 
-# run_gate NAME CMD...: run one gate, print its GATE line (+ status line), stop on failure.
+# run_gate NAME CMD...: run one gate, print its GATE line, forwarded WARNING lines and status line; stop on failure.
 run_gate() {
   local name="$1"
   shift
@@ -67,7 +71,11 @@ run_gate() {
   local status
   status="$(status_line "$out")"
   if [ "$rc" -eq 0 ]; then
-    echo "GATE $name: PASS"
+    case "$status" in
+      "STATIC: SKIP"*) echo "GATE $name: SKIP" ;;
+      *) echo "GATE $name: PASS" ;;
+    esac
+    grep -E '^WARNING:' "$out" || true
     [ -n "$status" ] && echo "$status"
     return 0
   fi
@@ -78,14 +86,14 @@ run_gate() {
   exit "$rc"
 }
 
-run_gate test-proof python3 "$S/test-proof.py"
-run_gate jvm-invariant python3 "$S/jvm-invariant-gate.py" --base "$BASE"
-run_gate spring-props python3 "$S/spring-props-gate.py" --base "$BASE"
-
+# static-gate.py runs before test-proof.py: `ktlint -F` edits must precede the freshness check.
 kotlin_changed="$(git diff --name-only "$BASE" -- '*.kt' '*.kts')"
 kotlin_untracked="$(git ls-files --others --exclude-standard -- '*.kt' '*.kts')"
 if [ -n "$kotlin_changed" ] || [ -n "$kotlin_untracked" ]; then
   run_gate static python3 "$S/static-gate.py" --base "$BASE" ${FIX[@]+"${FIX[@]}"}
 fi
+run_gate test-proof python3 "$S/test-proof.py"
+run_gate jvm-invariant python3 "$S/jvm-invariant-gate.py" --base "$BASE"
+run_gate spring-props python3 "$S/spring-props-gate.py" --base "$BASE"
 
 exit 0

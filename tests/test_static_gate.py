@@ -183,5 +183,65 @@ class StaticGateTests(unittest.TestCase):
         self.assertIn("CONFIG: detekt repo (detekt.yml)", res.stdout)
 
 
+    def _tool_dir(self, *names: str) -> Path:
+        """A PATH dir holding only the named fake tools (no detekt/ktlint from the host)."""
+        d = self.tmp / ("only-" + "-".join(names))
+        d.mkdir(exist_ok=True)
+        for n in names:
+            make_executable(d / n, FAKE_DETEKT if n == "detekt" else FAKE_KTLINT)
+        return d
+
+    def _run_with_path(self, path_dir: Path):
+        env = dict(os.environ)
+        env["PATH"] = f"{path_dir}:/usr/bin:/bin"
+        return subprocess.run(
+            [sys.executable, str(STATIC_GATE), "--base", "HEAD"],
+            cwd=self.repo, capture_output=True, text=True, env=env,
+        )
+
+    def _require_no_host_tools(self):
+        for tool in ("detekt", "ktlint"):
+            if shutil.which(tool, path="/usr/bin:/bin"):
+                self.skipTest(f"{tool} present in /usr/bin:/bin")
+
+    def test_gradle_detekt_plugin_configured_but_missing_exits_2(self):
+        self._require_no_host_tools()
+        (self.repo / "build.gradle.kts").write_text(
+            'plugins { id("io.gitlab.arturbosch.detekt") version "1.23.6" }\n', encoding="utf-8"
+        )
+        (self.repo / "src" / "NewFile.kt").write_text("val ok = 1\n", encoding="utf-8")
+        res = self._run_gate(include_tools=False)
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("`detekt` not on PATH", res.stderr)
+
+    def test_libs_versions_toml_detekt_configured_but_missing_exits_2(self):
+        self._require_no_host_tools()
+        (self.repo / "gradle").mkdir()
+        (self.repo / "gradle" / "libs.versions.toml").write_text(
+            '[plugins]\ndetekt = { id = "io.gitlab.arturbosch.detekt", version = "1.23.6" }\n', encoding="utf-8"
+        )
+        (self.repo / "src" / "NewFile.kt").write_text("val ok = 1\n", encoding="utf-8")
+        res = self._run_gate(include_tools=False)
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("`detekt` not on PATH", res.stderr)
+
+    def test_partial_install_reports_skipped_tool(self):
+        self._require_no_host_tools()
+        # Only ktlint is installed and the repo configures no detekt: detekt is skipped, not claimed as run.
+        (self.repo / "src" / "NewFile.kt").write_text("val ok = 1\n", encoding="utf-8")
+        res = self._run_with_path(self._tool_dir("ktlint"))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("WARNING: detekt not installed and not configured in repo; skipping detekt", res.stdout)
+        self.assertIn("CONFIG: detekt skipped (not installed); ktlint official style (bundled)", res.stdout)
+        self.assertIn("STATIC: PASS (0 blockers, 0 warnings; skipped: detekt)", res.stdout)
+
+    def test_partial_install_still_blocks_on_installed_tool(self):
+        self._require_no_host_tools()
+        (self.repo / "src" / "NewFile.kt").write_text("val x = 1 // NEW_COMPLEX\n", encoding="utf-8")
+        res = self._run_with_path(self._tool_dir("detekt"))
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("STATIC: FAIL (1 blockers, 0 warnings; skipped: ktlint)", res.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

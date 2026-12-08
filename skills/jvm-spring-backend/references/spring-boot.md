@@ -8,7 +8,7 @@ in the resolved jars) instead of memory.
 ## Transaction boundaries
 
 - `@Transactional` belongs on the public entry point (the bean boundary Spring proxies), never on
-  a `private` or self-invoked method (**BLOCKER**). One transaction per use case, as short as
+  a `private` or self-invoked method. One transaction per use case, as short as
   possible.
 - Queries use `@Transactional(readOnly = true)` (class level on read services, write methods
   override with plain `@Transactional`). Read-only lets Hibernate skip dirty checking and the
@@ -51,7 +51,7 @@ best-effort side effects, not for messages that must survive.
 
 ## JPA & Hibernate
 
-- `spring.jpa.open-in-view: false` in every deployed profile (**BLOCKER**, enforced by
+- `spring.jpa.open-in-view: false` in every deployed profile (enforced by
   `spring-props-gate.py`). Open-in-view binds the `EntityManager` to the request thread for the
   whole request (and, once a query runs, its pooled connection with it), and hides N+1 lazy loads
   in the view layer.
@@ -64,12 +64,12 @@ best-effort side effects, not for messages that must survive.
   `OptimisticLockException` as a 409, not a 500.
 - `equals`/`hashCode` must be proxy-safe: never compare a lazy `@Id`/association through a
   Hibernate proxy (it triggers loads or returns false), and `@Entity` on a Kotlin `data class` is
-  a **BLOCKER** (generated `equals`/`hashCode` include the id).
+  rejected by the gates (generated `equals`/`hashCode` include the id).
 - Never return an `@Entity` (or `Page<Entity>`) from a `@RestController`: map to a response DTO.
   Entities leak lazy state and columns, and bind the HTTP contract to the schema.
 - Deployed config uses `spring.jpa.hibernate.ddl-auto: validate` (or `none`) with Flyway/Liquibase
-  migrations; `update`/`create`/`create-drop` outside a local/test profile is a **BLOCKER**
-  (enforced by `spring-props-gate.py`).
+  migrations; `update`/`create`/`create-drop` outside a local/test profile is rejected by
+  `spring-props-gate.py`.
 
 ## Web, HTTP & resilience
 
@@ -97,4 +97,4 @@ best-effort side effects, not for messages that must survive.
   `JAVA_VERSION` is below 24.
 - Actuator exposure: `management.endpoints.web.exposure.include` lists endpoints explicitly
   (`health,info,metrics,prometheus`); `*` or `env`/`beans`/`heapdump`/`configprops`/`shutdown`/
-  `mappings`/`threaddump` in deployed config is a **BLOCKER** (`spring-props-gate.py`).
+  `mappings`/`threaddump` in deployed config is rejected by `spring-props-gate.py`.
