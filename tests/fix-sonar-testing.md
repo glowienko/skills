@@ -1,10 +1,10 @@
-# Maintainer testing
+# `fix-sonar` maintainer testing
 
-Run this branch only when changing the skill, examples, evals, or fetch script.
+Run these checks when changing `skills/fix-sonar/` (skill, references, evals, or fetch script). This file lives in the repo `tests/` directory (maintainer-only; not distributed with the skill).
 
 ## Deterministic tests
 
-From the skill directory:
+From `skills/fix-sonar/`:
 
 ```bash
 ./tests/test-skill.sh
@@ -16,8 +16,8 @@ pagination, branch-to-PR fallback, and eval-file integrity.
 
 ## Model evals
 
-`evals/cases.jsonl` contains prompts and any simulated context. One JSON object is one
-independent run with a fresh context. `evals/expected-results.json` contains the
+`skills/fix-sonar/evals/cases.jsonl` contains prompts and any simulated context. One JSON object is one
+independent run with a fresh context. `skills/fix-sonar/evals/expected-results.json` contains the
 matching routing decision and behavioral rubric.
 
 For each case:
@@ -28,7 +28,7 @@ For each case:
 3. For execution cases, score every `must` and `must_not` criterion from observable
    tool calls and the final response.
 4. Fix routing failures in the frontmatter description; fix execution failures in the
-   workflow or examples.
+   workflow.
 5. Re-run the full suite after each change.
 
 A release passes when every routing decision matches and every behavioral criterion is

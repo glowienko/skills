@@ -6,96 +6,40 @@ compatibility: Requires curl, jq, and SONAR_HOST plus SONAR_TOKEN (or ~/.sonar-t
 
 # Fix SonarQube issues
 
-Drive every fetched finding to one explicit outcome: **fixed**, **same-root**, or **blocked**. Preserve user changes; prefer the smallest behavior-safe fix over suppression or broad refactoring.
+Drive every fetched finding to one outcome: **fixed**, **same-root**, or **blocked**. Preserve user changes; prefer the smallest behavior-safe fix over suppression or broad refactoring.
 
-## 1. Establish the target and project checks
+## 1. Establish the target and checks
 
-Before editing:
+Read repository instructions and the working-tree diff; treat existing changes as user-owned, and identify the compile, focused-test, and full-test commands. Pick the selector — `--pr N` for a `pullRequest=N`, `PR-N`, or `/pull/N` URL, `--branch NAME` for an explicit branch, none otherwise (the script tries the current branch, then an open PR on it) — and add `--project KEY` when the key appears in the user's URL or CI config. Done when target, build commands, and pre-existing changes are known.
 
-- Read repository instructions and the working-tree diff; treat existing changes as user-owned.
-- Identify the project's compile, focused-test, and full-test commands (wrappers, build files, instructions).
-- Select the Sonar target:
-  - URL with `pullRequest=N`, `PR-N`, `/pull/N`, or explicit "PR N": `--pr N`
-  - Explicit branch name: `--branch NAME`
-  - No target: no selector; the script checks the current branch, then an open PR with the same source branch.
-- Pass `--project KEY` when the project key appears in the user's URL or CI config; otherwise let the script detect it.
+## 2. Fetch a complete snapshot
 
-Completion criterion: target, build commands, and pre-existing changes are known.
-
-## 2. Fetch a complete issue snapshot
-
-Run `<skill-dir>/scripts/sonar-issues.sh` from the repository root (`<skill-dir>` is the directory containing this `SKILL.md`) with `--json` so issue keys stay available for the ledger:
-
-```bash
-<skill-dir>/scripts/sonar-issues.sh --json
-<skill-dir>/scripts/sonar-issues.sh --pr 14 --json
-<skill-dir>/scripts/sonar-issues.sh --branch feature/foo --json
-<skill-dir>/scripts/sonar-issues.sh --project org_service --pr 14 --json
-```
-
-The script requires `SONAR_HOST` (or `--host`) and a token (`SONAR_TOKEN`, `.sonar-token`, or `~/.sonar-token`). It paginates, verifies the project, and returns `OPEN` and `CONFIRMED` issues by default (`--status` widens; `--help` lists options).
-
-Each issue in `--json` carries `key`, `rule`, `component`, `line`, `severity`, and `message`:
-
-```json
-{"total": 3, "issues": [{"key": "AX1", "rule": "java:S112", "component": "org_vehicle:src/VehicleService.kt", "line": 41, "severity": "MAJOR", "message": "Define and throw a dedicated exception."}]}
-```
+Run `<skill-dir>/scripts/sonar-issues.sh --json` from the repo root (`<skill-dir>` is this file's folder), e.g. `--pr 14`, `--branch feature/foo`, or `--project org_service --pr 14`. It paginates and returns `OPEN`/`CONFIRMED` issues (`--status` widens; `--help` lists options) with `key`, `rule`, `component`, `line`, `severity`, and `message`.
 
 Handle failures:
 
 | Result | Action |
 |---|---|
-| Missing token, missing/wrong host, or authentication error | Read [access setup](references/access-setup.md), then retry. |
-| Project key rejected | Find the exact key in the Sonar URL/CI config or ask the user; retry with `--project`. |
+| Missing token, missing/wrong host, or auth error | Read [access setup](references/access-setup.md), then retry. |
+| Project key rejected | Find the exact key in the Sonar URL/CI config or ask; retry with `--project`. |
 | Malformed or failed API response | Stop and report the error. Never interpret it as zero issues. |
-| Zero issues | Report the target as clean and make no source edits. |
+| Zero issues | Report the target as clean and edit nothing. |
 
-Completion criterion: one successful JSON snapshot exists, including all paginated issues, or the successful response contains zero issues.
+Done when one successful JSON snapshot (all pages) exists, or it contains zero issues.
 
-## 3. Build an issue ledger
+## 3. Ledger and fix
 
-Record every issue key, rule, source location, and status before editing. Process in source order; for each pending issue, read the enclosing symbol and relevant tests, then choose:
+Record every key, rule, location, and status before editing. In source order, read the enclosing symbol and its tests, then label it **fixed** (behavior-safe change), **same-root** (linked to the fixed issue that causally covers it), or **blocked** (generated/third-party source, conflicting requirements, missing source, product judgment); never mark `same-root` before its root issue is fixed. Group only findings sharing a file or root cause, apply the smallest fix, preserve public behavior, run the narrowest check, and record file plus validation evidence per entry. Suppress only when the rule is demonstrably inapplicable and the user approves. Done when every key appears exactly once, each non-blocked issue is fixed or linked, and each changed batch passes its focused check.
 
-- **fixed**: an independent violation with a behavior-safe source change.
-- **same-root**: an already-applied fix causally covers this issue. Link it to the fixed issue key and state why. Similar messages alone are not evidence.
-- **blocked**: generated/third-party source, conflicting requirements, missing source, or a fix requiring product judgment. State the decision needed.
+## 4. Verify and report
 
-The ledger is exhaustive when every fetched key appears exactly once and no issue is marked `same-root` before its root issue is fixed.
-
-## 4. Fix in coherent batches
-
-Group only findings that share a file or root cause. For each batch:
-
-1. Apply the smallest change that directly addresses the rule.
-2. Preserve public behavior unless the finding explicitly requires a behavior change.
-3. Run the narrowest relevant compile or test command.
-4. If validation fails, diagnose and repair the change; preserve unrelated user work.
-5. Update each affected ledger entry with file and validation evidence.
-
-For Kotlin rule-specific decisions, read [Kotlin Sonar rule guidance](references/kotlin-sonar-rules.md). Use a suppression only when the rule is demonstrably inapplicable and the user approves that outcome.
-
-Completion criterion: every non-blocked issue is fixed or linked to a validated root fix, and each changed batch passes its focused check.
-
-## 5. Verify and report
-
-If any source edits were made, run the repository's full build/test command once. Do not fetch Sonar issues again: the server stays stale until CI runs a new analysis.
-
-Report:
+After any source edit, run the full build/test command once. Do not re-fetch issues: the server stays stale until CI runs a new analysis. Report every fetched key:
 
 ```markdown
 | Issue | Rule | Outcome | Evidence |
 |---|---|---|---|
 | AX... | java:S112 | fixed | `Example.kt`: specific domain exception |
 | AY... | java:S112 | same-root -> AX... | same constructor fixed above |
-
-Changed: <files or concise categories>
-Validation: <commands and outcomes>
-Blocked: <decisions needed, or "none">
 ```
 
-Completion criterion: the full check passes (or no edits were needed, so none ran), every fetched issue appears in the report, and blocked decisions are explicit. A failing full check means the task is incomplete; report the exact failure.
-
-## On-demand calibration
-
-- When classification or reporting is unclear, compare [the good execution](examples/good-fix.md) with [the bad execution](examples/bad-fix.md).
-- When editing this skill or its script, read [the maintainer tests and eval contract](references/maintainer-testing.md).
+Done when the full check passes (or nothing changed), every fetched key appears, and blocked decisions are explicit; a failing check means the task is incomplete, so report the exact failure.

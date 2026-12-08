@@ -25,7 +25,6 @@ test('list prints all groups and subagents', () => {
     assert.match(res.stdout, /\[jvm\]/);
     assert.match(res.stdout, /jvm-spring-backend/);
     assert.match(res.stdout, /jvm-implement/);
-    assert.match(res.stdout, /handover-to-review/);
     assert.match(res.stdout, /jvm-review/);
     assert.match(res.stdout, /jvm-reviewer\.md/);
     assert.match(res.stdout, /\[verify\]/);
@@ -73,13 +72,13 @@ test('install --group harness (and legacy alias --group think) installs harness 
   }
 });
 
-test('install --group jvm installs jvm-implement, handover-to-review, shared scripts, and jvm-reviewer', () => {
+test('install --group jvm installs jvm-implement, jvm-review, shared scripts, and jvm-reviewer', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-jvm-'));
   try {
     const res = runCli(['install', '--group', 'jvm', '--target', 'agents,claude'], home);
     assert.equal(res.status, 0, res.stderr);
     assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'jvm-implement', 'SKILL.md')));
-    assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'handover-to-review', 'SKILL.md')));
+    assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'jvm-review', 'SKILL.md')));
     assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'scripts', 'test-proof.py')));
     assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'scripts', 'jvm-invariant-gate.py')));
     assert.ok(fs.existsSync(path.join(home, '.claude', 'agents', 'jvm-reviewer.md')));
@@ -122,7 +121,6 @@ test('install --all copies skills, shared scripts, and subagents, then uninstall
     assert.equal(res.status, 0, res.stderr);
 
     assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'jvm-implement', 'SKILL.md')));
-    assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'handover-to-review', 'SKILL.md')));
     assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'jvm-review', 'SKILL.md')));
     assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'jvm-spring-backend', 'SKILL.md')));
     assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'scripts', 'static-gate.py')));
@@ -138,7 +136,6 @@ test('install --all copies skills, shared scripts, and subagents, then uninstall
     const un = runCli(['uninstall', '--target', 'agents,claude'], home);
     assert.equal(un.status, 0, un.stderr);
     assert.ok(!fs.existsSync(path.join(home, '.agents', 'skills', 'jvm-implement')));
-    assert.ok(!fs.existsSync(path.join(home, '.agents', 'skills', 'handover-to-review')));
     assert.ok(!fs.existsSync(path.join(home, '.agents', 'skills', 'scripts')));
     assert.ok(!fs.existsSync(path.join(home, '.claude', 'agents', 'jvm-reviewer.md')));
     assert.ok(fs.existsSync(path.join(userSkill, 'SKILL.md')));

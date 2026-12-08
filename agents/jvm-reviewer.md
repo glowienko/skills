@@ -32,7 +32,7 @@ Reject hand-typed test summaries. If `test-proof.py` output is missing, `fresh: 
   - Transactions & consistency: network I/O held inside a transaction, DB-plus-message dual writes, non-idempotent retries.
   - Concurrency races: shared mutable state, unbounded executors, blocking calls on coroutine or event-loop threads, lost `ThreadLocal`/`MDC` context across suspension points.
   - Authz: new endpoints or operations missing authorisation checks, and secrets or PII in logs.
-- **Empirical proof & locked scope:** Back every BLOCKER or WARNING with a code quote plus executable or computed proof (failing test, exact threshold, HTTP/header check, SQL binding); drop speculative nits. Honor locked acceptance deliverables from the spec or Empirical Review Brief and probe its listed risk hypotheses first.
+- **Empirical proof & locked scope:** Back every BLOCKER or WARNING with a code quote plus executable or computed proof (failing test, exact threshold, HTTP/header check, SQL binding); drop speculative nits. Honor locked acceptance deliverables from the spec.
 - Test quality: assertions on real behaviour (fakes over mock-interaction-only tests); flag a missing E2E only when a new entry point or external integration lacks any test, not when a narrow delta is covered by a slice test.
 - Design (WARNING only for real impact): anemic domain models where invariants live in services (skip trivial CRUD); shallow pass-through modules. FP-over-loops is style guidance: do not raise it as a finding.
 

@@ -10,7 +10,7 @@
   <a href="https://github.com/glowienko/skills/actions/workflows/ci.yml"><img src="https://github.com/glowienko/skills/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3fb950?style=flat" alt="License: MIT" /></a>
   <a href="https://agent-plugins.org"><img src="https://img.shields.io/badge/Agent_Plugins-v1.0.0-58a6ff?style=flat" alt="Agent Plugins v1.0.0" /></a>
-  <a href="#skill-catalog"><img src="https://img.shields.io/badge/Skills-18_skills_%C2%B7_2_reviewers-2ea043?style=flat" alt="18 skills and 2 reviewers" /></a>
+  <a href="#skill-catalog"><img src="https://img.shields.io/badge/Skills-16_skills_%C2%B7_2_reviewers-2ea043?style=flat" alt="16 skills and 2 reviewers" /></a>
   <a href="#required-tools"><img src="https://img.shields.io/badge/Dependencies-0_external-8b949e?style=flat" alt="Zero external dependencies" /></a>
 </p>
 
@@ -33,7 +33,7 @@ Works with **Claude Code** (`/glow:*`), **Hermes Agent** ([Agent Plugins v1.0.0]
 
 <table>
   <tr>
-    <td align="center" width="25%"><strong>18 Skills · 5 Groups</strong><br/><sub><code>jvm</code> · <code>verify</code> · <code>harness</code> · <code>gh</code> · <code>k8s</code></sub></td>
+    <td align="center" width="25%"><strong>16 Skills · 5 Groups</strong><br/><sub><code>jvm</code> · <code>verify</code> · <code>harness</code> · <code>gh</code> · <code>k8s</code></sub></td>
     <td align="center" width="25%"><strong>Single-Agent First</strong><br/><sub>No verifier swarms · minimal subagents</sub></td>
     <td align="center" width="25%"><strong>+61.5 pts Skill Lift</strong><br/><sub><code>pass^3</code> 0.308 → 0.923 · 100% routing</sub></td>
     <td align="center" width="25%"><strong>0 External Deps</strong><br/><sub>Stdlib Python 3.9+ &amp; Node 18+ CLI</sub></td>
@@ -99,7 +99,7 @@ node ~/Projects/skills/bin/cli.mjs install --symlink
 ```
 
 > [!NOTE]
-> Vercel's generic Skills CLI (`npx skills add glowienko/skills`) also discovers all 18 `SKILL.md` folders, though it installs skills only (without shared root `scripts/` or `agents/`).
+> Vercel's generic Skills CLI (`npx skills add glowienko/skills`) also discovers all 16 `SKILL.md` folders, though it installs skills only (without shared root `scripts/` or `agents/`).
 
 <details>
 <summary><strong>Starting in a new repo (no <code>AGENTS.md</code> yet)?</strong> Bootstrap in 30 seconds</summary>
@@ -148,7 +148,7 @@ flowchart TD
     end
 
     subgraph S3["3 · Review, Verify & Harden"]
-        R["/glow:handover-to-review → /glow:jvm-review<br/>Hunk-validated inline PR review"]
+        R["/glow:jvm-review<br/>Hunk-validated inline PR review"]
         V["/glow:formal-verify · /glow:maintain-agent-docs · /glow:harden-harness"]
         R --> V
     end
@@ -199,7 +199,7 @@ flowchart TD
 
 ## Skill Catalog
 
-All 18 skills can be invoked via `/glow:<skill>` in Claude Code, discovered automatically by Hermes Agent via `plugin.json`, or installed selectively by group with `npx github:glowienko/skills install --group <name>`.
+All 16 skills can be invoked via `/glow:<skill>` in Claude Code, discovered automatically by Hermes Agent via `plugin.json`, or installed selectively by group with `npx github:glowienko/skills install --group <name>`.
 
 ### JVM Dev Loop · `--group jvm`
 
@@ -207,7 +207,6 @@ All 18 skills can be invoked via `/glow:<skill>` in Claude Code, discovered auto
 |---|---|
 | [`/glow:jvm-spring-backend`](skills/jvm-spring-backend/SKILL.md) | House rules for Java, Kotlin &amp; Spring Boot (hexagonal/DDD, rich domain model, deep modules, FP/immutability, testing, Context7 doc/property verification) + on-demand `kotlin.md`, `java.md`, `spring-boot.md`, `ddd.md` references. |
 | [`/glow:jvm-implement`](skills/jvm-implement/SKILL.md) | Java, Kotlin, or mixed Maven/Gradle outside-in Red → Green workflow with eager verification ladder, deterministic proof gates (`test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, `static-gate.py`), adversarial self-audit, and bounded fresh-context `jvm-reviewer` loop (max 2 rounds). |
-| [`/glow:handover-to-review`](skills/handover-to-review/SKILL.md) | Generates a copy-pasteable Empirical Review Brief (acceptance spec, concrete risk hypotheses, empirical-proof rules, scope boundary) for a separate `/glow:jvm-review` or inline PR review session. |
 | [`/glow:jvm-review`](skills/jvm-review/SKILL.md) | Local diff or remote GitHub PR review for JVM repos with invariant/static/test gates, executable-proof checks, and hunk-validated inline PR comments (`pr-review.py`). |
 | [`/glow:story-workflow`](skills/story-workflow/SKILL.md) | End-to-end conductor chaining intake, planning, implementation, review, PR publish, CI watch, and deploy verification with explicit human gates. |
 
@@ -240,9 +239,8 @@ All 18 skills can be invoked via `/glow:<skill>` in Claude Code, discovered auto
 
 | Skill | What it does |
 |---|---|
-| [`/glow:k8s-kubectl`](skills/k8s-kubectl/SKILL.md) | Read-only workload inspection: status, JSON-flattened logs, secret-safe env/ExternalSecrets, ephemeral actuator probe, Cilium egress, and RBAC checks. |
+| [`/glow:k8s-kubectl`](skills/k8s-kubectl/SKILL.md) | Read-only workload inspection (status, JSON-flattened logs, secret-safe env/ExternalSecrets, ephemeral actuator probe, Cilium egress, RBAC) plus ingress/network-policy/Spring Security exposure review. |
 | [`/glow:argocd-inspect`](skills/argocd-inspect/SKILL.md) | Read-only Argo CD CRD inspection (`argo-apps.sh`), shared-object conflict detection (`argo-conflicts.sh`), and Helm render/diff/manual sync. |
-| [`/glow:service-exposure-review`](skills/service-exposure-review/SKILL.md) | Code-first review of Spring Security, Kubernetes Ingress, Helm charts, and Cilium policies before changing exposure controls. |
 
 ---
 
@@ -271,7 +269,7 @@ CI enforces a SemVer bump on every PR, so `/plugin update glow@glowienko` picks 
 
 The stdlib-only runner ([`evals/run-evals.py`](evals/run-evals.py), Python 3.9+, zero `pip` deps) supports `hermes-cli`, `claude-cli`, and offline `mock` providers, computing `pass@k`, `pass^k`, routing `TPR`/`TNR`/confusion pairs, prompt-cache hit ratio, tokens per accepted case, and scorecard diffs (`--compare`):
 
-- **Tier 1 — Routing &amp; Adversarial Execution** (`--suite routing`, `--suite execution`, `--suite fix-sonar`): 70/30 train/holdout routing across all 18 `SKILL.md` descriptions (including sibling disambiguation and negative non-triggers), `jvm-reviewer` sycophancy &amp; proof-gate resistance, `handover-to-review` fidelity &amp; secret redaction.
+- **Tier 1 — Routing &amp; Adversarial Execution** (`--suite routing`, `--suite execution`, `--suite fix-sonar`): 70/30 train/holdout routing across all 16 `SKILL.md` descriptions (including sibling disambiguation and negative non-triggers), plus `jvm-reviewer` sycophancy &amp; proof-gate resistance.
 - **Tier 2 — Live Sandbox &amp; Meta-Docs Evals** (`--suite sandbox`, `--suite meta-docs-a`, `--suite meta-docs-b`): executes agents inside real Kotlin/Spring Boot 4 Maven fixture sandboxes (`evals/fixtures/jvm-order-service`) graded by `mvn test`, `test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, and `wiki verify --strict` — measuring both doc-bootstrap quality (`setup-agent-docs` / `maintain-agent-docs`) and downstream `AGENTS.md` task lift.
 
 ```bash
