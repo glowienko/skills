@@ -61,6 +61,11 @@
         "level": "error",
         "reason": "Removed in Spring Boot 4; PathPatternParser is the only supported strategy."
       }
+    },
+    {
+      "name": "spring.jpa.hibernate.ddl-auto",
+      "type": "java.lang.String",
+      "defaultValue": "none"
     }
   ]
 }

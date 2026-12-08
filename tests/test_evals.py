@@ -810,7 +810,7 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
         res_ok = self._run_cli("--provider", "mock", "--suite", "sandbox", "--trials", "1", "--json")
         self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
         doc_ok = json.loads(res_ok.stdout)
-        self.assertEqual(doc_ok["summary"]["overall"]["cases"], 4)
+        self.assertEqual(doc_ok["summary"]["overall"]["cases"], 7)
         self.assertEqual(doc_ok["summary"]["overall"]["pass^k"], 1.0)
 
         res_bad = self._run_cli(

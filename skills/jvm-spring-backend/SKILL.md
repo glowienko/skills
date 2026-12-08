@@ -9,15 +9,17 @@ The single source for Java, Kotlin, and Spring Boot rules. **BLOCKER** marks a r
 
 ## Language references
 
-Load only what matches the repo's detected `LANGUAGES` (from `scripts/build-commands.sh`):
+Load only what matches the change and the repo's detected `LANGUAGES` (from `scripts/build-commands.sh`):
 - Touching `.kt`/`.kts` files → read [references/kotlin.md](references/kotlin.md).
 - Touching `.java` files → read [references/java.md](references/java.md).
+- Touching transactions, JPA mappings, REST/HTTP clients, actuator, or `application*.yml` → read [references/spring-boot.md](references/spring-boot.md).
+- Touching aggregates, value objects, domain events, or money/time types → read [references/ddd.md](references/ddd.md).
 
 ## Design
 
 Apply proportionally to domain complexity (trivial CRUD or pass-through glue needs no ceremony):
 - Clean code, DDD, ports and adapters: the domain owns its ports (interfaces); adapters implement them. Use the layout where it already exists or where an external system enters.
-- Domain code is pure Java/Kotlin: no Spring, persistence, or HTTP imports. The domain depending on an adapter or framework is a **BLOCKER**.
+- Domain code is pure Java/Kotlin: no Spring, persistence, HTTP, messaging, or JSON imports, and no importing its own adapters/infrastructure. The domain depending on a framework or adapter is a **BLOCKER** (framework list enforced by `scripts/jvm-invariant-gate.py`).
 - Inversion of control: depend on abstractions and receive them through the primary constructor. Field, setter, or `lateinit var` injection is a **BLOCKER**.
 - Functional core, imperative shell: pure functions over immutable values decide; the shell does the I/O. Prefer immutable values and functional transformations (`map`, `filter`, `fold`, Streams / Kotlin collection ops) over mutable accumulators and imperative `for`/`while` loops (use a loop only when early exit, streaming, checked exceptions, or measured hot-path perf makes it clearer). CUPID over cleverness.
 - Prefer rich domain model over anemic one: where business invariants or state transitions exist, place behavior and validation on domain entities/value objects instead of dumping business logic into procedural services; services orchestrate I/O and transactions.
@@ -39,4 +41,4 @@ Apply proportionally to domain complexity (trivial CRUD or pass-through glue nee
 - `@Transactional` on a private or self-invoked method is silently ignored under default Spring proxy mode (**BLOCKER**).
 - Schema changes go through the repo's migration tool (Flyway/Liquibase) as new, backward-compatible migrations: the running version must work against the migrated schema. Never edit an applied migration (**BLOCKER**).
 - Configuration is bound to immutable `@ConfigurationProperties` (`record` in Java, `data class` with `val` in Kotlin) and exercised in an integration test so invalid or unknown keys fail fast.
-- **Versioned docs & Spring properties:** Target the repo's pinned `JAVA_VERSION`, `KOTLIN_VERSION`, and `SPRING_BOOT_VERSION` (from `build-commands.sh`). For any version-sensitive framework behavior, API, or property, verify against docs for that exact version via **Context7 MCP** (`resolve-library-id` + `query-docs`) when available on the machine; otherwise check official docs (`docs.spring.io`, `kotlinlang.org`, `docs.oracle.com`) or `META-INF/spring-configuration-metadata.json` in the local dependency JARs. Never rely on memorized older-version behavior. Unknown/removed Spring Boot properties, duplicate YAML keys, literal secrets in prod config, and invalid `@Value("${...}")` keys are **BLOCKER**s enforced by `spring-props-gate.py`.
+- **Versioned docs & Spring properties:** Target the repo's pinned `JAVA_VERSION`, `KOTLIN_VERSION`, and `SPRING_BOOT_VERSION` (from `build-commands.sh`). For any version-sensitive framework behavior, API, or property, verify against docs for that exact version via **Context7 MCP** (`resolve-library-id` + `query-docs`) when available on the machine; otherwise check official docs (`docs.spring.io`, `kotlinlang.org`, `docs.oracle.com`) or `META-INF/spring-configuration-metadata.json` in the local dependency JARs. Never rely on memorized older-version behavior. **BLOCKER**s enforced by `scripts/spring-props-gate.py`: unknown/removed Boot properties, duplicate YAML keys, literal secrets in prod config, invalid `@Value("${...}")` keys, `ddl-auto: update|create|create-drop` and `open-in-view: true` outside local/test profiles, and actuator exposure of `*` or `env`/`beans`/`heapdump`/`shutdown`/`mappings`/`configprops`/`threaddump`.

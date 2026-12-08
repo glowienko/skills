@@ -17,7 +17,14 @@ Checks (diff-scoped against REF unless --all):
   3. unknown-spring-property       (BLOCKER) Key in a loaded metadata namespace not in metadata
   4. literal-secret-in-config      (BLOCKER) Hardcoded secret/password/token in src/main/resources
   5. unknown/deprecated @Value     (BLOCKER) @Value("${...}") referencing invalid/removed Spring key
-  6. deprecated-warning-property   (WARNING) Property warning-deprecated in this Boot version
+  6. jpa-ddl-auto-unsafe           (BLOCKER) ddl-auto update/create/create-drop outside local/test config
+  7. open-in-view-enabled          (BLOCKER) spring.jpa.open-in-view: true outside local/test config
+  8. actuator-unsafe-exposure      (BLOCKER) actuator exposure include with `*` or sensitive endpoints
+  9. deprecated-warning-property   (WARNING) Property warning-deprecated in this Boot version
+
+Checks 6-8 need no configuration metadata and cover YAML inline values, YAML block sequences,
+and .properties lists. Files matching LOCAL_OR_DEV_CONFIG_RE (application-local/dev/test/it*.yml)
+and anything under a test path stay exempt so local overrides keep working.
 
 Exit codes:
   0  PASS (0 new blockers)
@@ -84,6 +91,20 @@ SKIP_DIRS = {
     "out",
     "dist",
     "node_modules",
+}
+# Production-safety invariants: metadata-independent, zero false positives.
+UNSAFE_DDL_AUTO_VALUES = {"update", "create", "create-drop"}
+DDL_AUTO_NORM_KEY = "spring.jpa.hibernate.ddl-auto"
+OPEN_IN_VIEW_NORM_KEY = "spring.jpa.open-in-view"
+EXPOSURE_INCLUDE_NORM_KEY = "management.endpoints.web.exposure.include"
+SENSITIVE_ACTUATOR_ENDPOINTS = {
+    "env",
+    "heapdump",
+    "beans",
+    "configprops",
+    "shutdown",
+    "mappings",
+    "threaddump",
 }
 SPRING_VALUE_ANNO_RE = re.compile(
     r"""@Value\s*\(\s*(?:value\s*=\s*)?"[^"]*?\\?\$\{\s*([A-Za-z0-9_.\-\[\]]+?)\s*(?::[^}]*)?\}[^"]*?"\s*\)"""
@@ -724,6 +745,155 @@ def is_prod_config_path(rel_path: str) -> bool:
     return "/main/resources/" in f"/{norm}" or norm.startswith("config/")
 
 
+def is_non_local_config(rel_path: str) -> bool:
+    """True for config that ships to a deployed environment (not a test path or local/dev/test profile file)."""
+    norm = rel_path.replace("\\", "/")
+    if "/test/" in f"/{norm}" or norm.startswith("test/"):
+        return False
+    return LOCAL_OR_DEV_CONFIG_RE.match(Path(rel_path).name) is None
+
+
+def _strip_scalar_quotes(value: str) -> str:
+    v = value.strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+        return v[1:-1].strip()
+    return v
+
+
+def _yaml_key_values(text: str, target_norm_key: str) -> list[tuple[int, str]]:
+    """Return (line_no, raw_value) for a dotted YAML key, including block-sequence (`- item`) values."""
+    wanted = normalize_key(target_norm_key)
+    out: list[tuple[int, str]] = []
+    stack: list[tuple[int, str]] = []
+    sequence_indent: int | None = None
+
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+        expanded = raw_line.expandtabs(2)
+        stripped = strip_yaml_comment(expanded).strip()
+        if not stripped:
+            continue
+        indent = len(expanded) - len(expanded.lstrip(" "))
+        if stripped in ("---", "..."):
+            stack.clear()
+            sequence_indent = None
+            continue
+
+        if sequence_indent is not None:
+            if stripped.startswith("-") and indent > sequence_indent:
+                item = _strip_scalar_quotes(stripped[1:])
+                if item:
+                    out.append((lineno, item))
+                continue
+            sequence_indent = None
+
+        m = YAML_KEY_RE.match(expanded)
+        if not m:
+            continue
+        key_seg = _strip_scalar_quotes(m.group("key").strip())
+        if not key_seg or key_seg == "<<":
+            continue
+        rest = strip_yaml_comment(m.group("rest")).strip()
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        parent = ".".join(seg for _, seg in stack if seg)
+        full_key = f"{parent}.{key_seg}" if parent else key_seg
+        if rest == "":
+            if normalize_key(full_key) == wanted:
+                sequence_indent = indent
+            stack.append((indent, key_seg))
+        elif normalize_key(full_key) == wanted:
+            out.append((lineno, rest))
+
+    return out
+
+
+def _parse_exposure_value(raw_value: str) -> list[str]:
+    """Split a Spring list value (`health,info` / `[health, info]` / `'*'`) into tokens."""
+    v = raw_value.strip()
+    if (v.startswith("[") and v.endswith("]")) or (v.startswith("{") and v.endswith("}")):
+        v = v[1:-1]
+    v = _strip_scalar_quotes(v)
+    tokens: list[str] = []
+    for part in v.split(","):
+        token = _strip_scalar_quotes(part)
+        if token:
+            tokens.append(token)
+    return tokens
+
+
+def check_production_safety_props(
+    rel_path: str, text: str, leaves: list[tuple[int, str, str]]
+) -> list[tuple[str, int, str, str]]:
+    """Metadata-independent safety invariants for deployed config (ddl-auto, open-in-view, actuator exposure)."""
+    findings: list[tuple[str, int, str, str]] = []
+    if not is_non_local_config(rel_path):
+        return findings
+
+    is_yaml = Path(rel_path).suffix.lower() in (".yml", ".yaml")
+    for lineno, raw_key, raw_val in leaves:
+        norm = normalize_key(raw_key)
+        if "${" in raw_val:
+            continue
+        value = _strip_scalar_quotes(raw_val)
+        if norm == normalize_key(DDL_AUTO_NORM_KEY):
+            if value.lower() in UNSAFE_DDL_AUTO_VALUES:
+                findings.append(
+                    (
+                        "jpa-ddl-auto-unsafe",
+                        lineno,
+                        norm,
+                        f"`{raw_key}: {value}` mutates the schema on startup in deployed config; "
+                        "use `validate`/`none` with Flyway/Liquibase migrations (keep overrides in `application-local.*`)",
+                    )
+                )
+        elif norm == normalize_key(OPEN_IN_VIEW_NORM_KEY):
+            if value.lower() == "true":
+                findings.append(
+                    (
+                        "open-in-view-enabled",
+                        lineno,
+                        norm,
+                        f"`{raw_key}: true` holds the JPA EntityManager open for the whole request "
+                        "(lazy loading in the view, connection starvation); set `open-in-view: false`",
+                    )
+                )
+
+    if is_yaml:
+        exposure_values = _yaml_key_values(text, EXPOSURE_INCLUDE_NORM_KEY)
+    else:
+        wanted = normalize_key(EXPOSURE_INCLUDE_NORM_KEY)
+        exposure_values = [(lineno, val) for lineno, key, val in leaves if normalize_key(key) == wanted]
+
+    exposure_key = normalize_key(EXPOSURE_INCLUDE_NORM_KEY)
+    for lineno, raw_value in exposure_values:
+        if "${" in raw_value:
+            continue
+        for token in _parse_exposure_value(raw_value):
+            lowered = token.lower()
+            if lowered == "*":
+                findings.append(
+                    (
+                        "actuator-unsafe-exposure",
+                        lineno,
+                        f"{exposure_key}:*",
+                        f"`management.endpoints.web.exposure.include` exposes `*` (every actuator endpoint); "
+                        "list only `health,info,metrics,prometheus`",
+                    )
+                )
+            elif lowered in SENSITIVE_ACTUATOR_ENDPOINTS:
+                findings.append(
+                    (
+                        "actuator-unsafe-exposure",
+                        lineno,
+                        f"{exposure_key}:{lowered}",
+                        f"`management.endpoints.web.exposure.include` exposes sensitive endpoint `{lowered}` "
+                        "(unauthenticated env/beans/heapdump/shutdown surface); remove it from deployed config",
+                    )
+                )
+
+    return findings
+
+
 def is_literal_secret(raw_key: str, raw_val: str) -> bool:
     val = raw_val.strip()
     if not val or val in ("{}", "[]") or SAFE_SECRET_VALUE_RE.match(val):
@@ -841,6 +1011,8 @@ def scan_config_text(
             blockers.append(b)
         if w:
             warnings.append(w)
+
+    blockers.extend(check_production_safety_props(rel_path, text, leaves))
 
     return blockers, warnings
 
@@ -1000,7 +1172,7 @@ def main() -> int:
     meta_note = (
         f"metadata: {idx.sources_loaded} sources ({len(idx.props)} props, Boot {boot_ver or 'explicit'})"
         if idx.sources_loaded > 0
-        else f"metadata: 0 sources (Boot {boot_ver or 'unknown'} not in cache; YAML duplicate check only)"
+        else f"metadata: 0 sources (Boot {boot_ver or 'unknown'} not in cache; YAML duplicate + safety checks only)"
     )
 
     for rel, lineno, rule, msg in new_blockers:

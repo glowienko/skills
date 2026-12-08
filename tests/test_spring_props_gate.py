@@ -25,6 +25,10 @@ SAMPLE_METADATA = {
         {"name": "spring.datasource.hikari.maximum-pool-size", "type": "java.lang.Integer"},
         {"name": "spring.jpa.show-sql", "type": "java.lang.Boolean"},
         {"name": "spring.jpa.properties", "type": "java.util.Map<java.lang.String,java.lang.String>"},
+        {"name": "spring.jpa.hibernate.ddl-auto", "type": "java.lang.String", "defaultValue": "none"},
+        {"name": "spring.jpa.open-in-view", "type": "java.lang.Boolean"},
+        {"name": "management.endpoints.web.exposure.include", "type": "java.util.List<java.lang.String>"},
+        {"name": "management.endpoints.web.exposure.exclude", "type": "java.util.List<java.lang.String>"},
         {"name": "spring.data.redis.host", "type": "java.lang.String"},
         {
             "name": "spring.redis.host",
@@ -497,6 +501,177 @@ class SpringPropsGateTests(unittest.TestCase):
         )
         self.assertEqual(proc_bad.returncode, 1, proc_bad.stdout + proc_bad.stderr)
         self.assertIn("unknown-spring-property", proc_bad.stdout)
+    def test_jpa_ddl_auto_unsafe_blocks_prod_and_allows_safe_local_or_placeholder_values(self) -> None:
+        res_dir = self.repo / "src" / "main" / "resources"
+        res_dir.mkdir(parents=True)
+        app_yml = res_dir / "application.yml"
+
+        for bad in ("update", "create", "create-drop"):
+            app_yml.write_text(f"spring:\n  jpa:\n    hibernate:\n      ddl-auto: {bad}\n", encoding="utf-8")
+            proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("[jpa-ddl-auto-unsafe]", proc.stdout)
+
+        for good in ("validate", "none"):
+            app_yml.write_text(f"spring:\n  jpa:\n    hibernate:\n      ddl-auto: {good}\n", encoding="utf-8")
+            proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+        # Env placeholder: effective value is deployment-controlled, so never flag it.
+        app_yml.unlink()
+        (res_dir / "application.properties").write_text(
+            "spring.jpa.hibernate.ddl-auto=${JPA_DDL_AUTO:none}\n", encoding="utf-8"
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+        # Restore a safe prod value; local/dev/test profile files must stay exempt.
+        (res_dir / "application.properties").write_text("spring.jpa.hibernate.ddl-auto=validate\n", encoding="utf-8")
+        (res_dir / "application-local.yml").write_text(
+            "spring:\n  jpa:\n    hibernate:\n      ddl-auto: create-drop\n", encoding="utf-8"
+        )
+        (res_dir / "application-dev.yml").write_text(
+            "spring:\n  jpa:\n    hibernate:\n      ddl-auto: update\n", encoding="utf-8"
+        )
+        (res_dir / "application-it.yml").write_text(
+            "spring:\n  jpa:\n    hibernate:\n      ddl-auto: create\n", encoding="utf-8"
+        )
+        test_res = self.repo / "src" / "test" / "resources"
+        test_res.mkdir(parents=True)
+        (test_res / "application.yml").write_text(
+            "spring:\n  jpa:\n    hibernate:\n      ddl-auto: create-drop\n", encoding="utf-8"
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_open_in_view_enabled_blocks_prod_and_allows_false_or_local_override(self) -> None:
+        res_dir = self.repo / "src" / "main" / "resources"
+        res_dir.mkdir(parents=True)
+        app_yml = res_dir / "application.yml"
+
+        app_yml.write_text("spring:\n  jpa:\n    open-in-view: true\n", encoding="utf-8")
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("[open-in-view-enabled]", proc.stdout)
+
+        app_yml.write_text("spring:\n  jpa:\n    open-in-view: false\n", encoding="utf-8")
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+        # A local profile may keep the default-on behaviour for lazy-loading debugging.
+        (res_dir / "application-local.yml").write_text(
+            "spring:\n  jpa:\n    open-in-view: true\n", encoding="utf-8"
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_actuator_unsafe_exposure_blocks_star_sensitive_string_and_sequence_forms(self) -> None:
+        res_dir = self.repo / "src" / "main" / "resources"
+        res_dir.mkdir(parents=True)
+        app_yml = res_dir / "application.yml"
+
+        app_yml.write_text(
+            "management:\n  endpoints:\n    web:\n      exposure:\n        include: \"*\"\n",
+            encoding="utf-8",
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("[actuator-unsafe-exposure]", proc.stdout)
+        self.assertIn("exposes `*`", proc.stdout)
+
+        # Comma-separated string with one sensitive endpoint among safe ones.
+        app_yml.write_text(
+            "management:\n  endpoints:\n    web:\n      exposure:\n        include: health,info,env\n",
+            encoding="utf-8",
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout.count("[actuator-unsafe-exposure]"), 1, proc.stdout)
+        self.assertIn("sensitive endpoint `env`", proc.stdout)
+
+        # YAML block sequence form.
+        app_yml.write_text(
+            "management:\n"
+            "  endpoints:\n"
+            "    web:\n"
+            "      exposure:\n"
+            "        include:\n"
+            "          - health\n"
+            "          - heapdump\n",
+            encoding="utf-8",
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("sensitive endpoint `heapdump`", proc.stdout)
+
+        # .properties list form.
+        app_yml.unlink()
+        (res_dir / "application.properties").write_text(
+            "management.endpoints.web.exposure.include=env,shutdown\n", encoding="utf-8"
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout.count("[actuator-unsafe-exposure]"), 2, proc.stdout)
+
+        # Safe prod list plus an env placeholder must both pass.
+        (res_dir / "application.properties").write_text(
+            "management.endpoints.web.exposure.include=health,info,metrics\n"
+            "management.endpoints.web.exposure.exclude=${ACTUATOR_EXCLUDE:env}\n",
+            encoding="utf-8",
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+        # Local profile keeps the exemption even with `*`.
+        (res_dir / "application-local.yml").write_text(
+            "management:\n  endpoints:\n    web:\n      exposure:\n        include: \"*\"\n",
+            encoding="utf-8",
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_production_safety_gates_ignore_legacy_debt_on_unrelated_edit(self) -> None:
+        res_dir = self.repo / "src" / "main" / "resources"
+        res_dir.mkdir(parents=True)
+        app_yml = res_dir / "application.yml"
+        legacy = (
+            "spring:\n"
+            "  jpa:\n"
+            "    open-in-view: true\n"
+            "    hibernate:\n"
+            "      ddl-auto: update\n"
+            "management:\n"
+            "  endpoints:\n"
+            "    web:\n"
+            "      exposure:\n"
+            "        include: \"*\"\n"
+        )
+        app_yml.write_text(legacy, encoding="utf-8")
+        git_commit_all(self.repo, "legacy unsafe config")
+
+        app_yml.write_text(legacy + "server:\n  port: 8081\n", encoding="utf-8")
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("SPRING-PROPS: PASS", proc.stdout)
+
+    def test_adding_new_sensitive_endpoint_to_legacy_safe_list_still_blocks(self) -> None:
+        res_dir = self.repo / "src" / "main" / "resources"
+        res_dir.mkdir(parents=True)
+        app_yml = res_dir / "application.yml"
+        app_yml.write_text(
+            "management:\n  endpoints:\n    web:\n      exposure:\n        include: health,info\n",
+            encoding="utf-8",
+        )
+        git_commit_all(self.repo, "safe exposure")
+
+        app_yml.write_text(
+            "management:\n  endpoints:\n    web:\n      exposure:\n        include: health,info,env\n",
+            encoding="utf-8",
+        )
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("[actuator-unsafe-exposure]", proc.stdout)
+        self.assertIn("sensitive endpoint `env`", proc.stdout)
 
 
 if __name__ == "__main__":
