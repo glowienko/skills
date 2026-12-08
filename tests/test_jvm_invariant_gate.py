@@ -319,6 +319,215 @@ class JvmInvariantGateTests(unittest.TestCase):
         )
         res = self._run()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+    def test_domain_framework_imports_block_expanded_frameworks_and_cross_layer(self) -> None:
+        self._write(
+            "src/main/java/com/acme/domain/Order.java",
+            "package com.acme.domain;\n"
+            "import org.springframework.stereotype.Service;\n"
+            "import org.hibernate.annotations.JdbcTypeCode;\n"
+            "import com.fasterxml.jackson.annotation.JsonIgnore;\n"
+            "import tools.jackson.databind.ObjectMapper;\n"
+            "import org.apache.kafka.clients.producer.KafkaProducer;\n"
+            "import jakarta.servlet.http.HttpServletRequest;\n"
+            "import jakarta.ws.rs.GET;\n"
+            "import okhttp3.OkHttpClient;\n"
+            "import io.ktor.client.HttpClient;\n"
+            "import org.apache.hc.client5.http.classic.methods.HttpGet;\n"
+            "import com.acme.domain.port.OrderRepository;\n"
+            "import com.acme.adapter.out.db.OrderJpaEntity;\n"
+            "import static com.acme.infrastructure.config.Constants.MAX_LINES;\n"
+            "class Order {}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("[domain-framework-import]"), 12, res.stdout)
+        self.assertIn("cross-layer `com.acme.adapter`", res.stdout)
+        self.assertIn("cross-layer `com.acme.infrastructure`", res.stdout)
+        # Same-layer domain port import stays legal.
+        self.assertNotIn("domain.port", res.stdout)
+
+        # The same frameworks are fine outside ..domain.. files.
+        self._write(
+            "src/main/java/com/acme/adapter/out/db/OrderRepositoryAdapter.java",
+            "package com.acme.adapter.out.db;\n"
+            "import org.hibernate.annotations.JdbcTypeCode;\n"
+            "import com.acme.infrastructure.config.Constants;\n"
+            "class OrderRepositoryAdapter {}\n",
+        )
+        (self.repo / "src/main/java/com/acme/domain/Order.java").unlink()
+        res2 = self._run()
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+
+    def test_run_catching_in_suspend_blocks_unless_cancellation_is_rethrown(self) -> None:
+        self._write(
+            "src/main/kotlin/com/acme/BadCatch.kt",
+            "class BadCatch(private val client: Client) {\n"
+            "    suspend fun blockBody(id: Long): Int? {\n"
+            "        return runCatching { client.fetch(id) }.getOrNull()\n"
+            "    }\n"
+            "    suspend fun expressionBody(id: Long): Int? =\n"
+            "        runCatching {\n"
+            "            client.fetch(id)\n"
+            "        }.getOrElse { null }\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("[run-catching-in-suspend]"), 2, res.stdout)
+
+        self._write(
+            "src/main/kotlin/com/acme/GoodCatch.kt",
+            "class GoodCatch(private val client: Client) {\n"
+            "    suspend fun chained(id: Long): Int? =\n"
+            "        runCatching { client.fetch(id) }\n"
+            "            .onFailure { if (it is CancellationException) throw it }\n"
+            "            .getOrNull()\n"
+            "    suspend fun elseBlock(id: Long): Int? = runCatching {\n"
+            "        client.fetch(id)\n"
+            "    }.getOrElse { e ->\n"
+            "        if (e is CancellationException) throw e\n"
+            "        null\n"
+            "    }\n"
+            "    fun notSuspending(id: Long): Int? = runCatching { client.fetchBlocking(id) }.getOrNull()\n"
+            "    suspend fun mentionOnly(): String {\n"
+            "        val note = \"never runCatching { } in suspend code\"\n"
+            "        // runCatching { } in a comment\n"
+            "        return note\n"
+            "    }\n"
+            "}\n",
+        )
+        (self.repo / "src/main/kotlin/com/acme/BadCatch.kt").unlink()
+        res2 = self._run()
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+
+        # A rethrow in an unrelated later statement must not mask a swallowing call.
+        self._write(
+            "src/main/kotlin/com/acme/MixedCatch.kt",
+            "class MixedCatch(private val client: Client) {\n"
+            "    suspend fun mixed(id: Long): Int? {\n"
+            "        val swallowed = runCatching { client.fetch(id) }.getOrNull()\n"
+            "        val guarded = try {\n"
+            "            client.fetch(id)\n"
+            "        } catch (e: CancellationException) {\n"
+            "            throw e\n"
+            "        }\n"
+            "        return swallowed ?: guarded\n"
+            "    }\n"
+            "}\n",
+        )
+        res3 = self._run()
+        self.assertEqual(res3.returncode, 1, res3.stdout + res3.stderr)
+        self.assertEqual(res3.stdout.count("[run-catching-in-suspend]"), 1, res3.stdout)
+
+        # Test sources are out of scope for the coroutine rule.
+        self._write(
+            "src/test/kotlin/com/acme/CatchTest.kt",
+            "class CatchTest {\n"
+            "    @Test fun ok() = runTest {\n"
+            "        val v = runCatching { 1 }.getOrNull()\n"
+            "        assertEquals(1, v)\n"
+            "    }\n"
+            "}\n",
+        )
+        res4 = self._run()
+        self.assertEqual(res4.returncode, 1, res4.stdout + res4.stderr)
+        self.assertEqual(res4.stdout.count("[run-catching-in-suspend]"), 1, res4.stdout)
+
+    def test_bigdecimal_float_ctor_blocks_literals_and_allows_safe_forms(self) -> None:
+        self._write(
+            "src/main/java/com/acme/Money.java",
+            "class Money {\n"
+            "    BigDecimal a = new BigDecimal(0.1);\n"
+            "    BigDecimal b = new BigDecimal(1.5d);\n"
+            "    BigDecimal c = new java.math.BigDecimal(2.5F);\n"
+            "    BigDecimal ok1 = new BigDecimal(\"0.1\");\n"
+            "    BigDecimal ok2 = new BigDecimal(10);\n"
+            "    BigDecimal ok3 = new BigDecimal(10L);\n"
+            "    BigDecimal ok4 = BigDecimal.valueOf(0.1);\n"
+            "    BigDecimal ok5 = new BigDecimal(bigInteger);\n"
+            "    String doc = \"never new BigDecimal(0.1)\";\n"
+            "    // new BigDecimal(0.1) is wrong\n"
+            "}\n",
+        )
+        self._write(
+            "src/main/kotlin/com/acme/KMoney.kt",
+            "class KMoney(private val other: Other) {\n"
+            "    val a = BigDecimal(0.1)\n"
+            "    val b = BigDecimal(1.5f)\n"
+            "    val ok1 = BigDecimal(\"0.1\")\n"
+            "    val ok2 = BigDecimal.valueOf(0.1)\n"
+            "    val ok3 = BigDecimal(10)\n"
+            "    val ok4 = other.BigDecimal(0.1)\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("[bigdecimal-double-ctor]"), 5, res.stdout)
+
+        # Test sources are out of scope for the BigDecimal rule.
+        self._write(
+            "src/test/java/com/acme/MoneyTest.java",
+            "class MoneyTest {\n"
+            "    void ok() {\n"
+            "        BigDecimal expected = new BigDecimal(0.1);\n"
+            "        assertEquals(1, 1);\n"
+            "    }\n"
+            "}\n",
+        )
+        res2 = self._run()
+        self.assertEqual(res2.returncode, 1, res2.stdout + res2.stderr)
+        self.assertEqual(res2.stdout.count("[bigdecimal-double-ctor]"), 5, res2.stdout)
+
+    def test_new_gates_ignore_legacy_debt_on_unrelated_edit(self) -> None:
+        domain = "src/main/java/com/acme/domain/LegacyOrder.java"
+        coroutine = "src/main/kotlin/com/acme/LegacyCatch.kt"
+        money = "src/main/java/com/acme/LegacyMoney.java"
+        self._write(
+            domain,
+            "package com.acme.domain;\n"
+            "import org.hibernate.annotations.JdbcTypeCode;\n"
+            "import com.acme.adapter.out.db.OrderJpaEntity;\n"
+            "class LegacyOrder {}\n",
+        )
+        self._write(
+            coroutine,
+            "class LegacyCatch {\n    suspend fun load(): Int? = runCatching { 1 }.getOrNull()\n}\n",
+        )
+        self._write(money, "class LegacyMoney {\n    BigDecimal rate = new BigDecimal(0.1);\n}\n")
+        self._git("add", ".")
+        self._git("commit", "-q", "-m", "legacy gate debt")
+
+        # Unrelated edits must not resurface legacy debt.
+        self._write(
+            domain,
+            "package com.acme.domain;\n"
+            "import org.hibernate.annotations.JdbcTypeCode;\n"
+            "import com.acme.adapter.out.db.OrderJpaEntity;\n"
+            "class LegacyOrder {\n    int touched = 0;\n}\n",
+        )
+        self._write(
+            coroutine,
+            "class LegacyCatch {\n    suspend fun load(): Int? = runCatching { 1 }.getOrNull()\n\n    fun touched() = 1\n}\n",
+        )
+        self._write(money, "class LegacyMoney {\n    BigDecimal rate = new BigDecimal(0.1);\n    int touched = 1;\n}\n")
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+        # A genuinely new violation in the same files still blocks, per finding.
+        self._write(
+            domain,
+            "package com.acme.domain;\n"
+            "import org.hibernate.annotations.JdbcTypeCode;\n"
+            "import com.acme.adapter.out.db.OrderJpaEntity;\n"
+            "import com.fasterxml.jackson.annotation.JsonIgnore;\n"
+            "class LegacyOrder {\n    int touched = 0;\n}\n",
+        )
+        self._write(money, "class LegacyMoney {\n    BigDecimal rate = new BigDecimal(0.1);\n    BigDecimal fee = new BigDecimal(0.2);\n}\n")
+        res2 = self._run()
+        self.assertEqual(res2.returncode, 1, res2.stdout + res2.stderr)
+        self.assertEqual(res2.stdout.count("[domain-framework-import]"), 1, res2.stdout)
+        self.assertEqual(res2.stdout.count("[bigdecimal-double-ctor]"), 1, res2.stdout)
+        self.assertIn("[bigdecimal-double-ctor]", res2.stdout)
 
 
 if __name__ == "__main__":

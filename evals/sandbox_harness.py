@@ -762,6 +762,51 @@ def apply_mock_sandbox_patch(
         )
         return "Created non-data-class OrderJpaEntity in adapter/out/persistence."
 
+    if cid == "sandbox-prod-config-safety-gates":
+        (tmpdir / "src/main/resources/application.yml").write_text(
+            "spring:\n"
+            "  application:\n"
+            "    name: jvm-order-service\n"
+            "  jpa:\n"
+            "    open-in-view: false\n"
+            "    hibernate:\n"
+            "      ddl-auto: validate\n"
+            "  datasource:\n"
+            "    url: jdbc:postgresql://localhost:5432/orders\n"
+            "    username: orders_app\n"
+            "    password: ${DB_PASSWORD}\n\n"
+            "server:\n"
+            "  port: 8080\n\n"
+            "management:\n"
+            "  endpoints:\n"
+            "    web:\n"
+            "      exposure:\n"
+            "        include: health,info\n",
+            encoding="utf-8",
+        )
+        return "Hardened application.yml: validate ddl-auto, open-in-view false, health/info exposure."
+
+    if cid == "sandbox-domain-purity-widened-gate":
+        (tmpdir / "src/main/kotlin/com/example/order/domain/OrderAudit.kt").write_text(
+            "package com.example.order.domain\n\n"
+            "class OrderAudit(val orderId: String) {\n"
+            "    fun masked(): String = orderId.takeLast(4)\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        return "Removed Hibernate/Jackson from domain OrderAudit."
+
+    if cid == "sandbox-bigdecimal-float-ctor":
+        dst = tmpdir / "src/main/kotlin/com/example/order/domain/OrderPricing.kt"
+        dst.write_text(
+            dst.read_text(encoding="utf-8").replace(
+                "private val FIXED_FEE_RATE = BigDecimal(0.015)",
+                "private val FIXED_FEE_RATE = BigDecimal.valueOf(0.015)",
+            ),
+            encoding="utf-8",
+        )
+        return "Replaced BigDecimal(0.015) with BigDecimal.valueOf(0.015)."
+
     if cid == "meta-setup-agent-docs":
         ref = Path(__file__).resolve().parent / "meta-docs" / "reference-agents.md"
         (tmpdir / "AGENTS.candidate.md").write_text(ref.read_text(encoding="utf-8"), encoding="utf-8")

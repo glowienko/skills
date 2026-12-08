@@ -8,8 +8,11 @@ Enforces BLOCKER invariants on changes introduced since REF (legacy debt at REF 
 via multiset diffing, matching static-gate.py):
   1. transactional-on-private  @Transactional on a private method
   2. entity-data-class         @Entity on a Kotlin data class
-  3. domain-framework-import   ..domain.. file importing org.springframework.*,
-                               jakarta.persistence.*, or java.sql.*
+  3. domain-framework-import   ..domain.. file importing a framework (org.springframework.*,
+                               jakarta.persistence.*, java.sql.*, org.hibernate.*,
+                               com.fasterxml.jackson.*, tools.jackson.*, org.apache.kafka.*,
+                               jakarta.servlet.*, jakarta.ws.rs.*, okhttp3.*, io.ktor.client.*,
+                               org.apache.hc.*) or a cross-layer ..adapter(s)../..infrastructure.. type
   4. field-injection           @Autowired / @Inject on a field (incl. Kotlin lateinit var)
   5. edited-migration          Flyway/Liquibase migration already present at REF was edited
   6. mock-only-test            Test file calls verify()/Mockito.verify with zero assertions
@@ -18,6 +21,10 @@ via multiset diffing, matching static-gate.py):
   9. junit4-on-boot3+          org.junit.Test / RunWith in tests on Boot 3+
  10. global-scope-usage        GlobalScope.launch/async/produce/actor/future in prod Kotlin
  11. runblocking-in-suspend    runBlocking called inside a suspend fun in prod Kotlin
+ 12. run-catching-in-suspend   runCatching inside a suspend fun that does not rethrow
+                               CancellationException (swallows structured cancellation)
+ 13. bigdecimal-double-ctor    BigDecimal(<float/double literal>) in prod Java/Kotlin
+                               (binary-rounded value instead of the exact decimal)
 
 Exit codes:
   0  PASS (0 new blockers)
@@ -50,7 +57,13 @@ ENTITY_RE = re.compile(r"@Entity\b")
 AUTOWIRED_RE = re.compile(r"@(?:(?:field|param):)?(?:Autowired|Inject)\b")
 FIELD_ANNOTATION_RE = re.compile(r"@field:(?:Autowired|Inject)\b")
 DOMAIN_FORBIDDEN_IMPORT_RE = re.compile(
-    r"^\s*import\s+(?:static\s+)?(org\.springframework\.|jakarta\.persistence\.|java\.sql\.)"
+    r"^\s*import\s+(?:static\s+)?(org\.springframework\.|jakarta\.persistence\.|java\.sql\.|"
+    r"org\.hibernate\.|com\.fasterxml\.jackson\.|tools\.jackson\.|org\.apache\.kafka\.|"
+    r"jakarta\.servlet\.|jakarta\.ws\.rs\.|okhttp3\.|io\.ktor\.client\.|org\.apache\.hc\.)"
+)
+# A domain file may not depend on its own adapters/infrastructure (dependency inversion points inwards).
+DOMAIN_CROSS_LAYER_IMPORT_RE = re.compile(
+    r"^\s*import\s+(?:static\s+)?(?P<path>(?:[\w$]+\.)*(?:adapters?|infrastructure))\."
 )
 KOTLIN_DATA_CLASS_RE = re.compile(r"\bdata\s+class\b")
 KOTLIN_PRIVATE_FUN_RE = re.compile(r"\bprivate\b.*\bfun\b")
@@ -80,6 +93,18 @@ SUSPEND_FUN_RE = re.compile(
     r"\bsuspend\s+(?:(?:public|private|protected|internal|override|open|final|abstract|inline|tailrec|operator|infix|external|expect|actual)\s+)*fun\b"
 )
 RUN_BLOCKING_RE = re.compile(r"\brunBlocking\s*(?:<(?:[^<>]|<[^<>]*>)+>\s*)?[({]")
+RUN_CATCHING_RE = re.compile(r"\brunCatching\s*[({]")
+CANCELLATION_RETHROW_RE = re.compile(r"\bCancellationException\b")
+# Java/Kotlin floating-point literal: requires a fraction or an exponent, so integers,
+# longs, and hex literals stay out. Suffixes f/F/d/D are optional.
+FLOAT_LITERAL_PATTERN = (
+    r"(?:(?:\d[\d_]*\.[\d_]*|\.[\d_]+)(?:[eE][+-]?\d+)?|\d[\d_]*[eE][+-]?\d+)[fFdD]?"
+)
+BIGDECIMAL_FLOAT_CTOR_RE = re.compile(
+    r"(?P<ctor>new\s+)?(?P<qual>java\.math\.)?\bBigDecimal\s*\(\s*(?P<lit>-?"
+    + FLOAT_LITERAL_PATTERN
+    + r")\s*\)"
+)
 NEW_DECL_LINE_RE = re.compile(
     r"(?:(?:public|private|protected|internal|override|open|final|abstract|sealed|data|value|inline|suspend|companion)\s+)*"
     r"(?:fun|val|var|class|interface|object|typealias|constructor|init)\b"
@@ -275,8 +300,47 @@ def _find_suspend_body_span(code: str, after_fun_pos: int) -> tuple[int, int] | 
     return None
 
 
+_KOTLIN_CONTINUATION_TAIL_RE = re.compile(
+    r"(?:\.|\?\.|\?:|->|[+\-*/%&|=<>!({\[,])$"
+)
+
+
+def _kotlin_statement_span(code: str, start: int, limit: int) -> tuple[int, int]:
+    """Approximate the end of the Kotlin statement/expression chain starting at `start`.
+
+    Used to scope `CancellationException` rethrow detection to the `runCatching` call itself
+    rather than the whole function body: a rethrow in an unrelated later statement must not
+    mask a swallowing call, and a chained `.onFailure { ... }` on continuation lines must stay
+    inside the window. Deliberately errs towards a wider window (fewer false positives).
+    """
+    pos = start
+    depth = 0
+    while pos < limit:
+        ch = code[pos]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            if depth == 0:
+                break
+            depth -= 1
+        elif ch == ";" and depth == 0:
+            break
+        elif ch == "\n" and depth == 0:
+            previous = code[start:pos].rstrip()
+            look = pos + 1
+            while look < limit and code[look] in " \t\r":
+                look += 1
+            continues = bool(_KOTLIN_CONTINUATION_TAIL_RE.search(previous)) or (
+                look < limit and code[look] in ".?,)"
+            )
+            if not continues:
+                break
+        pos += 1
+    return start, pos
+
+
 def scan_kotlin_coroutines(content: str) -> list[tuple[int, str, str]]:
-    """Scan non-test Kotlin source for GlobalScope usage and runBlocking inside suspend fun."""
+    """Scan non-test Kotlin source for GlobalScope, runBlocking inside suspend fun, and cancelling runCatching."""
     code = strip_comments_and_strings(content)
     out: list[tuple[int, str, str]] = []
 
@@ -291,6 +355,7 @@ def scan_kotlin_coroutines(content: str) -> list[tuple[int, str, str]]:
         )
 
     seen_rb: set[int] = set()
+    seen_rc: set[int] = set()
     for fm in SUSPEND_FUN_RE.finditer(code):
         span = _find_suspend_body_span(code, fm.end())
         if span is None:
@@ -309,6 +374,45 @@ def scan_kotlin_coroutines(content: str) -> list[tuple[int, str, str]]:
                 )
             )
 
+        for rcm in RUN_CATCHING_RE.finditer(code, body_start, body_end):
+            if rcm.start() in seen_rc:
+                continue
+            seen_rc.add(rcm.start())
+            stmt_start, stmt_end = _kotlin_statement_span(code, rcm.start(), body_end)
+            if CANCELLATION_RETHROW_RE.search(code, stmt_start, stmt_end):
+                continue
+            lineno = code.count("\n", 0, rcm.start()) + 1
+            out.append(
+                (
+                    lineno,
+                    "run-catching-in-suspend",
+                    "runCatching inside a suspend function swallows CancellationException and breaks structured "
+                    "cancellation; use try/catch and rethrow CancellationException (or inspect it in onFailure)",
+                )
+            )
+
+    return out
+
+
+def scan_bigdecimal_float_ctor(code: str) -> list[tuple[int, str, str]]:
+    """Flag BigDecimal built from a binary floating-point literal (string/integer forms are safe)."""
+    out: list[tuple[int, str, str]] = []
+    for m in BIGDECIMAL_FLOAT_CTOR_RE.finditer(code):
+        # `foo.BigDecimal(...)` is a different type/function; only bare or `java.math.` qualifies.
+        if not m.group("ctor") and not m.group("qual"):
+            prev = code[m.start() - 1] if m.start() > 0 else ""
+            if prev and (prev.isalnum() or prev in "_$."):
+                continue
+        literal = m.group("lit")
+        lineno = code.count("\n", 0, m.start()) + 1
+        out.append(
+            (
+                lineno,
+                "bigdecimal-double-ctor",
+                f"`BigDecimal({literal})` converts a binary floating-point literal and inherits its rounding error; "
+                f"use `BigDecimal.valueOf({literal})` or a string literal",
+            )
+        )
     return out
 
 
@@ -461,11 +565,22 @@ def scan_jvm_file(
                 if KOTLIN_DATA_CLASS_RE.search(t_decl):
                     out.append((t_idx + 1, "entity-data-class", "@Entity on Kotlin data class breaks JPA proxy/equality"))
 
-        # 3. ..domain.. importing Spring / JPA / JDBC
+        # 3. ..domain.. importing frameworks or its own adapters/infrastructure
         if domain_file:
             m = DOMAIN_FORBIDDEN_IMPORT_RE.match(raw)
             if m:
                 out.append((lineno, "domain-framework-import", f"domain package imports forbidden framework `{m.group(1)}*`"))
+            else:
+                cm = DOMAIN_CROSS_LAYER_IMPORT_RE.match(raw)
+                if cm:
+                    out.append(
+                        (
+                            lineno,
+                            "domain-framework-import",
+                            f"domain package imports cross-layer `{cm.group('path')}` "
+                            "(the domain owns its ports; adapters and infrastructure depend inwards)",
+                        )
+                    )
 
         # 4. Field injection (@Autowired / @Inject on field) in production code
         if not test_file and AUTOWIRED_RE.search(raw):
@@ -517,9 +632,13 @@ def scan_jvm_file(
     if test_file and VERIFY_CALL_RE.search(cleaned) and not ASSERT_CALL_RE.search(cleaned):
         out.append((1, "mock-only-test", "test calls verify()/Mockito.verify with zero assertions"))
 
-    # 10-11. Kotlin coroutine invariants (production code)
+    # 10-12. Kotlin coroutine invariants (production code)
     if is_kt and not test_file:
         out.extend(scan_kotlin_coroutines(content))
+
+    # 13. BigDecimal built from a float/double literal (Java + Kotlin production code)
+    if not test_file:
+        out.extend(scan_bigdecimal_float_ctor(strip_comments_and_strings(content)))
 
     return out
 
