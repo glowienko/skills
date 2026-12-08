@@ -1,6 +1,6 @@
 {
   "name": "glow",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Deterministic agent skills, fresh-context adversarial subagents, and static/test gates for Kotlin/Spring Boot, GitHub workflows, SonarQube, and Kubernetes/Argo CD.",
   "author": {
     "name": "Patryk Głowienko",

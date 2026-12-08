@@ -39,7 +39,7 @@ echo "ok - all Python scripts compile cleanly"
 echo "== 3. Node CLI syntax & JSON manifests =="
 node --check bin/cli.mjs
 python3 - <<'PY'
-import json, pathlib, sys
+import json, pathlib, re, sys
 
 root = pathlib.Path(".")
 for rel in ("package.json", "plugin.json", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json"):
@@ -49,7 +49,22 @@ for rel in ("package.json", "plugin.json", ".claude-plugin/marketplace.json", ".
 root_plugin = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
 plugin = json.loads((root / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
 marketplace = json.loads((root / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
+package = json.loads((root / "package.json").read_text(encoding="utf-8"))
 assert root_plugin["name"] == plugin["name"] == marketplace["plugins"][0]["name"], "plugin names must match across manifests"
+
+# Manifest version parity: exactly one valid SemVer across all four manifests.
+SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
+versions = {
+    "plugin.json": root_plugin.get("version"),
+    ".claude-plugin/plugin.json": plugin.get("version"),
+    ".claude-plugin/marketplace.json": marketplace["plugins"][0].get("version"),
+    "package.json": package.get("version"),
+}
+for rel, ver in versions.items():
+    assert isinstance(ver, str) and SEMVER.match(ver), f"{rel}: missing or invalid SemVer version {ver!r} (expected X.Y.Z)"
+assert len(set(versions.values())) == 1, f"manifest version mismatch: {versions}"
+print(f"ok - manifest versions in sync ({versions['plugin.json']})")
+
 for s in plugin.get("skills", []):
     assert (root / s / "SKILL.md").is_file(), f"missing skill in plugin.json: {s}"
 for a in plugin.get("agents", []):
@@ -139,6 +154,9 @@ echo "== 21. Unit tests: evals harness (offline mock) =="
 python3 -B -m unittest -v tests/test_evals.py
 python3 -B evals/run-evals.py --provider mock --suite all --trials 3 >/dev/null
 echo "ok - evals/run-evals.py mock smoke passed"
+
+echo "== 22. Unit tests: bump-version.sh =="
+./tests/test-bump-version.sh
 
 echo ""
 echo "ALL CHECKS PASSED"

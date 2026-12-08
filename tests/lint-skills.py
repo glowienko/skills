@@ -17,6 +17,10 @@ Checks:
      links and no hardcoded `~/.agents/skills/` or `~/.claude/skills/` paths
   4. Every skill directory is registered in bin/cli.mjs (KNOWN_GROUPS) and
      .claude-plugin/plugin.json (skills), with no dangling registrations.
+  5. All four manifests (plugin.json, .claude-plugin/plugin.json,
+     .claude-plugin/marketplace.json `plugins[0].version`, package.json) exist and
+     carry the exact same valid SemVer (`^\\d+\\.\\d+\\.\\d+$`). Individual SKILL.md
+     files intentionally inherit the plugin version and carry no version of their own.
 
 Exit codes:
   0  PASS
@@ -54,6 +58,14 @@ AGENT_PLUGINS_V1_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema
 AGENT_PLUGINS_V1_KEYS = frozenset(
     {"$schema", "name", "version", "description", "author", "homepage", "repository", "license", "keywords", "extensions"}
 )
+SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
+# Every manifest that must carry the plugin version, with the key path to it.
+VERSION_MANIFESTS: tuple[tuple[str, tuple[object, ...]], ...] = (
+    ("plugin.json", ("version",)),
+    (".claude-plugin/plugin.json", ("version",)),
+    (".claude-plugin/marketplace.json", ("plugins", 0, "version")),
+    ("package.json", ("version",)),
+)
 KNOWN_GROUPS_BLOCK_RE = re.compile(r"const\s+KNOWN_GROUPS\s*=\s*\{(?P<body>[\s\S]*?)\};")
 ARRAY_RE = re.compile(r":\s*\[(?P<items>[\s\S]*?)\]")
 QUOTED_STR_RE = re.compile(r"""['"]([A-Za-z0-9._-]+)['"]""")
@@ -71,6 +83,53 @@ def extract_cli_skills(cli_path: Path) -> tuple[set[str] | None, str | None]:
         for s in QUOTED_STR_RE.findall(arr.group("items")):
             skills.add(s)
     return skills, None
+
+
+def _dig(data: object, key_path: tuple[object, ...]) -> object | None:
+    node = data
+    for key in key_path:
+        if isinstance(key, int):
+            if not isinstance(node, list) or len(node) <= key:
+                return None
+            node = node[key]
+        else:
+            if not isinstance(node, dict) or key not in node:
+                return None
+            node = node[key]
+    return node
+
+
+def check_manifest_versions(root: Path) -> list[str]:
+    """All four manifests must exist and share one valid SemVer."""
+    errors: list[str] = []
+    versions: dict[str, str] = {}
+    for rel, key_path in VERSION_MANIFESTS:
+        path = root / rel
+        if not path.is_file():
+            errors.append(f"{rel}: missing manifest (required for version parity)")
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            errors.append(f"{rel}: invalid JSON: {exc}")
+            continue
+        dotted = ".".join(str(key) for key in key_path)
+        value = _dig(data, key_path)
+        if value is None:
+            errors.append(f"{rel}: missing `{dotted}` (required for version parity)")
+            continue
+        if not isinstance(value, str) or not SEMVER_RE.match(value):
+            errors.append(f"{rel}: `{dotted}` = {value!r} is not a valid SemVer (expected X.Y.Z)")
+            continue
+        versions[rel] = value
+
+    if len(versions) > 1 and len(set(versions.values())) > 1:
+        rendered = ", ".join(f"{rel}={version}" for rel, version in versions.items())
+        errors.append(
+            f"manifest version mismatch ({rendered}); all four manifests must share one SemVer"
+            " (run ./scripts/bump-version.sh patch|minor|major)"
+        )
+    return errors
 
 
 def check_references(root: Path, skill_dir: Path, text: str) -> list[str]:
@@ -274,6 +333,9 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
                 unknown_keys = sorted(set(root_plugin.keys()) - AGENT_PLUGINS_V1_KEYS)
                 if unknown_keys:
                     errors.append(f"plugin.json: unsupported Agent Plugins v1.0.0 key(s): {', '.join(unknown_keys)}")
+
+    # 5. Manifest version parity (SKILL.md files inherit the plugin version)
+    errors.extend(check_manifest_versions(root))
 
     return errors
 
