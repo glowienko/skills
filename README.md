@@ -34,11 +34,17 @@ Works with **Claude Code** (`/glow:*`), **Hermes Agent** ([Agent Plugins v1.0.0]
 <table>
   <tr>
     <td align="center" width="25%"><strong>18 Skills · 5 Groups</strong><br/><sub><code>jvm</code> · <code>verify</code> · <code>harness</code> · <code>gh</code> · <code>k8s</code></sub></td>
-    <td align="center" width="25%"><strong>2 Read-Only Reviewers</strong><br/><sub>Fresh context · <code>Edit</code>/<code>Write</code> disabled</sub></td>
+    <td align="center" width="25%"><strong>Single-Agent First</strong><br/><sub>No verifier swarms · minimal subagents</sub></td>
     <td align="center" width="25%"><strong>+61.5 pts Skill Lift</strong><br/><sub><code>pass^3</code> 0.308 → 0.923 · 100% routing</sub></td>
     <td align="center" width="25%"><strong>0 External Deps</strong><br/><sub>Stdlib Python 3.9+ &amp; Node 18+ CLI</sub></td>
   </tr>
 </table>
+
+### Design Principles
+
+- **Token &amp; cost efficiency by design:** Single-agent sessions by default — no multi-agent verifier swarms. Deterministic Python/Bash scripts do the mechanical checking in milliseconds (~0 LLM tokens on pass, exact `file:line` output on failure), references load strictly on demand per touched language/topic, `disable-model-invocation: true` keeps manual workflows out of always-on context, and `evals/run-evals.py` tracks `tokens_per_accepted_case` and prompt-cache hit ratio so skills earn their token budget.
+- **Push judgment down into determinism:** Anything a compiler, AST check, metadata validator, or JUnit XML parser can prove belongs in code and scripts — never in repeated LLM prose.
+- **Empirically eval'd, zero vendor lock-in:** Every skill is portable ([Agent Plugins v1.0.0](https://agent-plugins.org) / `SKILL.md`), stdlib-only, and measured with offline + live Tier 1/Tier 2 A/B evals.
 
 ---
 
