@@ -23,4 +23,3 @@ Loaded when `.kt` or `.kts` files are present or changed. Target the repo's pinn
 ## Docs & Examples
 
 - For Kotlin stdlib, coroutines, or version-specific syntax, query Context7 (`/jetbrains/kotlin`) when available, otherwise `https://kotlinlang.org/docs/`.
-- For concrete Good vs. Bad snippets covering these rules, see [examples/kotlin-gems.md](../examples/kotlin-gems.md).

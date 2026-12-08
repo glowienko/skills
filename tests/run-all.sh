@@ -112,9 +112,6 @@ python3 -B -m unittest -v tests/test_test_proof.py
 echo "== 12. Unit tests: jvm-invariant-gate.py =="
 python3 -B -m unittest -v tests/test_jvm_invariant_gate.py
 
-echo "== 13. Unit tests: evidence-log.sh =="
-./tests/test-evidence-log.sh
-
 echo "== 14. Skills hygiene lint (lint-skills.py) =="
 python3 -B tests/lint-skills.py --root .
 
@@ -143,6 +140,9 @@ echo "ok - evals/run-evals.py mock smoke passed"
 
 echo "== 22. Unit tests: bump-version.sh =="
 ./tests/test-bump-version.sh
+
+echo "== 23. Unit tests: jvm-gates.sh =="
+./tests/test-jvm-gates.sh
 
 echo ""
 echo "ALL CHECKS PASSED"

@@ -156,11 +156,23 @@ class StaticGateTests(unittest.TestCase):
         self.assertEqual(res.returncode, 2)
         self.assertIn("detekt failed", res.stderr)
 
-    def test_missing_tool_exits_2(self):
-        if shutil.which("detekt", path="/usr/bin:/bin"):
-            self.skipTest("detekt present in /usr/bin:/bin")
+    def test_missing_unconfigured_tools_skip_exit_0(self):
+        if shutil.which("detekt", path="/usr/bin:/bin") or shutil.which("ktlint", path="/usr/bin:/bin"):
+            self.skipTest("detekt or ktlint present in /usr/bin:/bin")
+        (self.repo / "src" / "NewFile.kt").write_text("val ok = 1\n", encoding="utf-8")
         res = self._run_gate(include_tools=False)
-        self.assertEqual(res.returncode, 2)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("STATIC: SKIP (tool not installed / not configured)", res.stdout)
+        self.assertIn("WARNING: detekt not installed and not configured in repo; skipping detekt", res.stdout)
+        self.assertIn("WARNING: ktlint not installed and not configured in repo; skipping ktlint", res.stdout)
+
+    def test_missing_configured_ktlint_exits_2(self):
+        if shutil.which("detekt", path="/usr/bin:/bin") or shutil.which("ktlint", path="/usr/bin:/bin"):
+            self.skipTest("detekt or ktlint present in /usr/bin:/bin")
+        (self.repo / "src" / "NewFile.kt").write_text("val ok = 1\n", encoding="utf-8")
+        (self.repo / ".editorconfig").write_text("[*.kt]\nktlint_standard = enabled\n", encoding="utf-8")
+        res = self._run_gate(include_tools=False)
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
         self.assertIn("not on PATH", res.stderr)
 
     def test_discovers_repo_detekt_config(self):

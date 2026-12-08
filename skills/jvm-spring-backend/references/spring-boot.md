@@ -82,13 +82,14 @@ best-effort side effects, not for messages that must survive.
 - Idempotency: a non-idempotent `POST` that clients or an at-least-once consumer may retry takes
   a client-supplied `Idempotency-Key`, persisted with the result under a unique constraint so a
   replay returns the original outcome instead of creating a duplicate.
+- Outbound HTTP clients: use `RestClient` or a declarative `@HttpExchange` interface (not
+  `RestTemplate`, which is in maintenance mode).
 - Timeouts: configure connect **and** read/response timeouts on every outbound client —
-  `RestClient`/`RestTemplate` via `ClientHttpRequestFactory` (`setConnectTimeout`,
-  `setReadTimeout`), `WebClient` via a reactor-netty `HttpClient` with `CONNECT_TIMEOUT_MILLIS` and
-  `responseTimeout`. `WebClient` sets no read/response timeout by default, so one unresponsive
-  dependency can hang a thread forever.
-- Virtual threads (Boot 3.2+, `spring.threads.virtual.enabled=true`, still present in 4.1.3
-  metadata): do **not** grow the Hikari pool to "match" the thread count — the pool is bounded by
+  `RestClient` via `ClientHttpRequestFactory` (`setConnectTimeout`, `setReadTimeout`), `WebClient`
+  via a reactor-netty `HttpClient` with `CONNECT_TIMEOUT_MILLIS` and `responseTimeout`.
+  `WebClient` sets no read/response timeout by default, so one unresponsive dependency can hang a
+  thread forever.
+- Virtual threads (Boot 3.2+, `spring.threads.virtual.enabled=true`): do **not** grow the Hikari pool to "match" the thread count — the pool is bounded by
   database connections, not threads. Keep `maximum-pool-size` (default 10) sized for DB capacity
   and let virtual threads queue; unrelated pool growth only moves contention into the database.
 - Blocking code on virtual threads: `synchronized` no longer pins a carrier from Java 24

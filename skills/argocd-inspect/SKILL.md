@@ -1,6 +1,6 @@
 ---
 name: argocd-inspect
-description: Inspect, detect resource conflicts, and manually render/diff/sync Argo CD Applications via kubectl. Use when a deploy is OutOfSync, Degraded, or failing to sync, when an app needs a sync Argo will not start, or when two apps fight over the same Deployment (often after a repo rename). Not for pod logs, health, or workload inspection (k8s-kubectl).
+description: Render, diff, sync, and conflict-check Argo CD Applications via kubectl. Use when a deploy is OutOfSync, Degraded, won't sync, or two apps fight over one Deployment. Not for pod logs or workload health (k8s-kubectl).
 compatibility: Requires kubectl, helm, jq, and yq (Go v4).
 ---
 

@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# jvm-gates.sh — run the JVM verification gates in order, one GATE line each.
+# Usage: scripts/jvm-gates.sh --base <REF> [--fix]
+#   test-proof.py (no --base; reads the build's test reports), jvm-invariant-gate.py, spring-props-gate.py,
+#   and static-gate.py (only when .kt/.kts files changed or are untracked).
+# Each gate's full output goes to a temp file; only its machine status line (TESTS:, JVM-INVARIANTS:,
+# SPRING-PROPS:, STATIC:) is printed verbatim. On the first non-zero exit, the captured tail goes to stderr
+# and the script exits with that gate's exit code.
+set -euo pipefail
+
+S="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+usage() {
+  echo "Usage: $(basename "$0") --base <REF> [--fix]" >&2
+}
+
+BASE=""
+FIX=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --base)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then
+        echo "ERROR: --base requires a git ref" >&2
+        usage
+        exit 2
+      fi
+      BASE="$2"
+      shift 2
+      ;;
+    --fix)
+      FIX=(--fix)
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "ERROR: unknown argument: $1" >&2
+      usage
+      exit 2
+      ;;
+  esac
+done
+
+if [ -z "$BASE" ]; then
+  echo "ERROR: --base <REF> is required" >&2
+  usage
+  exit 2
+fi
+
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/jvm-gates.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
+
+# status_line FILE: last machine status line of a gate's output, or empty.
+status_line() {
+  grep -E '^(TESTS|JVM-INVARIANTS|SPRING-PROPS|STATIC):' "$1" | tail -1 || true
+}
+
+# run_gate NAME CMD...: run one gate, print its GATE line (+ status line), stop on failure.
+run_gate() {
+  local name="$1"
+  shift
+  local out="$TMP/$name.out"
+  local rc=0
+  "$@" >"$out" 2>&1 || rc=$?
+  local status
+  status="$(status_line "$out")"
+  if [ "$rc" -eq 0 ]; then
+    echo "GATE $name: PASS"
+    [ -n "$status" ] && echo "$status"
+    return 0
+  fi
+  echo "GATE $name: FAIL (exit $rc)"
+  [ -n "$status" ] && echo "$status"
+  echo "--- $name output (tail) ---" >&2
+  tail -n 60 "$out" >&2
+  exit "$rc"
+}
+
+run_gate test-proof python3 "$S/test-proof.py"
+run_gate jvm-invariant python3 "$S/jvm-invariant-gate.py" --base "$BASE"
+run_gate spring-props python3 "$S/spring-props-gate.py" --base "$BASE"
+
+kotlin_changed="$(git diff --name-only "$BASE" -- '*.kt' '*.kts')"
+kotlin_untracked="$(git ls-files --others --exclude-standard -- '*.kt' '*.kts')"
+if [ -n "$kotlin_changed" ] || [ -n "$kotlin_untracked" ]; then
+  run_gate static python3 "$S/static-gate.py" --base "$BASE" ${FIX[@]+"${FIX[@]}"}
+fi
+
+exit 0

@@ -49,3 +49,10 @@ The run moves to the next attempt, re-runs only the failed jobs, and restores ev
 ```bash
 gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/<attempt>/logs" > /tmp/run-logs.zip
 ```
+
+## Pitfalls
+
+- **`pull_request_target` vs merge SHA:** Release workflows triggered by `pull_request_target` record the PR's head SHA, whereas `push` / `workflow_dispatch` runs record the merge commit SHA. `scripts/release.sh run` queries both.
+- **Queued with 0 jobs:** A run with `status=queued` and 0 jobs has no runner yet; classify as `QUEUED`, not an approval gate.
+- **Parallel approval gates:** Always filter `pending_deployments` by environment regex (`--allow-env` / `--env`) so staging and prod gates sitting in parallel are never approved together accidentally.
+- **Rerunning a gated run:** `gh run rerun --failed` is refused while any approval gate is waiting (`This workflow is already running`). Reject waiting gates (`release.sh end` / `release.sh retry`) or cancel first; see the re-run section above.

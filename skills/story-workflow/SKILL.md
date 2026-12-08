@@ -1,6 +1,7 @@
 ---
 name: story-workflow
 description: Takes one issue or story in a Java/Kotlin Spring Boot repo from key to verified non-production deployment by chaining the implementation, review, PR, and Kubernetes verification skills. Use when the user says "implement story", "pick up ISSUE-KEY", or "build, commit and push". Not for pure Q&A or small one-off edits without a ticket.
+disable-model-invocation: true
 ---
 
 # Story workflow

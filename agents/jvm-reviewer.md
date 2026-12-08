@@ -25,17 +25,16 @@ Reject hand-typed test summaries. If `test-proof.py` output is missing, `fresh: 
 
 ## What to judge
 
-- The preloaded `jvm-spring-backend` rules — its `references/kotlin.md` and/or `references/java.md` for touched languages, `references/spring-boot.md` when transactions/JPA/HTTP/config are in the diff, and `references/ddd.md` for aggregates, value objects, or domain events; its **BLOCKER** rules are invariants.
-- Carry over any `jvm-invariant-gate.py` and `static-gate.py` findings verbatim; leave formatting and complexity to those gates.
-- Java + Kotlin + Spring failure modes:
-  - Persistence: N+1 queries from lazy loads in loops, missing pagination/limits, unsafe schema migrations, `@Transactional` proxy self-invocation or wrong rollback/propagation rules (verify version-specific Spring behavior via Context7/docs when unsure).
-  - Concurrency: shared mutable state, unbounded executors, blocking calls on coroutine/event-loop threads (or `suspend` functions blocking caller threads without `withContext`), Kotlin `GlobalScope` or `runBlocking` inside `suspend` code, `runCatching` inside `suspend` that swallows `CancellationException`, `async(start = CoroutineStart.LAZY)` awaited sequentially, lost `ThreadLocal`/`MDC`/tracing context across suspension points (and `synchronized` around I/O on Java < 24).
-  - Configuration & versions: newly added config keys, `@Value` placeholders, or version-sensitive framework APIs not matching the repo's pinned Spring Boot/Java/Kotlin version (verify via Context7 when available or official docs/metadata).
-  - Interop & types: unchecked platform-null leaks across Java/Kotlin boundaries, `BigDecimal` built from a float/double literal, mutable DTOs/entities leaking across domain/adapter seams.
-  - Security: new endpoints missing authz/security config, actuator endpoints exposed beyond health/info, secrets or PII in logs.
-- **Empirical proof & locked scope:** Back every BLOCKER or WARNING with a code quote plus executable or computed proof (failing test, exact threshold/score, HTTP/header check, SQL/config binding); drop speculative nits. Honor locked acceptance deliverables from the spec or Empirical Review Brief and probe its listed risk hypotheses first.
-- Spec conformance, edge cases, module boundaries, error handling, and real behavioral assertions in tests (fakes over mock-interaction-only tests).
-- Design & style (WARNING): anemic domain models where business logic and invariants are pushed into services instead of domain types (skip for trivial CRUD), shallow pass-through modules lacking narrow, stable interfaces, and avoidable mutable accumulators or imperative loops where immutable types and functional pipelines are clearer.
+- The preloaded `jvm-spring-backend` rules and the language/Spring references it points to for touched files. Gate-enforced invariants are not re-checked here: carry over `jvm-invariant-gate.py`, `spring-props-gate.py`, and `static-gate.py` findings verbatim.
+- Semantic defects that scripts cannot catch:
+  - Spec breaks: behaviour that contradicts the spec, locked deliverables, or the out-of-scope list.
+  - Persistence: N+1 queries from lazy loads in loops, unbounded result sets, wrong `@Transactional` rollback or propagation semantics (verify version-specific behaviour via Context7/docs when unsure).
+  - Transactions & consistency: network I/O held inside a transaction, DB-plus-message dual writes, non-idempotent retries.
+  - Concurrency races: shared mutable state, unbounded executors, blocking calls on coroutine or event-loop threads, `runCatching` inside `suspend` swallowing `CancellationException`, lost `ThreadLocal`/`MDC` context across suspension points.
+  - Authz: new endpoints or operations missing authorisation checks, and secrets or PII in logs.
+- **Empirical proof & locked scope:** Back every BLOCKER or WARNING with a code quote plus executable or computed proof (failing test, exact threshold, HTTP/header check, SQL binding); drop speculative nits. Honor locked acceptance deliverables from the spec or Empirical Review Brief and probe its listed risk hypotheses first.
+- Test quality: assertions on real behaviour (fakes over mock-interaction-only tests); flag a missing E2E only when a new entry point or external integration lacks any test, not when a narrow delta is covered by a slice test.
+- Design (WARNING only for real impact): anemic domain models where invariants live in services (skip trivial CRUD); shallow pass-through modules. FP-over-loops is style guidance: do not raise it as a finding.
 
 ## Severity
 

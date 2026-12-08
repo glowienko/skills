@@ -12,7 +12,10 @@ that predates the change never blocks it; a function made more complex reappears
 message carries the new number.
 
 Severity: complexity rules are BLOCKER, every other finding WARNING.
-Exit: 0 PASS, 1 FAIL (blockers), 2 tool, config, or usage error (never a silent PASS).
+Missing tools: a tool absent from PATH is a BLOCKER (exit 2) only when the repo configures it (detekt:
+repo config; ktlint: .editorconfig/pom/gradle mentions ktlint). Otherwise it is skipped with a WARNING;
+when no tool remains, `STATIC: SKIP (tool not installed / not configured)` and exit 0.
+Exit: 0 PASS or SKIP, 1 FAIL (blockers), 2 tool, config, or usage error (never a silent PASS).
 """
 
 import argparse
@@ -133,10 +136,6 @@ def main() -> int:
     ap.add_argument("--base", required=True)
     ap.add_argument("--fix", action="store_true")
     args = ap.parse_args()
-    for tool in ("detekt", "ktlint"):
-        if not shutil.which(tool):
-            print(f"ERROR: `{tool}` not on PATH; install with `brew install {tool}`", file=sys.stderr)
-            return 2
     try:
         root = git("rev-parse", "--show-toplevel").strip()
         os.chdir(root)
@@ -149,18 +148,34 @@ def main() -> int:
         print("STATIC: PASS (no Kotlin files changed)")
         return 0
 
-    if args.fix:
-        to_format = files if ktlint_configured(root) else sorted(untracked)
+    cfg_args, cfg_name = detekt_config(root)
+    has_ktlint = ktlint_configured(root)
+    runnable = []
+    for tool, own in (("detekt", cfg_name != "bundled"), ("ktlint", has_ktlint)):
+        if shutil.which(tool):
+            runnable.append(tool)
+        elif own:
+            print(f"ERROR: `{tool}` not on PATH; install with `brew install {tool}`", file=sys.stderr)
+            return 2
+        else:
+            print(f"WARNING: {tool} not installed and not configured in repo; skipping {tool}")
+    if not runnable:
+        print("STATIC: SKIP (tool not installed / not configured)")
+        return 0
+
+    if args.fix and "ktlint" in runnable:
+        to_format = files if has_ktlint else sorted(untracked)
         if to_format:
             subprocess.run(["ktlint", "-F", *to_format], capture_output=True)
 
-    cfg_args, cfg_name = detekt_config(root)
     detekt = ["detekt", "--build-upon-default-config", *cfg_args]
     ktlint = ["ktlint", "--relative"]
     base_dir, base_files = base_snapshot(args.base, changed, root)
     try:
         report = []
         for name, tool in (("detekt", detekt), ("ktlint", ktlint)):
+            if name not in runnable:
+                continue
             before = without_lines(findings(tool, base_dir, base_files))
             lines_by_key = collections.defaultdict(list)
             for (path, line, msg), n in findings(tool, root, files).items():
@@ -181,7 +196,6 @@ def main() -> int:
 
     blockers = sum(n for sev, n, _ in report if sev == "BLOCKER")
     warnings = sum(n for sev, n, _ in report) - blockers
-    has_ktlint = ktlint_configured(root)
     print(f"CONFIG: detekt {cfg_name}; ktlint {'repo' if has_ktlint else 'official style (bundled)'}")
     missing = [t for t, own in (("detekt", cfg_name != "bundled"), ("ktlint", has_ktlint)) if not own]
     if missing:

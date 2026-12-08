@@ -398,6 +398,86 @@ class LintSkillsTests(unittest.TestCase):
         res = self._run()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
+    def _skill_with_body(self, body: str, description: str = "Desc.", extra: str = ""):
+        self._write(
+            "skills/demo-skill/SKILL.md",
+            f"---\nname: demo-skill\ndescription: {description}\n{extra}---\n{body}",
+        )
+
+    def test_skill_over_byte_budget_under_line_budget_fails(self):
+        # 10 lines of 600 ASCII chars: ~6000 bytes, well under 120 lines.
+        body = "\n".join("x" * 600 for _ in range(10)) + "\n"
+        self._skill_with_body(body)
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("bytes exceeds budget of 5500", res.stdout)
+        self.assertNotIn("lines exceeds budget", res.stdout)
+
+    def test_skill_bytes_counted_as_utf8_not_characters_fails(self):
+        # 3000 two-byte characters: 3000 chars but 6000 UTF-8 bytes.
+        body = "é" * 3000 + "\n"
+        self._skill_with_body(body)
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("bytes exceeds budget of 5500", res.stdout)
+
+    def test_skill_at_byte_budget_passes(self):
+        header = "---\nname: demo-skill\ndescription: Desc.\n---\n"
+        body = "x" * (5500 - len(header.encode("utf-8")) - 1) + "\n"
+        self._skill_with_body(body)
+        self.assertEqual(len((self.repo / "skills/demo-skill/SKILL.md").read_text(encoding="utf-8").encode("utf-8")), 5500)
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_skill_one_byte_over_budget_fails(self):
+        header = "---\nname: demo-skill\ndescription: Desc.\n---\n"
+        body = "x" * (5500 - len(header.encode("utf-8"))) + "\n"
+        self._skill_with_body(body)
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("bytes exceeds budget of 5500", res.stdout)
+
+    def test_reference_over_line_budget_fails(self):
+        self._write("skills/demo-skill/references/long.md", "".join(f"line {i}\n" for i in range(111)))
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("references/long.md: 111 lines exceeds budget of 110", res.stdout)
+
+    def test_reference_at_line_budget_passes(self):
+        self._write("skills/demo-skill/references/limit.md", "".join(f"line {i}\n" for i in range(110)))
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_auto_invocable_description_over_220_chars_fails(self):
+        self._skill_with_body("Body\n", description="a" * 221)
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("auto-invocable `description` is 221 chars (max 220", res.stdout)
+
+    def test_auto_invocable_description_at_220_chars_passes(self):
+        self._skill_with_body("Body\n", description="a" * 220)
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_manual_only_skill_exempt_from_220_description_check(self):
+        self._skill_with_body(
+            "Body\n",
+            description="a" * 300,
+            extra="disable-model-invocation: true\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_manual_only_skill_still_capped_at_1024_chars(self):
+        self._skill_with_body(
+            "Body\n",
+            description="a" * 1025,
+            extra="disable-model-invocation: true\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("is 1025 chars (max 1024)", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 ---
 name: service-exposure-review
-description: Code-first review of Kubernetes ingress, network policy, and Spring Security endpoint exposure. Use when a ticket or PR proposes removing an ingress, adding a loopback/admin port, restricting endpoints to port-forward only, or asking whether extra security config is needed. Not for runtime pod or log debugging (k8s-kubectl).
+description: Code-first review of ingress, network policy, and Spring Security endpoint exposure. Use when a PR removes an ingress, adds an admin port, or limits endpoints to port-forward. Not for pod debugging (k8s-kubectl).
 compatibility: Optional kubectl for read-only live cluster verification.
 ---
 

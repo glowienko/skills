@@ -205,7 +205,7 @@ All 18 skills can be invoked via `/glow:<skill>` in Claude Code, discovered auto
 
 | Skill | What it does |
 |---|---|
-| [`/glow:jvm-spring-backend`](skills/jvm-spring-backend/SKILL.md) | House rules for Java, Kotlin &amp; Spring Boot (hexagonal/DDD, rich domain model, deep modules, FP/immutability, testing, Context7 doc/property verification) + on-demand `kotlin.md`, `java.md`, `spring-boot.md`, `ddd.md`, `package-restructure.md` references and `kotlin-gems.md`/`java-gems.md` examples. |
+| [`/glow:jvm-spring-backend`](skills/jvm-spring-backend/SKILL.md) | House rules for Java, Kotlin &amp; Spring Boot (hexagonal/DDD, rich domain model, deep modules, FP/immutability, testing, Context7 doc/property verification) + on-demand `kotlin.md`, `java.md`, `spring-boot.md`, `ddd.md` references. |
 | [`/glow:jvm-implement`](skills/jvm-implement/SKILL.md) | Java, Kotlin, or mixed Maven/Gradle outside-in Red → Green workflow with eager verification ladder, deterministic proof gates (`test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, `static-gate.py`), adversarial self-audit, and bounded fresh-context `jvm-reviewer` loop (max 2 rounds). |
 | [`/glow:handover-to-review`](skills/handover-to-review/SKILL.md) | Generates a copy-pasteable Empirical Review Brief (acceptance spec, concrete risk hypotheses, empirical-proof rules, scope boundary) for a separate `/glow:jvm-review` or inline PR review session. |
 | [`/glow:jvm-review`](skills/jvm-review/SKILL.md) | Local diff or remote GitHub PR review for JVM repos with invariant/static/test gates, executable-proof checks, and hunk-validated inline PR comments (`pr-review.py`). |
