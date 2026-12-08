@@ -10,7 +10,7 @@ Read-only inspection via standard `kubectl` contexts. Helpers in `scripts/` run 
 
 ## Context selection
 
-Switch before running scripts (`kubectl config get-contexts`, `kubectl config use-context <name>`). Every script also honors `K8S_CTX=<context>`; pin it when one task reads several clusters or another session may switch the global context.
+Confirm `kubectl config current-context` before running scripts (switch with `get-contexts` / `use-context <name>`). Scripts also honor `K8S_CTX=<context>`; pin it when reading several clusters or another session may switch context.
 
 ## Verify a deploy
 
@@ -34,10 +34,10 @@ Report script output lines as evidence, not just a summary.
 
 ## Exposure review pitfalls
 
-Check application mappings and Spring Security config, Helm values/templates, then read-only cluster state.
+Check app mappings and Spring Security config, Helm values/templates, then read-only cluster state; done when verdict cites file/cluster evidence.
 
 - **Ingress removal**: base values can keep `ingress.enabled: true` after you comment out `hosts`; set it `false` explicitly.
-- **Port-forward bypass**: `kubectl port-forward` reaches the pod over loopback, so network policies never see it; only `pods/portforward` RBAC plus app auth/scopes gate it.
+- **Port-forward bypass**: `kubectl port-forward` hits loopback, bypassing `CiliumNetworkPolicy`; only `pods/portforward` RBAC plus app auth/scopes gate it.
 - **Admin or integration**: before moving an endpoint to a loopback-only connector, search for in-cluster and scheduled callers; another service's job on that path makes it an integration endpoint.
 - Removing the Ingress is usually the whole fix; add a connector only when no caller exists and scope plus policy cannot gate the endpoint.
 

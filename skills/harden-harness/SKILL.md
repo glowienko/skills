@@ -11,7 +11,7 @@ Turn failures and session friction into permanent mechanical guardrails or durab
 
 Choose the entry mode: **Mode A (correct)** when you have a concrete bug, review finding, or repeated agent mistake; **Mode B (reflect)** to mine the current session for durable learnings.
 
-## Mechanical guardrail ladder
+## Mechanical guardrail ladder (Mode A)
 
 Pick the highest feasible rung that catches the failure class mechanically:
 
@@ -27,6 +27,6 @@ When graduating a rule to a deterministic gate, delete the redundant prose from 
 
 ## Durability filter (Mode B)
 
-Keep a candidate only if **all three** hold: still true in > 6 months, not derivable from code or `git log`, and changes future behavior. Route every survivor to exactly one home: repeatable defect → Mode A; skill step, command, or pitfall → patch that `SKILL.md` (prune stale lines to stay `<= 120`); repo-specific non-derivable contract → `maintain-agent-docs`.
+Keep a candidate only if **all three** hold: still true in > 6 months, not derivable from code or `git log`, and changes future behavior. Route every survivor to exactly one home: repeatable defect → Mode A; skill step, command, or pitfall → patch that `SKILL.md` (prune stale lines to stay `<= 120`); repo-specific non-derivable contract → `maintain-agent-docs` (read its `SKILL.md` directly if model-invocation is disabled).
 
 Done when every routed edit passes the repo's test/lint suite (e.g. `./tests/run-all.sh`) and you emitted `Learning | Destination | Change | Verification`.

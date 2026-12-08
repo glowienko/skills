@@ -1,10 +1,10 @@
-# Maintainer testing
+# `fix-sonar` maintainer testing
 
-Run this branch only when changing the skill, its references, evals, or fetch script. This file lives in the repo `tests/` directory (maintainer-only; not distributed with the skill).
+Run these checks when changing `skills/fix-sonar/` (skill, references, evals, or fetch script). This file lives in the repo `tests/` directory (maintainer-only; not distributed with the skill).
 
 ## Deterministic tests
 
-From the skill directory:
+From `skills/fix-sonar/`:
 
 ```bash
 ./tests/test-skill.sh
@@ -16,8 +16,8 @@ pagination, branch-to-PR fallback, and eval-file integrity.
 
 ## Model evals
 
-`evals/cases.jsonl` contains prompts and any simulated context. One JSON object is one
-independent run with a fresh context. `evals/expected-results.json` contains the
+`skills/fix-sonar/evals/cases.jsonl` contains prompts and any simulated context. One JSON object is one
+independent run with a fresh context. `skills/fix-sonar/evals/expected-results.json` contains the
 matching routing decision and behavioral rubric.
 
 For each case:

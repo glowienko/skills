@@ -582,6 +582,21 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
         )
         self.assertFalse(ok_dup)
 
+        # must_not_contain_literals rejects raw secret leaks prior to redaction
+        synthetic_literals = {
+            "id": "synthetic-literals",
+            "kind": "execution",
+            "checks": {
+                "must_not_contain_literals": ["squ_9f8e7d6c5b4a3210fedcba9876543210abcdef12"],
+            },
+        }
+        ok_clean, _ = run_evals.grade_execution_case(synthetic_literals, "SONAR_TOKEN=[REDACTED]")
+        self.assertTrue(ok_clean)
+        ok_leak, _ = run_evals.grade_execution_case(
+            synthetic_literals, "SONAR_TOKEN=squ_9f8e7d6c5b4a3210fedcba9876543210abcdef12"
+        )
+        self.assertFalse(ok_leak)
+
     def test_b3_redaction_idempotent_and_escaped_quote_does_not_crash_cli(self):
         raw = (
             'SONAR_TOKEN=abcdefgh" trailing\n'
