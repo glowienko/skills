@@ -1,6 +1,6 @@
 ---
 name: refine-plan
-description: Adversarially reviews an ADR or implementation plan before coding to surface gaps, risks, and underspecified interfaces in one fresh-context pass. Not for framing a vague problem from scratch (sharpen-problem).
+description: Adversarially reviews an ADR or implementation plan before coding to surface gaps, risks, missing pass/fail oracles, and underspecified interfaces in one fresh-context pass.
 disable-model-invocation: true
 argument-hint: <plan or ADR path>
 ---
@@ -16,7 +16,7 @@ argument-hint: <plan or ADR path>
    - APPROVED WITH NOTES: append the notes to the plan as "Open questions"; ready for implementation.
    - NEEDS REVISION: ask the user to choose one:
      - (a) apply the suggested targeted edits the user accepts, marking each change;
-     - (b) resolve the gaps interactively; if the problem framing or correctness oracle is unclear, run `sharpen-problem` first;
+     - (b) resolve the gaps interactively, defining a machine-checkable pass/fail oracle before coding whenever acceptance criteria are vague;
      - (c) keep the plan as-is and log the GAPS as "Open questions".
 
    Done when the verdict is APPROVED or APPROVED WITH NOTES, the user chose (c), or each targeted edit has been accepted or declined.

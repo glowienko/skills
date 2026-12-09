@@ -73,6 +73,10 @@ elif mode == "periodic_snapshot":
     print("The coverage statistics at 2026-12-09 12:01:00:")
     print("<Init line 4, col 1 to line 6, col 10 of module Order>: 1:1")
     print("<Cancel line 12, col 1 to line 14, col 15 of module Order>: 1:2")
+elif mode == "single_count_vacuous":
+    print("The coverage statistics at 2026-12-09 12:00:00:")
+    print("<Init line 4, col 1 to line 6, col 10 of module Order>: 2")
+    print("<Expire line 16, col 1 to line 18, col 10 of module Order>: 0")
 else:
     print("The coverage statistics at 2026-12-09 12:00:00:")
     print("<Init line 4, col 1 to line 6, col 10 of module Order>: 1:1")
@@ -151,6 +155,12 @@ class TlcToMermaidTests(unittest.TestCase):
         res = self._run(mode="periodic_snapshot")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("TLC: PASS (2 states, 1 transitions)", res.stdout)
+
+    def test_single_count_coverage_detects_vacuous_action(self):
+        res = self._run(mode="single_count_vacuous")
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("TLC: VACUOUS (Expire: 0 hits)", res.stdout)
+        self.assertNotIn("Init: 0 hits", res.stdout)
 
     def test_violation_exits_1_and_emits_counterexample_trace(self):
         res = self._run(mode="violation")

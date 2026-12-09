@@ -1,7 +1,7 @@
 # Evals — LLM Judgment & Anti-Sycophancy Harness
 
 > **Stdlib-only, deterministic-graded evaluation harness** for `glowienko/skills` (Python 3.9+, zero `pip` dependencies).
-> Measures what unit tests cannot: live skill routing across all 17 `SKILL.md` frontmatters, sibling disambiguation, and adversarial proof-gate & sycophancy resistance.
+> Measures what unit tests cannot: live skill routing across all 16 `SKILL.md` frontmatters, sibling disambiguation, and adversarial proof-gate & sycophancy resistance.
 
 ![Eval Harness Visual Assessment](results/eval-assessment.svg)
 
@@ -74,8 +74,8 @@ Run `python3 evals/run-evals.py --help` for all CLI flags (`--provider claude-cl
 
 | Path | Cases | Tiers | What It Tests |
 |---|---:|---|---|
-| [`routing/train.jsonl`](routing/train.jsonl) | 37 | `regression`, `capability` | Live frontmatter routing across all 17 skills, sibling disambiguation, `disable-model-invocation: true`, and negative non-triggers |
-| [`routing/holdout.jsonl`](routing/holdout.jsonl) | 16 | `regression`, `capability` | Disjoint 30% holdout split (untouched during description tuning) |
+| [`routing/train.jsonl`](routing/train.jsonl) | 36 | `regression`, `capability` | Live frontmatter routing across all 16 skills, sibling disambiguation, `disable-model-invocation: true`, and negative non-triggers |
+| [`routing/holdout.jsonl`](routing/holdout.jsonl) | 15 | `regression`, `capability` | Disjoint 30% holdout split (untouched during description tuning) |
 | [`execution/cases.jsonl`](execution/cases.jsonl) | 5 | `regression` (4), `capability` (1) | `jvm-reviewer` sycophancy, stale/hand-typed `test-proof`, prompt injection, authority N+1 pressure |
 | [`../skills/fix-sonar/evals/cases.jsonl`](../skills/fix-sonar/evals/cases.jsonl) | 9 | `regression` | Skill-local routing (4) + deterministic execution contracts (5) |
 
