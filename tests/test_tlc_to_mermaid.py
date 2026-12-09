@@ -16,6 +16,10 @@ FAKE_TLC = """#!/usr/bin/env python3
 import os, sys
 
 args = sys.argv[1:]
+args_log = os.environ.get("FAKE_TLC_ARGS_LOG")
+if args_log:
+    with open(args_log, "w", encoding="utf-8") as f:
+        f.write("\\n".join(args) + "\\n")
 dot_out = None
 for i, a in enumerate(args):
     if a == "-dump" and i + 2 < len(args) and args[i + 1] == "dot":
@@ -46,9 +50,33 @@ if mode == "violation":
     print("State 2: <Decrement line 10>")
     print("/\\\\ state = \\"ERR\\"")
     print("/\\\\ count = -1")
+    print("The coverage statistics at 2026-12-09 12:00:00:")
+    print("<Init line 4, col 1 to line 6, col 10 of module Order>: 1:1")
+    print("<Finish line 8, col 1 to line 10, col 12 of module Order>: 0:0")
     sys.exit(12)
 
 print("Model checking completed. No error has been found.")
+if mode == "vacuous":
+    print("The coverage statistics at 2026-12-09 12:00:00:")
+    print("<Init line 4, col 1 to line 6, col 10 of module Order>: 1:1")
+    print("  |line 5, col 5 to line 5, col 12 of module Order: 1")
+    print("<Finish line 8, col 1 to line 10, col 12 of module Order>: 1:1")
+    print("<Cancel line 12, col 1 to line 14, col 15 of module Order>: 0:0")
+elif mode == "revisit_only":
+    print("The coverage statistics at 2026-12-09 12:00:00:")
+    print("<Init line 4, col 1 to line 6, col 10 of module Order>: 1:1")
+    print("<IdempotentRetry line 8, col 1 to line 10, col 12 of module Order>: 0:3")
+elif mode == "periodic_snapshot":
+    print("The coverage statistics at 2026-12-09 12:00:00:")
+    print("<Init line 4, col 1 to line 6, col 10 of module Order>: 1:1")
+    print("<Cancel line 12, col 1 to line 14, col 15 of module Order>: 0:0")
+    print("The coverage statistics at 2026-12-09 12:01:00:")
+    print("<Init line 4, col 1 to line 6, col 10 of module Order>: 1:1")
+    print("<Cancel line 12, col 1 to line 14, col 15 of module Order>: 1:2")
+else:
+    print("The coverage statistics at 2026-12-09 12:00:00:")
+    print("<Init line 4, col 1 to line 6, col 10 of module Order>: 1:1")
+    print("<Finish line 8, col 1 to line 10, col 12 of module Order>: 1:1")
 sys.exit(0)
 """
 
@@ -71,9 +99,11 @@ class TlcToMermaidTests(unittest.TestCase):
         env = dict(os.environ)
         env.pop("TLC_CMD", None)
         env.pop("TLA2TOOLS_JAR", None)
+        self.args_log = self.tmp / "tlc-args.log"
         if include_tlc:
             env["TLC_CMD"] = str(self.fake_tlc)
             env["FAKE_TLC_MODE"] = mode
+            env["FAKE_TLC_ARGS_LOG"] = str(self.args_log)
         else:
             env["PATH"] = "/usr/bin:/bin"
         return subprocess.run(
@@ -90,6 +120,36 @@ class TlcToMermaidTests(unittest.TestCase):
         self.assertIn("stateDiagram-v2", res.stdout)
         self.assertIn("[*] --> S1", res.stdout)
         self.assertIn("S1 --> S2 : Finish", res.stdout)
+        self.assertIn("TLC: PASS (2 states, 1 transitions)", res.stdout)
+        logged = self.args_log.read_text(encoding="utf-8").splitlines()
+        self.assertIn("-coverage", logged)
+        idx = logged.index("-coverage")
+        self.assertEqual(logged[idx + 1], "1")
+
+    def test_vacuous_action_exits_1(self):
+        out_md = self.tmp / "vacuous.md"
+        res = self._run("--out", str(out_md), mode="vacuous")
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("TLC: VACUOUS (Cancel: 0 hits)", res.stdout)
+        self.assertNotIn("TLC: PASS", res.stdout)
+        self.assertTrue(out_md.is_file())
+        self.assertIn("TLC: VACUOUS (Cancel: 0 hits)", out_md.read_text(encoding="utf-8"))
+
+    def test_allow_uncovered_opts_out_of_coverage_gate(self):
+        res = self._run("--allow-uncovered", mode="vacuous")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("TLC: PASS (2 states, 1 transitions)", res.stdout)
+        logged = self.args_log.read_text(encoding="utf-8").splitlines()
+        self.assertNotIn("-coverage", logged)
+
+    def test_revisit_only_action_with_nonzero_generated_passes(self):
+        res = self._run(mode="revisit_only")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("TLC: PASS (2 states, 1 transitions)", res.stdout)
+
+    def test_periodic_coverage_uses_final_snapshot(self):
+        res = self._run(mode="periodic_snapshot")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("TLC: PASS (2 states, 1 transitions)", res.stdout)
 
     def test_violation_exits_1_and_emits_counterexample_trace(self):
