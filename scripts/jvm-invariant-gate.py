@@ -26,8 +26,12 @@ via multiset diffing, matching static-gate.py):
  13. bigdecimal-double-ctor    BigDecimal(<float/double literal>) in prod Java/Kotlin
                                (binary-rounded value instead of the exact decimal)
 
+Diff-scoped WARNINGs in src/test/ (never fail the gate by themselves):
+ 14. dirties-context-in-test   New @DirtiesContext (destroys the Spring TestContext cache)
+ 15. thread-sleep-in-test      New Thread.sleep( (use Awaitility or runTest instead)
+
 Exit codes:
-  0  PASS (0 new blockers)
+  0  PASS (0 new blockers; warnings may be present)
   1  FAIL (>= 1 new blockers)
   2  ERROR (git error or invalid arguments)
 """
@@ -105,6 +109,9 @@ BIGDECIMAL_FLOAT_CTOR_RE = re.compile(
     + FLOAT_LITERAL_PATTERN
     + r")\s*\)"
 )
+DIRTIES_CONTEXT_RE = re.compile(r"@(?:org\.springframework\.test\.annotation\.)?DirtiesContext\b")
+THREAD_SLEEP_RE = re.compile(r"\bThread\s*\.\s*sleep\s*\(")
+WARNING_RULES = {"dirties-context-in-test", "thread-sleep-in-test"}
 NEW_DECL_LINE_RE = re.compile(
     r"(?:(?:public|private|protected|internal|override|open|final|abstract|sealed|data|value|inline|suspend|companion)\s+)*"
     r"(?:fun|val|var|class|interface|object|typealias|constructor|init)\b"
@@ -427,6 +434,11 @@ def is_test_path(rel_path: str) -> bool:
     )
 
 
+def is_src_test_path(rel_path: str) -> bool:
+    parts = Path(rel_path).parts
+    return any(parts[i : i + 2] == ("src", "test") for i in range(len(parts) - 1))
+
+
 def is_domain_path(rel_path: str) -> bool:
     p = Path(rel_path)
     return "domain" in p.parts and not is_test_path(rel_path)
@@ -640,6 +652,25 @@ def scan_jvm_file(
     if not test_file:
         out.extend(scan_bigdecimal_float_ctor(strip_comments_and_strings(content)))
 
+    # 14-15. Fast Spring test-loop hygiene, restricted to conventional src/test/ sources.
+    if is_src_test_path(rel_path):
+        test_code = strip_comments_and_strings(content)
+        for pattern, rule, message in (
+            (
+                DIRTIES_CONTEXT_RE,
+                "dirties-context-in-test",
+                "@DirtiesContext destroys the Spring TestContext cache; isolate the stateful test or fix the state leak",
+            ),
+            (
+                THREAD_SLEEP_RE,
+                "thread-sleep-in-test",
+                "Thread.sleep() slows and destabilizes tests; use Awaitility for external async boundaries or runTest for coroutines",
+            ),
+        ):
+            for match in pattern.finditer(test_code):
+                lineno = test_code.count("\n", 0, match.start()) + 1
+                out.append((lineno, rule, message))
+
     return out
 
 
@@ -684,17 +715,18 @@ def main() -> int:
         return 2
 
     boot_major = detect_spring_boot_major(Path(root), args.boot_version)
-    report: list[str] = []
+    blocker_report: list[str] = []
+    warning_report: list[str] = []
 
     # Rule 5: Edited migrations already present at --base
     for cur_path, (status, base_path) in sorted(changed.items()):
         if status.startswith(("M", "R")) and (is_immutable_migration(base_path) or is_immutable_migration(cur_path)):
             if read_at_base(args.base, base_path) is not None:
-                report.append(
+                blocker_report.append(
                     f"{cur_path}:1: BLOCKER [edited-migration]: existing migration `{base_path}` was modified; add a new migration instead"
                 )
 
-    # Rules 1-4 and 6 on changed + untracked Java/Kotlin files (multiset diff against --base)
+    # Source-scanned rules on changed + untracked Java/Kotlin files (multiset diff against --base)
     all_jvm = sorted(p for p in (set(changed) | untracked) if Path(p).suffix in JVM_EXTS and os.path.isfile(p))
     for cur_path in all_jvm:
         cur_text = Path(cur_path).read_text(encoding="utf-8", errors="replace")
@@ -719,12 +751,18 @@ def main() -> int:
             if fresh <= 0:
                 continue
             for line in sorted(lines)[-fresh:]:
-                report.append(f"{cur_path}:{line}: BLOCKER [{rule}]: {msg}")
+                severity = "WARNING" if rule in WARNING_RULES else "BLOCKER"
+                target = warning_report if rule in WARNING_RULES else blocker_report
+                target.append(f"{cur_path}:{line}: {severity} [{rule}]: {msg}")
 
+    report = blocker_report + warning_report
     if report:
         print("\n".join(report))
-    print(f"JVM-INVARIANTS: {'FAIL' if report else 'PASS'} ({len(report)} blockers)")
-    return 1 if report else 0
+    summary = f"JVM-INVARIANTS: {'FAIL' if blocker_report else 'PASS'} ({len(blocker_report)} blockers)"
+    if warning_report:
+        summary += f" ({len(warning_report)} warnings)"
+    print(summary)
+    return 1 if blocker_report else 0
 
 
 if __name__ == "__main__":

@@ -49,6 +49,7 @@ test('install --group verify installs formal-verify (with tlc-to-mermaid), creat
     assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'formal-verify', 'SKILL.md')));
     assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'formal-verify', 'scripts', 'tlc-to-mermaid.py')));
     assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'create-service-verifier', 'SKILL.md')));
+    assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'create-service-verifier', 'scripts', 'scaffold-arch-test.py')));
     assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'scripts', 'verify-drift.sh')));
   } finally {
     fs.rmSync(home, { recursive: true, force: true });

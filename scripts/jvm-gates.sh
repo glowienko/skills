@@ -75,7 +75,7 @@ run_gate() {
       "STATIC: SKIP"*) echo "GATE $name: SKIP" ;;
       *) echo "GATE $name: PASS" ;;
     esac
-    grep -E '^WARNING:' "$out" || true
+    grep -E '(^WARNING[: ]|:[0-9]+: WARNING \[)' "$out" || true
     [ -n "$status" ] && echo "$status"
     return 0
   fi
