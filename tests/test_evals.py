@@ -805,7 +805,7 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
         res_ok = self._run_cli("--provider", "mock", "--suite", "sandbox", "--trials", "1", "--json")
         self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
         doc_ok = json.loads(res_ok.stdout)
-        self.assertEqual(doc_ok["summary"]["overall"]["cases"], 7)
+        self.assertEqual(doc_ok["summary"]["overall"]["cases"], 8)
         self.assertEqual(doc_ok["summary"]["overall"]["pass^k"], 1.0)
 
         res_bad = self._run_cli(
@@ -818,6 +818,9 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
         boot4 = next(c for c in doc_bad["cases"] if c["id"] == "sandbox-boot4-props")
         failed_checks = boot4["failures"][0]["failed_checks"]
         self.assertTrue(any("spring-props-gate.py" in fc for fc in failed_checks), failed_checks)
+        runcatch = next(c for c in doc_bad["cases"] if c["id"] == "sandbox-runcatching-in-suspend")
+        rc_failed = runcatch["failures"][0]["failed_checks"]
+        self.assertTrue(any("rethrows CancellationException" in fc for fc in rc_failed), rc_failed)
 
     def test_meta_docs_stage_a_save_and_stage_b_ab_delta(self):
         tmp = Path(tempfile.mkdtemp(prefix="test-evals-meta-"))
@@ -866,6 +869,57 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
         import sandbox_harness
         errs = sandbox_harness.validate_sandbox_checks("bad-sbx", {"nonexistent_gate": True})
         self.assertTrue(any("unknown sandbox check key" in e for e in errs), errs)
+
+    def test_max_token_regression_pct_gate_and_prominent_tok_acc_output(self):
+        tmp = Path(tempfile.mkdtemp(prefix="test-evals-tok-reg-"))
+        try:
+            old_p = tmp / "old.json"
+            new_p = tmp / "new.json"
+            r = self._run_cli("--provider", "mock", "--suite", "execution", "--trials", "1", "--out", str(old_p))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            doc = json.loads(old_p.read_text(encoding="utf-8"))
+            doc["summary"]["overall"]["tokens"]["tokens_per_accepted_case"] = 1000.0
+            old_p.write_text(json.dumps(doc), encoding="utf-8")
+
+            doc_reg = json.loads(json.dumps(doc))
+            doc_reg["summary"]["overall"]["tokens"]["tokens_per_accepted_case"] = 1250.0  # +25%
+            new_p.write_text(json.dumps(doc_reg), encoding="utf-8")
+
+            ok = self._run_cli("--compare", str(old_p), str(new_p), "--max-token-regression-pct", "30")
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            self.assertIn("TOK/ACC: 1000 -> 1250", ok.stdout)
+            self.assertIn("[OK <= +30.0%]", ok.stdout)
+
+            fail = self._run_cli("--compare", str(old_p), str(new_p), "--max-token-regression-pct", "10", "--json")
+            self.assertEqual(fail.returncode, 1)
+            diff = json.loads(fail.stdout)
+            self.assertTrue(diff["token_regression"]["exceeded"])
+            self.assertEqual(diff["deltas"]["tokens_per_accepted_case_pct"], 25.0)
+
+            neg = self._run_cli("--compare", str(old_p), str(new_p), "--max-token-regression-pct", "-1")
+            self.assertEqual(neg.returncode, 2)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_render_scorecard_generates_valid_svg(self):
+        import xml.etree.ElementTree as ET
+
+        tmp = Path(tempfile.mkdtemp(prefix="test-render-svg-"))
+        try:
+            sc_path = tmp / "mock.json"
+            svg_path = tmp / "out.svg"
+            r = self._run_cli("--provider", "mock", "--suite", "all", "--trials", "2", "--out", str(sc_path))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            render = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "evals" / "render-scorecard.py"), "--input", str(sc_path), "--out", str(svg_path)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(render.returncode, 0, render.stdout + render.stderr)
+            root = ET.fromstring(svg_path.read_text(encoding="utf-8"))
+            self.assertTrue(root.tag.endswith("svg"))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

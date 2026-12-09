@@ -700,34 +700,74 @@ def read_at_base(base: str, path: str) -> str | None:
     return r.stdout if r.returncode == 0 else None
 
 
+def _normalize_target_file(raw: str, root: Path) -> str:
+    p = Path(raw)
+    if not p.is_absolute():
+        p = (Path.cwd() / p).resolve()
+    else:
+        p = p.resolve()
+    try:
+        return p.relative_to(root).as_posix()
+    except ValueError:
+        return str(p)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--base", required=True, help="Git ref to diff against (e.g. main, HEAD, merge-base)")
+    ap.add_argument("--base", default=None, help="Git ref to diff against (e.g. main, HEAD, merge-base)")
+    ap.add_argument("--file", action="append", default=[], help="Specific file(s) to check (instead of all changed files)")
     ap.add_argument("--boot-version", default=None, help="Override detected Spring Boot version (e.g. 3.4.2)")
     args = ap.parse_args()
 
+    if not args.base and not args.file:
+        ap.error("one of --base or --file is required")
+
+    changed: dict[str, tuple[str, str]] = {}
+    untracked: set[str] = set()
     try:
-        root = git("rev-parse", "--show-toplevel").strip()
-        os.chdir(root)
-        changed, untracked = changed_files(args.base)
+        if args.base:
+            root = git("rev-parse", "--show-toplevel").strip()
+            os.chdir(root)
+            changed, untracked = changed_files(args.base)
+        else:
+            r = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+            root = r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else str(Path.cwd())
+            os.chdir(root)
     except subprocess.CalledProcessError as exc:
         print(f"ERROR: {exc.stderr.strip() or exc}", file=sys.stderr)
         return 2
 
-    boot_major = detect_spring_boot_major(Path(root), args.boot_version)
+    root_path = Path(root).resolve()
+    boot_major = detect_spring_boot_major(root_path, args.boot_version)
     blocker_report: list[str] = []
     warning_report: list[str] = []
 
-    # Rule 5: Edited migrations already present at --base
-    for cur_path, (status, base_path) in sorted(changed.items()):
-        if status.startswith(("M", "R")) and (is_immutable_migration(base_path) or is_immutable_migration(cur_path)):
-            if read_at_base(args.base, base_path) is not None:
-                blocker_report.append(
-                    f"{cur_path}:1: BLOCKER [edited-migration]: existing migration `{base_path}` was modified; add a new migration instead"
-                )
+    if args.file:
+        target_files = [_normalize_target_file(f, root_path) for f in args.file]
+        target_set = set(target_files)
+        # Rule 5: Edited migrations already present at --base (scoped to --file)
+        if args.base:
+            for cur_path, (status, base_path) in sorted(changed.items()):
+                if cur_path in target_set and status.startswith(("M", "R")) and (
+                    is_immutable_migration(base_path) or is_immutable_migration(cur_path)
+                ):
+                    if read_at_base(args.base, base_path) is not None:
+                        blocker_report.append(
+                            f"{cur_path}:1: BLOCKER [edited-migration]: existing migration `{base_path}` was modified; add a new migration instead"
+                        )
+        all_jvm = sorted(p for p in target_set if Path(p).suffix in JVM_EXTS and os.path.isfile(p))
+    else:
+        # Rule 5: Edited migrations already present at --base
+        for cur_path, (status, base_path) in sorted(changed.items()):
+            if status.startswith(("M", "R")) and (is_immutable_migration(base_path) or is_immutable_migration(cur_path)):
+                if read_at_base(args.base, base_path) is not None:
+                    blocker_report.append(
+                        f"{cur_path}:1: BLOCKER [edited-migration]: existing migration `{base_path}` was modified; add a new migration instead"
+                    )
 
-    # Source-scanned rules on changed + untracked Java/Kotlin files (multiset diff against --base)
-    all_jvm = sorted(p for p in (set(changed) | untracked) if Path(p).suffix in JVM_EXTS and os.path.isfile(p))
+        # Source-scanned rules on changed + untracked Java/Kotlin files (multiset diff against --base)
+        all_jvm = sorted(p for p in (set(changed) | untracked) if Path(p).suffix in JVM_EXTS and os.path.isfile(p))
+
     for cur_path in all_jvm:
         cur_text = Path(cur_path).read_text(encoding="utf-8", errors="replace")
         cur_findings = scan_jvm_file(cur_path, cur_text, boot_major)
@@ -735,8 +775,8 @@ def main() -> int:
             continue
 
         base_counts: collections.Counter[tuple[str, str]] = collections.Counter()
-        if cur_path in changed:
-            _status, base_path = changed[cur_path]
+        if args.base:
+            base_path = changed[cur_path][1] if cur_path in changed else cur_path
             base_text = read_at_base(args.base, base_path)
             if base_text is not None:
                 for _line, rule, msg in scan_jvm_file(cur_path, base_text, boot_major):

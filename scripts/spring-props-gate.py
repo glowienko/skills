@@ -1079,22 +1079,54 @@ def base_file_text(base_ref: str, rel_path: str, repo_root: Path) -> str | None:
     return proc.stdout
 
 
+def _normalize_target_file(raw: str, repo_root: Path) -> str:
+    p = Path(raw)
+    if not p.is_absolute():
+        p = (Path.cwd() / p).resolve()
+    else:
+        p = p.resolve()
+    try:
+        return p.relative_to(repo_root).as_posix()
+    except ValueError:
+        return str(p)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Diff-scoped Spring Boot property verification gate.")
-    group = parser.add_mutually_exclusive_group(required=True)
+    group = parser.add_mutually_exclusive_group(required=False)
     group.add_argument("--base", help="Base git ref to diff against (only new issues block)")
     group.add_argument("--all", action="store_true", help="Scan all Spring config files in repo")
+    parser.add_argument("--file", action="append", default=[], help="Scan specific file(s) only")
     parser.add_argument("--repo-root", default=".", help="Repository root directory (default: .)")
     parser.add_argument("--metadata", action="append", default=[], help="Explicit metadata .json/.jar/dir path (repeatable)")
     parser.add_argument("--boot-version", default=None, help="Override detected Spring Boot version")
     parser.add_argument("--strict", action="store_true", help="Exit 2 if Spring config files changed but no metadata found")
     args = parser.parse_args()
 
+    if not args.all and not args.base and not args.file:
+        parser.error("one of --base, --all, or --file is required")
+    if args.all and args.file:
+        parser.error("--all cannot be combined with --file")
+
     repo_root = Path(args.repo_root).resolve()
 
     try:
         if args.all:
             cfg_files, jvm_files = all_target_files(repo_root)
+        elif args.file:
+            if args.base:
+                git("rev-parse", "--verify", f"{args.base}^{{commit}}", cwd=repo_root)
+            cfg_files = []
+            jvm_files = []
+            for raw in args.file:
+                rel = _normalize_target_file(raw, repo_root)
+                full = repo_root / rel
+                if not full.is_file():
+                    continue
+                if is_spring_config_file(rel):
+                    cfg_files.append(rel)
+                elif Path(rel).suffix in JVM_EXTS:
+                    jvm_files.append(rel)
         else:
             git("rev-parse", "--verify", f"{args.base}^{{commit}}", cwd=repo_root)
             cfg_files, jvm_files = changed_target_files(args.base, repo_root)
@@ -1147,7 +1179,7 @@ def main() -> int:
         cur_b, cur_w = scan_config_text(rel, cur_text, idx)
         if not cur_b and not cur_w:
             continue
-        if args.all:
+        if args.all or not args.base:
             _diff_collect(rel, cur_b, cur_w, [], [])
         else:
             old_text = base_file_text(args.base, rel, repo_root)
@@ -1162,7 +1194,7 @@ def main() -> int:
         cur_b, cur_w = scan_jvm_value_annotations(cur_text, idx)
         if not cur_b and not cur_w:
             continue
-        if args.all:
+        if args.all or not args.base:
             _diff_collect(rel, cur_b, cur_w, [], [])
         else:
             old_text = base_file_text(args.base, rel, repo_root)

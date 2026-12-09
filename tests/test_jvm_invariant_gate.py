@@ -603,6 +603,28 @@ class JvmInvariantGateTests(unittest.TestCase):
         self.assertIn("runTest", res.stdout)
         self.assertIn("JVM-INVARIANTS: PASS (0 blockers)", res.stdout)
 
+    def test_file_flag_scopes_to_single_file_only(self) -> None:
+        self._write(
+            "src/main/kotlin/com/acme/Bad.kt",
+            "class Bad {\n    @Transactional\n    private fun x() {}\n}\n",
+        )
+        self._write("src/main/kotlin/com/acme/Good.kt", "class Good { fun ok(): Int = 1 }\n")
+        res_good = subprocess.run(
+            [sys.executable, str(GATE), "--base", "HEAD", "--file", "src/main/kotlin/com/acme/Good.kt"],
+            cwd=str(self.repo),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_good.returncode, 0, res_good.stdout + res_good.stderr)
+        res_bad = subprocess.run(
+            [sys.executable, str(GATE), "--base", "HEAD", "--file", "src/main/kotlin/com/acme/Bad.kt"],
+            cwd=str(self.repo),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_bad.returncode, 1, res_bad.stdout + res_bad.stderr)
+        self.assertIn("transactional-on-private", res_bad.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

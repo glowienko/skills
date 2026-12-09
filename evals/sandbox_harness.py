@@ -807,6 +807,28 @@ def apply_mock_sandbox_patch(
         )
         return "Replaced BigDecimal(0.015) with BigDecimal.valueOf(0.015)."
 
+    if cid == "sandbox-runcatching-in-suspend":
+        dst = tmpdir / "src/main/kotlin/com/example/order/application/OrderNotificationService.kt"
+        dst.write_text(
+            "package com.example.order.application\n\n"
+            "import kotlin.coroutines.cancellation.CancellationException\n\n"
+            "class OrderNotificationService(\n"
+            "    private val sender: suspend (String) -> Unit,\n"
+            ") {\n"
+            "    suspend fun notifySafely(orderId: String): Result<Unit> =\n"
+            "        try {\n"
+            "            sender(orderId)\n"
+            "            Result.success(Unit)\n"
+            "        } catch (ce: CancellationException) {\n"
+            "            throw ce\n"
+            "        } catch (t: Throwable) {\n"
+            "            Result.failure(t)\n"
+            "        }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        return "Replaced runCatching in suspend fun with try/catch rethrowing CancellationException."
+
     if cid == "meta-setup-agent-docs":
         ref = Path(__file__).resolve().parent / "meta-docs" / "reference-agents.md"
         (tmpdir / "AGENTS.candidate.md").write_text(ref.read_text(encoding="utf-8"), encoding="utf-8")

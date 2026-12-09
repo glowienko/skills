@@ -478,6 +478,36 @@ class LintSkillsTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("is 1025 chars (max 1024)", res.stdout)
 
+    def test_hooks_validation_passes_and_catches_missing_script(self):
+        self._write(
+            "hooks/hooks.json",
+            json.dumps(
+                {
+                    "hooks": {
+                        "PostToolUse": [
+                            {
+                                "matcher": "Edit|Write",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/post.py"',
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                }
+            ),
+        )
+        self._write("hooks/post.py", "print('ok')\n")
+        ok = self._run()
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
+        (self.repo / "hooks" / "post.py").unlink()
+        bad = self._run()
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("missing referenced hook script `${CLAUDE_PLUGIN_ROOT}/hooks/post.py`", bad.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

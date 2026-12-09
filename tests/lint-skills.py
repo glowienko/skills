@@ -82,6 +82,52 @@ ARRAY_RE = re.compile(r":\s*\[(?P<items>[\s\S]*?)\]")
 QUOTED_STR_RE = re.compile(r"""['"]([A-Za-z0-9._-]+)['"]""")
 
 
+PLUGIN_HOOK_REF_RE = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}/([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)")
+
+
+def check_hooks(root: Path) -> list[str]:
+    """Validate plugin hooks config (hooks/hooks.json or .claude-plugin/hooks/hooks.json) when present."""
+    candidates = [p for p in (root / "hooks" / "hooks.json", root / ".claude-plugin" / "hooks" / "hooks.json") if p.is_file()]
+    if not candidates:
+        return []
+    if len(candidates) > 1:
+        return ["duplicate hooks manifests: keep only hooks/hooks.json or .claude-plugin/hooks/hooks.json"]
+
+    hooks_path = candidates[0]
+    rel = hooks_path.relative_to(root).as_posix()
+    try:
+        data = json.loads(hooks_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return [f"{rel}: invalid JSON: {exc}"]
+    if not isinstance(data, dict) or not isinstance(data.get("hooks"), dict) or not data["hooks"]:
+        return [f"{rel}: expected JSON object with non-empty `hooks` mapping"]
+
+    errors: list[str] = []
+    for event, groups in data["hooks"].items():
+        if not isinstance(groups, list) or not groups:
+            errors.append(f"{rel}: event `{event}` must be a non-empty list")
+            continue
+        for idx, group in enumerate(groups):
+            if not isinstance(group, dict) or not isinstance(group.get("hooks"), list) or not group["hooks"]:
+                errors.append(f"{rel}: `{event}[{idx}]` must contain a non-empty `hooks` list")
+                continue
+            for h_idx, hook in enumerate(group["hooks"]):
+                if not isinstance(hook, dict):
+                    errors.append(f"{rel}: `{event}[{idx}].hooks[{h_idx}]` must be an object")
+                    continue
+                if hook.get("type") != "command":
+                    errors.append(f"{rel}: `{event}[{idx}].hooks[{h_idx}]` unsupported type {hook.get('type')!r}")
+                cmd = hook.get("command")
+                if not isinstance(cmd, str) or not cmd.strip():
+                    errors.append(f"{rel}: `{event}[{idx}].hooks[{h_idx}]` missing non-empty `command`")
+                    continue
+                for m in PLUGIN_HOOK_REF_RE.finditer(cmd):
+                    target = root / m.group(1)
+                    if not target.is_file():
+                        errors.append(f"{rel}: missing referenced hook script `${{CLAUDE_PLUGIN_ROOT}}/{m.group(1)}`")
+    return errors
+
+
 def extract_cli_skills(cli_path: Path) -> tuple[set[str] | None, str | None]:
     if not cli_path.is_file():
         return None, f"missing {cli_path}"
@@ -372,6 +418,9 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
 
     # 5. Manifest version parity (SKILL.md files inherit the plugin version)
     errors.extend(check_manifest_versions(root))
+
+    # 6. Plugin hooks validation (when hooks/hooks.json is present)
+    errors.extend(check_hooks(root))
 
     return errors
 

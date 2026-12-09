@@ -268,6 +268,16 @@ npm test
 **Versioning:** `./scripts/bump-version.sh patch|minor|major` atomically updates `plugin.json`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, and `package.json`.
 CI enforces a SemVer bump on every PR, so `/plugin update glow@glowienko` picks up releases cleanly (bypass with the `no-version-bump` label for typo-only PRs).
 
+**Reusable CI Action:** drop into any JVM repo's GitHub workflow (zero pip/npm installs, zero LLM cost):
+
+```yaml
+- uses: actions/checkout@v4
+  with: { fetch-depth: 0 }
+- run: ./mvnw test
+- uses: glowienko/skills/actions/jvm-gates@master
+  with: { run-static: "true", run-drift: "true" }
+```
+
 ### Tier 1 &amp; Tier 2 LLM judgment evals
 
 The stdlib-only runner ([`evals/run-evals.py`](evals/run-evals.py), Python 3.9+, zero `pip` deps) supports `hermes-cli`, `claude-cli`, and offline `mock` providers, computing `pass@k`, `pass^k`, routing `TPR`/`TNR`/confusion pairs, prompt-cache hit ratio, tokens per accepted case, and scorecard diffs (`--compare`):

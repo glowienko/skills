@@ -673,6 +673,21 @@ class SpringPropsGateTests(unittest.TestCase):
         self.assertIn("[actuator-unsafe-exposure]", proc.stdout)
         self.assertIn("sensitive endpoint `env`", proc.stdout)
 
+    def test_file_flag_checks_only_target_file(self) -> None:
+        res_dir = self.repo / "src" / "main" / "resources"
+        res_dir.mkdir(parents=True)
+        bad_yml = res_dir / "application.yml"
+        good_yml = res_dir / "application-prod.yml"
+        bad_yml.write_text("spring:\n  jpa:\n    open-in-view: true\n", encoding="utf-8")
+        good_yml.write_text("spring:\n  jpa:\n    open-in-view: false\n", encoding="utf-8")
+
+        ok = self.run_gate("--file", str(good_yml), "--metadata", str(self.meta_file))
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
+        fail = self.run_gate("--file", str(bad_yml), "--metadata", str(self.meta_file))
+        self.assertEqual(fail.returncode, 1, fail.stdout + fail.stderr)
+        self.assertIn("[open-in-view-enabled]", fail.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

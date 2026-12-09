@@ -1,0 +1,66 @@
+name: Glow JVM Gates
+description: >-
+  Run deterministic JVM verification gates (test-proof, jvm-invariant-gate,
+  spring-props-gate, static-gate, and verify-drift) with zero external
+  dependencies or LLM cost.
+
+inputs:
+  base-ref:
+    description: >-
+      Base git ref to diff against (default: origin/${{ github.base_ref }} on
+      pull requests, or HEAD~1 on push events).
+    required: false
+    default: ""
+  run-static:
+    description: Run static-gate.py when Kotlin files changed (true|false).
+    required: false
+    default: "true"
+  run-drift:
+    description: Run verify-drift.sh --all formal-model drift check (true|false).
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Run deterministic JVM gates
+      shell: bash
+      env:
+        ACTION_SCRIPTS: ${{ github.action_path }}/../../scripts
+        INPUT_BASE_REF: ${{ inputs.base-ref }}
+        GH_BASE_REF: ${{ github.base_ref }}
+        RUN_STATIC: ${{ inputs.run-static }}
+        RUN_DRIFT: ${{ inputs.run-drift }}
+      run: |
+        set -euo pipefail
+
+        BASE_REF="$INPUT_BASE_REF"
+        if [ -z "$BASE_REF" ] && [ -n "$GH_BASE_REF" ]; then
+          BASE_REF="origin/$GH_BASE_REF"
+          if ! git rev-parse --verify "${BASE_REF}^{commit}" >/dev/null 2>&1; then
+            git fetch --no-tags origin "+refs/heads/${GH_BASE_REF}:refs/remotes/origin/${GH_BASE_REF}" --depth=1
+          fi
+        fi
+        if [ -z "$BASE_REF" ]; then
+          if git rev-parse --verify "HEAD~1^{commit}" >/dev/null 2>&1; then
+            BASE_REF="HEAD~1"
+          else
+            BASE_REF="HEAD"
+          fi
+        fi
+
+        python3 "$ACTION_SCRIPTS/test-proof.py"
+        python3 "$ACTION_SCRIPTS/jvm-invariant-gate.py" --base "$BASE_REF"
+        python3 "$ACTION_SCRIPTS/spring-props-gate.py" --base "$BASE_REF"
+
+        if [ "$RUN_STATIC" = "true" ]; then
+          kotlin_changed="$(git diff --name-only "$BASE_REF" -- '*.kt' '*.kts')"
+          kotlin_untracked="$(git ls-files --others --exclude-standard -- '*.kt' '*.kts')"
+          if [ -n "$kotlin_changed" ] || [ -n "$kotlin_untracked" ]; then
+            python3 "$ACTION_SCRIPTS/static-gate.py" --base "$BASE_REF"
+          fi
+        fi
+
+        if [ "$RUN_DRIFT" = "true" ]; then
+          bash "$ACTION_SCRIPTS/verify-drift.sh" --all
+        fi
