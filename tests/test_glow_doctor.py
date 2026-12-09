@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Deterministic unit tests for skills/ask-glow/scripts/glow-doctor.py (fake PATH, no real tools)."""
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = REPO_ROOT / "skills" / "ask-glow" / "scripts" / "glow-doctor.py"
+CORE_TOOLS = ("git", "gh", "jq", "python3")
+
+
+class GlowDoctorTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="test-glow-doctor-"))
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _stub(self, *names: str) -> None:
+        for name in names:
+            path = self.bin / name
+            path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    def _run(self, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), *args],
+            capture_output=True,
+            text=True,
+            env={"PATH": str(self.bin), **(env or {})},
+        )
+
+    def test_all_core_tools_present_reports_nothing_missing(self):
+        self._stub(*CORE_TOOLS)
+        res = self._run("--repo", str(self.repo))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.splitlines(), ["stacks: core (detected)", "missing: none"])
+
+    def test_missing_required_tool_reports_only_that_tool(self):
+        self._stub("git", "jq", "python3")
+        res = self._run("--repo", str(self.repo))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(
+            res.stdout.splitlines(),
+            ["stacks: core (detected)", "missing: gh (core, required) -> brew install gh"],
+        )
+
+    def test_kotlin_stack_detected_from_deep_sources(self):
+        self._stub(*CORE_TOOLS)
+        deep = self.repo / "src" / "main" / "kotlin" / "com" / "example" / "order" / "domain" / "model"
+        deep.mkdir(parents=True)
+        (deep / "Order.kt").write_text("class Order\n", encoding="utf-8")
+
+        res = self._run("--repo", str(self.repo))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.splitlines()[0], "stacks: core, kotlin (detected)")
+        self.assertEqual(
+            res.stdout.splitlines()[1:],
+            [
+                "missing: detekt (kotlin, optional) -> brew install detekt",
+                "missing: ktlint (kotlin, optional) -> brew install ktlint",
+            ],
+        )
+
+    def test_noisy_directories_are_skipped(self):
+        self._stub(*CORE_TOOLS)
+        for noisy in ("node_modules", ".git", "build", "target"):
+            noisy_dir = self.repo / noisy / "pkg"
+            noisy_dir.mkdir(parents=True)
+            (noisy_dir / "Generated.kt").write_text("class Generated\n", encoding="utf-8")
+
+        res = self._run("--repo", str(self.repo))
+        self.assertEqual(res.stdout.splitlines(), ["stacks: core (detected)", "missing: none"])
+
+    def test_sources_beyond_the_depth_cap_are_ignored(self):
+        self._stub(*CORE_TOOLS)
+        deep = self.repo.joinpath(*[f"d{i}" for i in range(14)])
+        deep.mkdir(parents=True)
+        (deep / "Deep.kt").write_text("class Deep\n", encoding="utf-8")
+
+        res = self._run("--repo", str(self.repo))
+        self.assertEqual(res.stdout.splitlines(), ["stacks: core (detected)", "missing: none"])
+
+    def test_requested_stack_overrides_detection(self):
+        self._stub(*CORE_TOOLS)
+        (self.repo / "App.kt").write_text("class App\n", encoding="utf-8")
+
+        res = self._run("--repo", str(self.repo), "--stack", "k8s")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        lines = res.stdout.splitlines()
+        self.assertEqual(lines[0], "stacks: core, k8s (requested)")
+        self.assertEqual(
+            lines[1:],
+            [
+                "missing: kubectl (k8s, optional) -> brew install kubernetes-cli",
+                "missing: helm (k8s, optional) -> brew install helm",
+                "missing: yq (k8s, optional) -> brew install yq",
+            ],
+        )
+
+    def test_k8s_and_formal_stacks_detected_from_files(self):
+        self._stub(*CORE_TOOLS)
+        (self.repo / "Chart.yaml").write_text("name: orders\n", encoding="utf-8")
+        (self.repo / "specs").mkdir()
+        (self.repo / "specs" / "Lease.tla").write_text("---- MODULE Lease ----\n", encoding="utf-8")
+
+        res = self._run("--repo", str(self.repo))
+        self.assertEqual(res.stdout.splitlines()[0], "stacks: core, k8s, formal (detected)")
+        self.assertIn("missing: tlc (formal, optional) -> set TLC_CMD or TLA2TOOLS_JAR (TLA+ Toolbox)", res.stdout)
+
+    def test_tlc_environment_variable_satisfies_the_formal_stack(self):
+        self._stub(*CORE_TOOLS)
+        (self.repo / "Lease.tla").write_text("---- MODULE Lease ----\n", encoding="utf-8")
+
+        without = self._run("--repo", str(self.repo))
+        self.assertIn("missing: tlc (formal, optional)", without.stdout)
+
+        with_env = self._run("--repo", str(self.repo), env={"TLC_CMD": "/opt/tlc"})
+        self.assertEqual(with_env.stdout.splitlines(), ["stacks: core, formal (detected)", "missing: none"])
+
+    def test_unknown_stack_exits_2(self):
+        res = self._run("--repo", str(self.repo), "--stack", "rust")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("unknown stack(s) rust", res.stderr)
+        self.assertIn("core, kotlin, k8s, formal", res.stderr)
+
+    def test_missing_repo_exits_2(self):
+        res = self._run("--repo", str(self.tmp / "nope"))
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("repo directory not found", res.stderr)
+
+    def test_script_is_stdlib_only(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"^\s*(?:import|from)\s+yaml\b", source, re.MULTILINE))
+
+
+if __name__ == "__main__":
+    unittest.main()

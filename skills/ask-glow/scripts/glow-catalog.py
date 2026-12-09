@@ -5,10 +5,14 @@ glow-catalog.py: Compact one-line-per-skill index of sibling SKILL.md frontmatte
 Usage:
   glow-catalog.py [--skills-dir DIR]
   glow-catalog.py --skill <name> [--skills-dir DIR]
+  glow-catalog.py --route [<args>...] [--skills-dir DIR]
 
 Index line:  <name> [manual|auto] | <argument-hint> | <description>
 --skill:     prints the absolute path of that one skill's SKILL.md, so the agent
              reads exactly one file instead of the whole catalog.
+--route:     classifies the invocation arguments into `intent: pick | explain |
+             setup` and prints what that branch needs (the catalog index for
+             pick, one `skill_md:` path for explain, `stacks:` for setup).
 
 Frontmatter is parsed with the standard library only (no PyYAML). Skills are
 resolved from the directory that holds this skill's siblings, which is the same
@@ -16,7 +20,7 @@ relative location in a flat install (~/.agents/skills/ask-glow/scripts) and in a
 plugin or repo checkout (<root>/skills/ask-glow/scripts).
 
 Exit codes:
-  0  index printed, or --skill path resolved
+  0  index printed, --skill path resolved, or --route classified
   1  unknown skill, or no skill with a SKILL.md found
   2  usage error, or the resolved skills directory does not exist
 """
@@ -25,11 +29,30 @@ from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 BLOCK_SCALAR_RE = re.compile(r"^[|>][+-]?\d*$")
 NAME_PREFIX_RE = re.compile(r"^(?:/)?(?:glow:)?")
+TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._-]*")
+EXPLAIN_RE = re.compile(
+    r"\b(?:explain|walkthrough|walk me through|how do i use|how to use|how does|"
+    r"what does|what is|tell me about|guide me|show me)\b",
+    re.IGNORECASE,
+)
+SETUP_RE = re.compile(
+    r"\b(?:set[\s-]?up|doctor|prereq(?:uisite)?s?|missing tools?|cli tools?|check (?:my )?tools?)\b",
+    re.IGNORECASE,
+)
+STACK_HINTS: dict[str, tuple[str, ...]] = {
+    "kotlin": ("kotlin", "ktlint", "detekt", "kts"),
+    "k8s": ("k8s", "kubernetes", "kubectl", "helm", "argocd", "argo"),
+    "formal": ("formal", "tla", "tla+", "tlc"),
+}
+BARE_NAME_MAX_TOKENS = 3
+MAX_SUGGESTIONS = 5
+BUILD_WRAPPERS = ("./mvnw", "./gradlew")
 EMPTY_HINT = "-"
 
 
@@ -177,10 +200,97 @@ def normalize_skill_name(raw: str) -> str:
     return NAME_PREFIX_RE.sub("", raw.strip()).strip("/").strip().lower()
 
 
+def index_line(name: str, fields: dict[str, str]) -> str:
+    mode = "manual" if fields.get("disable-model-invocation", "").strip().lower() == "true" else "auto"
+    hint = one_line(fields.get("argument-hint", "")) or EMPTY_HINT
+    return f"{name} [{mode}] | {hint} | {one_line(fields.get('description', ''))}"
+
+
+def mentioned_skills(text: str, entries: list[tuple[str, Path, dict[str, str]]]) -> list[tuple[str, Path]]:
+    """Skills named in the text, in order of first mention."""
+    by_lower = {name.lower(): (name, skill_md) for name, skill_md, _fields in entries}
+    found: list[tuple[str, Path]] = []
+    for token in TOKEN_RE.findall(text):
+        hit = by_lower.get(token.lower())
+        if hit is not None and hit not in found:
+            found.append(hit)
+    return found
+
+
+def stack_hints(tokens: list[str]) -> list[str]:
+    lowered = {token.lower() for token in tokens}
+    return [stack for stack, hints in STACK_HINTS.items() if lowered & set(hints)]
+
+
+def nearest_note(text: str, tokens: list[str], entries: list[tuple[str, Path, dict[str, str]]]) -> str:
+    close = sorted(
+        {
+            name
+            for name, _md, _fields in entries
+            for token in tokens
+            if len(token) >= 4 and (token.lower() in name.lower() or name.lower() in token.lower())
+        }
+    )[:MAX_SUGGESTIONS]
+    suffix = f"; nearest: {', '.join(close)}" if close else ""
+    return f"no skill matches {one_line(text)!r}{suffix}"
+
+
+def current_branch(repo: Path) -> str:
+    """Branch name of the repo, including an unborn branch; `detached` or `unknown` otherwise."""
+    commands = (
+        ["git", "-C", str(repo), "branch", "--show-current"],
+        ["git", "-C", str(repo), "rev-parse", "--abbrev-ref", "HEAD"],
+    )
+    for command in commands:
+        try:
+            proc = subprocess.run(command, capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return "unknown"
+        name = proc.stdout.strip()
+        if proc.returncode == 0 and name:
+            return "detached" if name == "HEAD" else name
+    return "unknown"
+
+
+def repo_facts(repo: Path) -> list[str]:
+    """Branch and build wrapper of the repo the starter invocation must fit."""
+    build = next((wrapper for wrapper in BUILD_WRAPPERS if (repo / wrapper[2:]).is_file()), "none")
+    return [f"branch: {current_branch(repo)}", f"build: {build}"]
+
+
+def route(text: str, entries: list[tuple[str, Path, dict[str, str]]], repo: Path) -> tuple[str, list[str]]:
+    """Classify invocation arguments and render the lines that branch needs."""
+    text = text.strip()
+    tokens = TOKEN_RE.findall(text)
+    mentioned = mentioned_skills(text, entries)
+    explain_ish = bool(EXPLAIN_RE.search(text))
+    setup_ish = bool(SETUP_RE.search(text))
+
+    if mentioned and (explain_ish or (not setup_ish and len(tokens) <= BARE_NAME_MAX_TOKENS)):
+        lines = ["intent: explain", f"skill: {mentioned[0][0]}", f"skill_md: {mentioned[0][1]}"]
+        if len(mentioned) > 1:
+            lines.append(f"also: {', '.join(name for name, _md in mentioned[1:])}")
+        lines.extend(repo_facts(repo))
+        return "explain", lines
+
+    if setup_ish:
+        hints = stack_hints(tokens)
+        flags = " ".join(f"--stack {stack}" for stack in hints) if hints else "(none)"
+        return "setup", ["intent: setup", f"flags: {flags}"]
+
+    lines = ["intent: pick", f"catalog: {len(entries)} skills"]
+    if explain_ish:
+        lines.append(f"note: {nearest_note(text, tokens, entries)}")
+    lines.extend(index_line(name, fields) for name, _md, fields in entries)
+    return "pick", lines
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--skill", help="print the absolute SKILL.md path of this one skill")
+    ap.add_argument("--route", nargs="*", metavar="ARG", help="classify the invocation arguments into an intent")
     ap.add_argument("--skills-dir", help="directory holding sibling skills (default: resolve from this script)")
+    ap.add_argument("--repo", default=".", help="repo whose branch and build wrapper --route reports (default: .)")
     args = ap.parse_args(argv)
 
     try:
@@ -191,6 +301,14 @@ def main(argv: list[str]) -> int:
         return exc.code
     for warning in warnings:
         print(warning, file=sys.stderr)
+
+    if args.route is not None:
+        if not entries:
+            print(f"ERROR: no SKILL.md found under {skills_dir}", file=sys.stderr)
+            return 1
+        _intent, lines = route(" ".join(args.route), entries, Path(args.repo).expanduser())
+        print("\n".join(lines))
+        return 0
 
     if args.skill is not None:
         wanted = normalize_skill_name(args.skill)
@@ -208,10 +326,7 @@ def main(argv: list[str]) -> int:
         return 1
 
     for name, _skill_md, fields in entries:
-        mode = "manual" if fields.get("disable-model-invocation", "").strip().lower() == "true" else "auto"
-        hint = one_line(fields.get("argument-hint", "")) or EMPTY_HINT
-        description = one_line(fields.get("description", ""))
-        print(f"{name} [{mode}] | {hint} | {description}")
+        print(index_line(name, fields))
     return 0
 
 

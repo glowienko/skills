@@ -224,7 +224,7 @@ All 17 skills can be invoked via `/glow:<skill>` in Claude Code, discovered auto
 
 | Skill | What it does |
 |---|---|
-| [`/glow:ask`](skills/ask-glow/SKILL.md) | Manual-only guide: recommends the 1–2 `/glow:*` skills that fit a task with copy-pasteable commands, walks through one unfamiliar skill from its own `SKILL.md` (`glow-catalog.py --skill <name>`), or checks CLI prerequisites. |
+| [`/glow:ask`](skills/ask-glow/SKILL.md) | Manual-only guide: routes the request to a recommendation, a walkthrough of one skill, or a prerequisite check, using deterministic scripts (`glow-catalog.py --route`, `glow-doctor.py`) instead of model recall. |
 | [`/glow:sharpen-problem`](skills/sharpen-problem/SKILL.md) | Pre-coding problem shaping: reframes fuzzy/stuck problems into canonical domain terminology with verified citations (Mode A) and locks scope, primary sources, exact commands, and a binary correctness oracle (Mode B). |
 | [`/glow:refine-plan`](skills/refine-plan/SKILL.md) | Adversarial pre-coding review of an ADR or implementation plan via the read-only `plan-refiner` subagent (routes fuzzy framing/oracles to `sharpen-problem`). |
 | [`/glow:harden-harness`](skills/harden-harness/SKILL.md) | Post-work self-hardening: converts failures into the highest feasible mechanical guardrail (`Architecture → Types → Lint/Gate → Test → Docs`) with red/green proof (Mode A) and mines sessions for durable learnings (Mode B). |

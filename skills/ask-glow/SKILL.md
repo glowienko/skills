@@ -1,32 +1,22 @@
 ---
 name: ask-glow
-description: Recommends which /glow skill fits a task, walks through one unfamiliar skill, or checks CLI prerequisites. Use when unsure which skill to run, when a skill needs a concrete starter invocation, or for a setup check.
+description: Recommends the /glow skill that fits a task, walks through one skill, or reports missing CLI prerequisites.
 disable-model-invocation: true
 argument-hint: '<what you are doing | explain <skill> | setup>'
 ---
 
 # Ask Glow
 
-Answer from the catalog script, never from memory: `python3 <skill-dir>/scripts/glow-catalog.py` (same relative path in flat installs and plugin/repo checkouts). Read a sibling `SKILL.md` only when intent 2 resolves one.
+Ground every answer in script output. Run `python3 <skill-dir>/scripts/glow-catalog.py --route "$ARGUMENTS"` first: it prints `intent: pick | explain | setup` plus the lines that branch needs. Follow the branch it printed.
 
-## 1. Pick — empty args, or "what should I use for ..."
+## Pick (`intent: pick`)
 
-Run the catalog, then recommend 1–2 skills:
+The route output carries the catalog index: name, invocation mode, `argument-hint`, description per skill. Open with the `note:` line when the route printed one. Recommend 1–2 skills, each with one `/glow:<skill> <arguments>` command built from that skill's `argument-hint` and 2 bullets: why it fits this task, what it leaves to the other skill. Name the close sibling you ruled out; when nothing fits, name the nearest boundary. Done when the user can paste the command as written.
 
-- One copy-pasteable `/glow:<skill> <realistic JVM arguments>` command per recommendation.
-- Exactly 2 bullets per skill: why it fits this task, and what it leaves to the other skill.
-- Name the close sibling you ruled out; when nothing fits, say so and name the nearest boundary.
+## Explain (`intent: explain`)
 
-Done when the user can paste the command as written.
+Read the printed `skill_md` path and no other skill file. Answer in order: what it does (2 sentences), when to use it vs. skip it, then one starter invocation for this repo built from the printed `branch:` and `build:`. Done when that invocation runs as written here.
 
-## 2. Explain — "explain <skill>", "how do I use <skill>"
+## Setup (`intent: setup`)
 
-1. `python3 <skill-dir>/scripts/glow-catalog.py --skill <name>` prints that skill's `SKILL.md` path; exit `1` means unknown — rerun the catalog and continue as intent 1.
-2. Read only that file.
-3. Answer in order: what it does (2 sentences), when to use it vs. skip it, then one starter invocation for the current repo (real build tool, branch, or module).
-
-Done when the starter invocation is concrete enough to run here.
-
-## 3. Setup — "setup", "doctor"
-
-Probe each tool with `command -v`: required `git`, `gh`, `jq`, `python3`; optional `detekt`, `ktlint`, `kubectl`, `helm`, `yq`, `tlc`. Report only what is missing for the stack the user named (Kotlin → detekt/ktlint, Kubernetes → kubectl/helm/yq, formal-verify → tlc) with its install command; one line when nothing is missing.
+Run `python3 <skill-dir>/scripts/glow-doctor.py` with the printed `flags:`. Relay its `missing:` lines with the stack each names. Done when every missing tool carries an install command or the output reads `missing: none`.
