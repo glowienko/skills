@@ -195,5 +195,22 @@ EOF
 assert_exact "all mode supports a custom skills directory" 0 "DRIFT: NONE" \
   "$SCRIPT" --all --skills-dir verification --repo "$ALL_REPO"
 
+# 16. --all deduplicates shared drifted files and follows symlinked skill dirs
+mkdir -p "$TMP/external-verify"
+cat > "$TMP/external-verify/SKILL.md" <<EOF
+---
+name: verify-symlinked
+sync_sha: $ALL_BASE
+covered_files: [src/Two.kt]
+---
+EOF
+ln -s "$TMP/external-verify" "$ALL_REPO/.agents/skills/verify-symlinked"
+assert_exact "all mode deduplicates drifted files across symlinked skills" 1 $'DRIFT: src/Two.kt\nDRIFT: DETECTED' \
+  "$SCRIPT" --all --repo "$ALL_REPO"
+
+# 17. Negative: --all cannot be combined with --skill
+assert_case "all mode rejects --skill combination" 2 "cannot be combined" \
+  "$SCRIPT" --all --skill "$SKILL" --repo "$ALL_REPO"
+
 echo "$passed tests passed, $failed failed"
 [[ "$failed" -eq 0 ]]

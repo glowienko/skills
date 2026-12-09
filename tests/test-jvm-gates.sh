@@ -157,12 +157,21 @@ pass "static-gate runs before test-proof so --fix edits precede the freshness ch
 # --- positive: WARNING lines from a passing gate are forwarded ---
 new_case warn
 echo "class W" > "$REPO/src/W.kt"
-echo "WARNING: deprecated property spring.foo" > "$STUB_DIR/extra-spring-props-gate"
+printf '%s\n' \
+  "WARNING: deprecated property spring.foo" \
+  "WARNING [deprecated-warning-property] application.yml:5 — deprecated" \
+  > "$STUB_DIR/extra-spring-props-gate"
+echo "src/test/kotlin/com/acme/SlowTest.kt:1: WARNING [dirties-context-in-test]: avoid @DirtiesContext" \
+  > "$STUB_DIR/extra-jvm-invariant-gate"
 run_jvm --base HEAD
 [ "$RC" -eq 0 ] || fail "warning case should still pass, got $RC"
-grep -qx "WARNING: deprecated property spring.foo" "$TMP/out" || fail "WARNING lines must be forwarded on pass"
+grep -qx "WARNING: deprecated property spring.foo" "$TMP/out" || fail "WARNING: lines must be forwarded on pass"
+grep -qx "WARNING \[deprecated-warning-property\] application.yml:5 — deprecated" "$TMP/out" \
+  || fail "WARNING [rule] lines must be forwarded on pass"
+grep -qx "src/test/kotlin/com/acme/SlowTest.kt:1: WARNING \[dirties-context-in-test\]: avoid @DirtiesContext" "$TMP/out" \
+  || fail "path:line: WARNING [rule] lines must be forwarded on pass"
 rm -f "$REPO/src/W.kt"
-pass "WARNING lines from a passing gate are forwarded verbatim"
+pass "WARNING lines from passing gates are forwarded verbatim"
 
 # --- positive: a static gate that skipped its tools is labelled SKIP, not PASS ---
 new_case skip

@@ -21,12 +21,21 @@ PACKAGE_RE = re.compile(r"^[a-z][A-Za-z0-9_]*(?:\.[a-z][A-Za-z0-9_]*)*$")
 CLASS_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
 
 
-def arch_rules(base_pkg: str) -> list[tuple[str, str]]:
+def class_ref(name: str, lang: str) -> str:
+    return f"{name}.class" if lang == "java" else f"{name}::class.java"
+
+
+def arch_rules(base_pkg: str, lang: str) -> list[tuple[str, str]]:
     """Return ArchRule expressions; each becomes one @ArchTest field."""
     outbound = (
         f'"{base_pkg}.adapters.outbound.http..", "{base_pkg}.adapters.outbound.kafka..",\n'
         f'            "{base_pkg}.adapter.outbound.http..", "{base_pkg}.adapter.outbound.kafka.."'
     )
+    controller = class_ref("Controller", lang)
+    rest_controller = class_ref("RestController", lang)
+    entity = class_ref("Entity", lang)
+    jpa_repository = class_ref("JpaRepository", lang)
+    transactional = class_ref("Transactional", lang)
     return [
         (
             "hexagonal_layers",
@@ -64,23 +73,23 @@ def arch_rules(base_pkg: str) -> list[tuple[str, str]]:
         ),
         (
             "controllers_do_not_reference_persistence",
-            '''noClasses().that().areAnnotatedWith(Controller.class)
-            .or().areAnnotatedWith(RestController.class)
-            .should().dependOnClassesThat().areAnnotatedWith(Entity.class)
-            .orShould().dependOnClassesThat().areAssignableTo(JpaRepository.class)
+            f'''noClasses().that().areAnnotatedWith({controller})
+            .or().areAnnotatedWith({rest_controller})
+            .should().dependOnClassesThat().areAnnotatedWith({entity})
+            .orShould().dependOnClassesThat().areAssignableTo({jpa_repository})
             .allowEmptyShould(true)''',
         ),
         (
             "transactions_do_not_reach_outbound_io",
-            f'''noClasses().that().areAnnotatedWith(Transactional.class)
-            .or().containAnyMethodsThat(annotatedWith(Transactional.class))
+            f'''noClasses().that().areAnnotatedWith({transactional})
+            .or().containAnyMethodsThat(annotatedWith({transactional}))
             .should().transitivelyDependOnClassesThat()
             .resideInAnyPackage({outbound})
             .allowEmptyShould(true)''',
         ),
         (
             "entities_are_located_and_non_final",
-            '''classes().that().areAnnotatedWith(Entity.class)
+            f'''classes().that().areAnnotatedWith({entity})
             .should().resideInAnyPackage("..persistence..", "..db..")
             .andShould().notHaveModifier(JavaModifier.FINAL)
             .allowEmptyShould(true)''',
@@ -96,7 +105,7 @@ def java_rules(base_pkg: str, freeze: bool) -> str:
     return "\n\n".join(
         f"    @ArchTest\n"
         f"    static final ArchRule {name} = {frozen(expression, freeze)};"
-        for name, expression in arch_rules(base_pkg)
+        for name, expression in arch_rules(base_pkg, "java")
     )
 
 
@@ -149,7 +158,7 @@ class {class_name} {{
 
 
 def kotlin_rules(base_pkg: str, freeze: bool) -> str:
-    rules = arch_rules(base_pkg)
+    rules = arch_rules(base_pkg, "kotlin")
     if not freeze:
         # Konsist owns the source-layer rule unless ArchUnit freezing is requested.
         rules = rules[1:]

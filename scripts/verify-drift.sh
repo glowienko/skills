@@ -100,9 +100,10 @@ run_all() {
     return 0
   fi
 
-  local found=0 drifted=0 skill out rc line
+  local found=0 drifted=0 skill out rc line seen_line already
+  local -a emitted=()
   while IFS= read -r skill; do
-    if ! awk '/^[[:space:]]*sync_sha:[[:space:]]*/ { found=1 } END { exit !found }' "$skill"; then
+    if ! awk '/^[[:space:]]*sync_sha:[[:space:]]*[^[:space:]]/ { found=1 } END { exit !found }' "$skill"; then
       continue
     fi
     found=1
@@ -111,13 +112,24 @@ run_all() {
     if [[ "$rc" -eq 1 ]]; then
       drifted=1
       while IFS= read -r line; do
-        [[ "$line" == DRIFT:\ DETECTED\ \(* ]] || echo "$line"
+        [[ "$line" == DRIFT:\ DETECTED\ \(* ]] && continue
+        already=0
+        for seen_line in "${emitted[@]+"${emitted[@]}"}"; do
+          if [[ "$seen_line" == "$line" ]]; then
+            already=1
+            break
+          fi
+        done
+        if [[ "$already" -eq 0 ]]; then
+          emitted+=("$line")
+          echo "$line"
+        fi
       done <<< "$out"
     elif [[ "$rc" -ne 0 ]]; then
       echo "$out" >&2
       return "$rc"
     fi
-  done < <(find "$skills_root" -type f -path '*/verify-*/SKILL.md' -print | sort)
+  done < <(find -L "$skills_root" -type f -path '*/verify-*/SKILL.md' -print | LC_ALL=C sort)
 
   if [[ "$found" -eq 0 ]]; then
     echo "DRIFT: N/A (no verify-*/SKILL.md found)"

@@ -109,7 +109,7 @@ BIGDECIMAL_FLOAT_CTOR_RE = re.compile(
     + FLOAT_LITERAL_PATTERN
     + r")\s*\)"
 )
-DIRTIES_CONTEXT_RE = re.compile(r"@DirtiesContext\b")
+DIRTIES_CONTEXT_RE = re.compile(r"@(?:org\.springframework\.test\.annotation\.)?DirtiesContext\b")
 THREAD_SLEEP_RE = re.compile(r"\bThread\s*\.\s*sleep\s*\(")
 WARNING_RULES = {"dirties-context-in-test", "thread-sleep-in-test"}
 NEW_DECL_LINE_RE = re.compile(

@@ -587,7 +587,7 @@ class JvmInvariantGateTests(unittest.TestCase):
     def test_fast_loop_hygiene_warns_without_blocking_new_test_code(self) -> None:
         self._write(
             "src/test/kotlin/com/acme/SlowTest.kt",
-            "@DirtiesContext\n"
+            "@org.springframework.test.annotation.DirtiesContext\n"
             "class SlowTest {\n"
             "    @Test fun eventuallyConsistent() {\n"
             "        Thread.sleep(250)\n"
