@@ -19,7 +19,6 @@ const KNOWN_GROUPS = {
   ],
   verify: ['formal-verify', 'create-service-verifier'],
   harness: [
-    'sharpen-problem',
     'refine-plan',
     'harden-harness',
     'setup-agent-docs',
@@ -39,7 +38,6 @@ const SKILLS_NEEDING_SCRIPTS = new Set([
   'jvm-review',
   'formal-verify',
   'create-service-verifier',
-  'sharpen-problem',
   'harden-harness',
   'setup-agent-docs',
   'story-workflow',
