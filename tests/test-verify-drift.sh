@@ -49,6 +49,21 @@ assert_case() {
   fi
 }
 
+assert_exact() {
+  local name="$1" expected_rc="$2" expected_out="$3"
+  shift 3
+  local out rc=0
+  out="$("$@" 2>&1)" || rc=$?
+  if [[ "$rc" -eq "$expected_rc" && "$out" == "$expected_out" ]]; then
+    echo "ok - $name"
+    passed=$((passed + 1))
+  else
+    echo "FAIL - $name (rc=$rc expected $expected_rc, expected exact '$expected_out')" >&2
+    echo "$out" >&2
+    failed=$((failed + 1))
+  fi
+}
+
 # 1. Clean repo at sync SHA passes
 assert_case "no drift at sync SHA" 0 "DRIFT: NONE" \
   "$SCRIPT" --skill "$SKILL" --repo "$REPO"
@@ -121,6 +136,64 @@ metadata:
 EOF
 assert_case "metadata.sync_sha with markdown Covered files works" 0 "DRIFT: NONE" \
   "$SCRIPT" --skill "$META_SKILL" --repo "$REPO"
+
+# 11. --all with no discovered verifier skills is a successful no-op
+ALL_REPO="$TMP/all-repo"
+mkdir -p "$ALL_REPO/.agents/skills"
+git -C "$ALL_REPO" init -q
+assert_exact "all mode without verifier skills is N/A" 0 "DRIFT: N/A (no verify-*/SKILL.md found)" \
+  "$SCRIPT" --all --repo "$ALL_REPO"
+
+# 12. Skills without sync_sha do not count as discovered verifiers
+mkdir -p "$ALL_REPO/.agents/skills/verify-unpinned"
+printf -- '---\nname: verify-unpinned\n---\n' > "$ALL_REPO/.agents/skills/verify-unpinned/SKILL.md"
+assert_exact "all mode ignores verifier skills without sync_sha" 0 "DRIFT: N/A (no verify-*/SKILL.md found)" \
+  "$SCRIPT" --all --repo "$ALL_REPO"
+
+# 13. --all aggregates every pinned verifier and stays quiet when clean
+mkdir -p "$ALL_REPO/src" "$ALL_REPO/.agents/skills/verify-one" "$ALL_REPO/.agents/skills/verify-two"
+git -C "$ALL_REPO" config user.email "test@example.com"
+git -C "$ALL_REPO" config user.name "Test"
+echo "one" > "$ALL_REPO/src/One.kt"
+echo "two" > "$ALL_REPO/src/Two.kt"
+git -C "$ALL_REPO" add src
+git -C "$ALL_REPO" commit -q -m "covered sources"
+ALL_BASE="$(git -C "$ALL_REPO" rev-parse HEAD)"
+cat > "$ALL_REPO/.agents/skills/verify-one/SKILL.md" <<EOF
+---
+name: verify-one
+sync_sha: $ALL_BASE
+covered_files: [src/One.kt]
+---
+EOF
+cat > "$ALL_REPO/.agents/skills/verify-two/SKILL.md" <<EOF
+---
+name: verify-two
+metadata:
+  sync_sha: $ALL_BASE
+---
+## Covered files
+- \`src/Two.kt\`
+EOF
+assert_exact "all mode reports NONE once for multiple clean skills" 0 "DRIFT: NONE" \
+  "$SCRIPT" --all --repo "$ALL_REPO"
+
+# 14. Any changed covered file fails the aggregate and names the file
+echo "changed" > "$ALL_REPO/src/Two.kt"
+assert_exact "all mode reports DETECTED when any skill drifts" 1 $'DRIFT: src/Two.kt\nDRIFT: DETECTED' \
+  "$SCRIPT" --all --repo "$ALL_REPO"
+
+# 15. --skills-dir is repo-relative and can select an independent clean tree
+mkdir -p "$ALL_REPO/verification/verify-custom"
+cat > "$ALL_REPO/verification/verify-custom/SKILL.md" <<EOF
+---
+name: verify-custom
+sync_sha: $ALL_BASE
+covered_files: [src/One.kt]
+---
+EOF
+assert_exact "all mode supports a custom skills directory" 0 "DRIFT: NONE" \
+  "$SCRIPT" --all --skills-dir verification --repo "$ALL_REPO"
 
 echo "$passed tests passed, $failed failed"
 [[ "$failed" -eq 0 ]]

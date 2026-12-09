@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic unit tests for scripts/jvm-invariant-gate.py (all 11 rules, positive & negative)."""
+"""Deterministic tests for JVM invariant blockers and fast-loop test warnings."""
 import shutil
 import subprocess
 import sys
@@ -528,6 +528,80 @@ class JvmInvariantGateTests(unittest.TestCase):
         self.assertEqual(res2.stdout.count("[domain-framework-import]"), 1, res2.stdout)
         self.assertEqual(res2.stdout.count("[bigdecimal-double-ctor]"), 1, res2.stdout)
         self.assertIn("[bigdecimal-double-ctor]", res2.stdout)
+
+    def test_fast_loop_hygiene_multiset_ignores_legacy_and_counts_new_copies(self) -> None:
+        path = "src/test/java/com/acme/LegacySlowTest.java"
+        legacy = (
+            "@DirtiesContext\n"
+            "class LegacySlowTest {\n"
+            "    void oldWait() throws Exception { Thread.sleep(10); }\n"
+            "    void ok() { assertEquals(1, 1); }\n"
+            "}\n"
+        )
+        self._write(path, legacy)
+        self._git("add", ".")
+        self._git("commit", "-q", "-m", "legacy test hygiene debt")
+
+        self._write(path, legacy + "// unrelated edit\n")
+        clean = self._run()
+        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+        self.assertNotIn("dirties-context-in-test", clean.stdout)
+        self.assertNotIn("thread-sleep-in-test", clean.stdout)
+
+        self._write(
+            path,
+            legacy
+            + "@DirtiesContext\n"
+            + "class AdditionalSlowTest {\n"
+            + "    void newWait() throws Exception { Thread.sleep(20); }\n"
+            + "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("WARNING [dirties-context-in-test]"), 1, res.stdout)
+        self.assertEqual(res.stdout.count("WARNING [thread-sleep-in-test]"), 1, res.stdout)
+        self.assertIn("JVM-INVARIANTS: PASS (0 blockers) (2 warnings)", res.stdout)
+
+    def test_fast_loop_hygiene_ignores_comments_strings_and_other_source_sets(self) -> None:
+        self._write(
+            "src/test/java/com/acme/DocumentationTest.java",
+            "class DocumentationTest {\n"
+            "    String text = \"@DirtiesContext Thread.sleep(10)\";\n"
+            "    // @DirtiesContext and Thread.sleep(20) are examples only\n"
+            "    void ok() { assertEquals(1, 1); }\n"
+            "}\n",
+        )
+        self._write(
+            "src/main/java/com/acme/Production.java",
+            "@DirtiesContext class Production { void waitFor() throws Exception { Thread.sleep(10); } }\n",
+        )
+        self._write(
+            "src/integrationTest/java/com/acme/IntegrationTest.java",
+            "@DirtiesContext class IntegrationTest { void waitFor() throws Exception { Thread.sleep(10); } }\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertNotIn("dirties-context-in-test", res.stdout)
+        self.assertNotIn("thread-sleep-in-test", res.stdout)
+
+    def test_fast_loop_hygiene_warns_without_blocking_new_test_code(self) -> None:
+        self._write(
+            "src/test/kotlin/com/acme/SlowTest.kt",
+            "@DirtiesContext\n"
+            "class SlowTest {\n"
+            "    @Test fun eventuallyConsistent() {\n"
+            "        Thread.sleep(250)\n"
+            "        assertEquals(1, 1)\n"
+            "    }\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("WARNING [dirties-context-in-test]", res.stdout)
+        self.assertIn("WARNING [thread-sleep-in-test]", res.stdout)
+        self.assertIn("Awaitility", res.stdout)
+        self.assertIn("runTest", res.stdout)
+        self.assertIn("JVM-INVARIANTS: PASS (0 blockers)", res.stdout)
 
 
 if __name__ == "__main__":

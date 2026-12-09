@@ -218,7 +218,7 @@ All 17 skills can be invoked via `/glow:<skill>` in Claude Code, discovered auto
 | Skill | What it does |
 |---|---|
 | [`/glow:formal-verify`](skills/formal-verify/SKILL.md) | Creates, maintains, and visualizes project-local formal verification (TLA+/TLC with `tlc-to-mermaid.py` Mermaid state graphs, `jqwik`/`kotest-property`, JetBrains Lincheck) with red-first mutation proof and `verify-drift.sh`. |
-| [`/glow:create-service-verifier`](skills/create-service-verifier/SKILL.md) | Generates project-local `verify-<service>/SKILL.md` + `verify.sh` (`--fast`/full), `run-e2e-proof.sh`, `verify-docker.sh`, and change-aware `preflight.sh`. |
+| [`/glow:create-service-verifier`](skills/create-service-verifier/SKILL.md) | Generates red-proven ArchUnit/Konsist `*ArchitectureTest` gates plus repo-local `verify.sh` (`--fast`/full), `run-e2e-proof.sh`, `verify-docker.sh`, and change-aware `preflight.sh`. |
 
 ### Harness, Planning &amp; Agent Docs · `--group harness` *(alias `--group think`)*
 

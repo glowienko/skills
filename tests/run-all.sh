@@ -16,6 +16,7 @@ python3 -B -m py_compile \
   scripts/jvm-invariant-gate.py \
   scripts/spring-props-gate.py \
   scripts/jvm-outline.py \
+  skills/create-service-verifier/scripts/scaffold-arch-test.py \
   skills/jvm-review/scripts/pr-review.py \
   skills/maintain-agent-docs/scripts/wiki \
   skills/setup-agent-docs/scripts/init-agent-repo.py \
@@ -29,6 +30,7 @@ python3 -B -m py_compile \
   tests/test_static_gate.py \
   tests/test_test_proof.py \
   tests/test_jvm_invariant_gate.py \
+  tests/test_scaffold_arch_test.py \
   tests/test_spring_props_gate.py \
   tests/test_jvm_outline.py \
   tests/test_init_agent_repo.py \
@@ -115,6 +117,9 @@ python3 -B -m unittest -v tests/test_test_proof.py
 
 echo "== 12. Unit tests: jvm-invariant-gate.py =="
 python3 -B -m unittest -v tests/test_jvm_invariant_gate.py
+
+echo "== 13. Unit tests: scaffold-arch-test.py =="
+python3 -B -m unittest -v tests/test_scaffold_arch_test.py
 
 echo "== 14. Skills hygiene lint (lint-skills.py) =="
 python3 -B tests/lint-skills.py --root .
