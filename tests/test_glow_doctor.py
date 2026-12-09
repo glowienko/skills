@@ -128,6 +128,9 @@ class GlowDoctorTests(unittest.TestCase):
         with_env = self._run("--repo", str(self.repo), env={"TLC_CMD": "/opt/tlc"})
         self.assertEqual(with_env.stdout.splitlines(), ["stacks: core, formal (detected)", "missing: none"])
 
+        blank_env = self._run("--repo", str(self.repo), env={"TLC_CMD": "   "})
+        self.assertIn("missing: tlc (formal, optional)", blank_env.stdout)
+
     def test_unknown_stack_exits_2(self):
         res = self._run("--repo", str(self.repo), "--stack", "rust")
         self.assertEqual(res.returncode, 2)

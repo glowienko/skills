@@ -240,6 +240,42 @@ class GlowCatalogTests(unittest.TestCase):
         self.assertEqual(lines[0], "intent: pick")
         self.assertNotIn("skill_md:", res.stdout)
 
+    def test_route_accepts_double_dash_with_leading_dash_arguments(self):
+        write_skill(self.skills, "pr-publish", ["name: pr-publish", "description: Publish PR."])
+        explain = self._run("--skills-dir", str(self.skills), "--route", "--", "--dry-run in pr-publish")
+        self.assertEqual(explain.returncode, 0, explain.stdout + explain.stderr)
+        self.assertEqual(explain.stdout.splitlines()[:2], ["intent: explain", "skill: pr-publish"])
+
+        pick = self._run("--skills-dir", str(self.skills), "--route", "--", "--dry-run before pushing a PR")
+        self.assertEqual(pick.returncode, 0, pick.stdout + pick.stderr)
+        self.assertEqual(pick.stdout.splitlines()[0], "intent: pick")
+
+    def test_route_set_up_task_descriptions_stay_pick_not_setup(self):
+        write_skill(self.skills, "setup-agent-docs", ["name: setup-agent-docs", "description: Bootstrap AGENTS.md."])
+        write_skill(self.skills, "create-service-verifier", ["name: create-service-verifier", "description: Scaffold verifier."])
+        for prompt in (
+            "I want to set up AGENTS.md for a new repo",
+            "set up AGENTS.md for this repo",
+            "how do I set up a service verifier",
+        ):
+            with self.subTest(prompt=prompt):
+                res = self._run("--skills-dir", str(self.skills), "--route", "--", prompt)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(res.stdout.splitlines()[0], "intent: pick")
+
+    def test_route_pick_excludes_ask_glow_itself(self):
+        write_skill(self.skills, "ask-glow", ["name: ask-glow", "description: Recommends skills.", "disable-model-invocation: true"])
+        write_skill(self.skills, "jvm-review", ["name: jvm-review", "description: Review.", "disable-model-invocation: true"])
+        res = self._run("--skills-dir", str(self.skills), "--route", "--", "which skill should I run")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        lines = res.stdout.splitlines()
+        self.assertEqual(lines[:2], ["intent: pick", "catalog: 1 skills"])
+        self.assertFalse(any(line.startswith("ask-glow ") for line in lines))
+
+        explain_self = self._run("--skills-dir", str(self.skills), "--route", "--", "explain ask-glow")
+        self.assertEqual(explain_self.returncode, 0, explain_self.stdout + explain_self.stderr)
+        self.assertEqual(explain_self.stdout.splitlines()[:2], ["intent: explain", "skill: ask-glow"])
+
     def test_route_reports_git_branch_and_build_wrapper(self):
         if shutil.which("git") is None:
             self.skipTest("git not available")

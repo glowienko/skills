@@ -99,7 +99,7 @@ def detect_stacks(repo: Path) -> set[str]:
 
 
 def available(tool: Tool) -> bool:
-    return bool(shutil.which(tool.name)) or any(os.environ.get(var) for var in tool.env)
+    return bool(shutil.which(tool.name)) or any(os.environ.get(var, "").strip() for var in tool.env)
 
 
 def main(argv: list[str]) -> int:

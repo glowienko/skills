@@ -12,7 +12,8 @@ Index line:  <name> [manual|auto] | <argument-hint> | <description>
              reads exactly one file instead of the whole catalog.
 --route:     classifies the invocation arguments into `intent: pick | explain |
              setup` and prints what that branch needs (the catalog index for
-             pick, one `skill_md:` path for explain, `stacks:` for setup).
+             pick, one `skill_md:` path plus repo facts for explain, `flags:`
+             for setup). Pass `--` before user arguments that may start with `-`.
 
 Frontmatter is parsed with the standard library only (no PyYAML). Skills are
 resolved from the directory that holds this skill's siblings, which is the same
@@ -33,7 +34,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-BLOCK_SCALAR_RE = re.compile(r"^[|>][+-]?\d*$")
+BLOCK_SCALAR_RE = re.compile(r"^[|>][+-]?\d*(?:\s+#.*)?$")
+FRONTMATTER_END_RE = re.compile(r"\n---(?:\n|$)")
 NAME_PREFIX_RE = re.compile(r"^(?:/)?(?:glow:)?")
 TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._-]*")
 EXPLAIN_RE = re.compile(
@@ -41,10 +43,16 @@ EXPLAIN_RE = re.compile(
     r"what does|what is|tell me about|guide me|show me)\b",
     re.IGNORECASE,
 )
-SETUP_RE = re.compile(
-    r"\b(?:set[\s-]?up|doctor|prereq(?:uisite)?s?|missing tools?|cli tools?|check (?:my )?tools?)\b",
+SETUP_EXPLICIT_RE = re.compile(
+    r"\b(?:doctor|prereq(?:uisite)?s?|missing tools?|cli tools?|check (?:my )?tools?)\b",
     re.IGNORECASE,
 )
+SETUP_START_RE = re.compile(r"^\s*set[\s-]?up\b", re.IGNORECASE)
+SETUP_NON_TOOL_RE = re.compile(
+    r"\b(?:agents\.md|claude\.md|agent docs?|verifier|adr|formal verification)\b",
+    re.IGNORECASE,
+)
+SELF_SKILL_NAME = "ask-glow"
 STACK_HINTS: dict[str, tuple[str, ...]] = {
     "kotlin": ("kotlin", "ktlint", "detekt", "kts"),
     "k8s": ("k8s", "kubernetes", "kubectl", "helm", "argocd", "argo"),
@@ -69,10 +77,10 @@ def split_frontmatter(text: str) -> str | None:
     text = text.replace("\r\n", "\n")
     if not text.startswith("---\n"):
         return None
-    end = text.find("\n---", 4)
-    if end == -1:
+    match = FRONTMATTER_END_RE.search(text, 3)
+    if match is None:
         return None
-    return text[4:end]
+    return text[4 : match.start()]
 
 
 def scalar(raw: str) -> str:
@@ -258,13 +266,19 @@ def repo_facts(repo: Path) -> list[str]:
     return [f"branch: {current_branch(repo)}", f"build: {build}"]
 
 
+def is_setup_request(text: str) -> bool:
+    if SETUP_EXPLICIT_RE.search(text):
+        return True
+    return bool(SETUP_START_RE.search(text)) and not bool(SETUP_NON_TOOL_RE.search(text))
+
+
 def route(text: str, entries: list[tuple[str, Path, dict[str, str]]], repo: Path) -> tuple[str, list[str]]:
     """Classify invocation arguments and render the lines that branch needs."""
     text = text.strip()
     tokens = TOKEN_RE.findall(text)
     mentioned = mentioned_skills(text, entries)
     explain_ish = bool(EXPLAIN_RE.search(text))
-    setup_ish = bool(SETUP_RE.search(text))
+    setup_ish = is_setup_request(text)
 
     if mentioned and (explain_ish or (not setup_ish and len(tokens) <= BARE_NAME_MAX_TOKENS)):
         lines = ["intent: explain", f"skill: {mentioned[0][0]}", f"skill_md: {mentioned[0][1]}"]
@@ -278,10 +292,11 @@ def route(text: str, entries: list[tuple[str, Path, dict[str, str]]], repo: Path
         flags = " ".join(f"--stack {stack}" for stack in hints) if hints else "(none)"
         return "setup", ["intent: setup", f"flags: {flags}"]
 
-    lines = ["intent: pick", f"catalog: {len(entries)} skills"]
+    pick_entries = [entry for entry in entries if entry[0].lower() != SELF_SKILL_NAME] or entries
+    lines = ["intent: pick", f"catalog: {len(pick_entries)} skills"]
     if explain_ish:
-        lines.append(f"note: {nearest_note(text, tokens, entries)}")
-    lines.extend(index_line(name, fields) for name, _md, fields in entries)
+        lines.append(f"note: {nearest_note(text, tokens, pick_entries)}")
+    lines.extend(index_line(name, fields) for name, _md, fields in pick_entries)
     return "pick", lines
 
 
@@ -291,7 +306,11 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--route", nargs="*", metavar="ARG", help="classify the invocation arguments into an intent")
     ap.add_argument("--skills-dir", help="directory holding sibling skills (default: resolve from this script)")
     ap.add_argument("--repo", default=".", help="repo whose branch and build wrapper --route reports (default: .)")
+    ap.add_argument("route_tail", nargs="*", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
+
+    if args.route is None and args.route_tail:
+        ap.error(f"unrecognized arguments: {' '.join(args.route_tail)}")
 
     try:
         skills_dir = resolve_skills_dir(args.skills_dir)
@@ -306,7 +325,8 @@ def main(argv: list[str]) -> int:
         if not entries:
             print(f"ERROR: no SKILL.md found under {skills_dir}", file=sys.stderr)
             return 1
-        _intent, lines = route(" ".join(args.route), entries, Path(args.repo).expanduser())
+        route_args = [*args.route, *args.route_tail]
+        _intent, lines = route(" ".join(route_args), entries, Path(args.repo).expanduser())
         print("\n".join(lines))
         return 0
 

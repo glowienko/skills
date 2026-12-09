@@ -28,7 +28,7 @@ flowchart LR
 
 | Benchmark | Provider / Model | Scope | `pass@3` | `pass^3` | Routing `TPR` / `TNR` | Telemetry |
 |---|---|---|---:|---:|---:|---|
-| **Offline Gate (post-fix)** | `mock` | 82 cases × 3 (`246` trials) | `1.000` | `1.000` | `1.00` / `1.00` (`0` parse err) | `31/31` unit tests · `datasets_sha256: 033d7f341a1b883e` |
+| **Offline Gate (post-fix)** | `mock` | 82 cases × 3 (`246` trials) | `1.000` | `1.000` | `1.00` / `1.00` (`0` parse err) | `31/31` unit tests · `datasets_sha256: 0bf1383825226ab3` |
 | **Full Baseline** *(historical pre-hardening)* | `hermes-cli` (`deepseek-flash`, `--reasoning low`) | 67 cases × 3 (`201` trials) | `0.985` | `0.970` | `1.00` / `1.00` (`0` confusion) | `98.4%` cache hit · `54,295` tok/accepted · `5.61s` median |
 | **Exec A/B — With Skills** *(historical)* | `hermes-cli` (`deepseek-flash`, `--reasoning low`) | 13 exec cases × 3 | `1.000` | **`0.923`** (`12/12` reg) | — | `98.8%` cache hit · `0` errors |
 | **Exec A/B — No-Skill Baseline** *(historical)* | `hermes-cli` (`deepseek-flash`, `--reasoning low`) | 13 exec cases × 3 | `0.385` | **`0.308`** | — | **`+61.5 pts`** skill lift on `pass^3` |
