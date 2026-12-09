@@ -24,6 +24,7 @@ const KNOWN_GROUPS = {
     'harden-harness',
     'setup-agent-docs',
     'maintain-agent-docs',
+    'ask-glow',
   ],
   gh: ['pr-publish', 'gh-release-workflow', 'fix-sonar'],
   k8s: ['k8s-kubectl', 'argocd-inspect'],

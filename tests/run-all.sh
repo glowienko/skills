@@ -20,6 +20,8 @@ python3 -B -m py_compile \
   skills/maintain-agent-docs/scripts/wiki \
   skills/setup-agent-docs/scripts/init-agent-repo.py \
   skills/formal-verify/scripts/tlc-to-mermaid.py \
+  skills/ask-glow/scripts/glow-catalog.py \
+  skills/ask-glow/scripts/glow-doctor.py \
   evals/run-evals.py \
   evals/sandbox_harness.py \
   tests/lint-skills.py \
@@ -33,7 +35,9 @@ python3 -B -m py_compile \
   tests/test_lint_skills.py \
   tests/test_tlc_to_mermaid.py \
   tests/test_pr_review.py \
-  tests/test_wiki.py
+  tests/test_wiki.py \
+  tests/test_glow_catalog.py \
+  tests/test_glow_doctor.py
 echo "ok - all Python scripts compile cleanly"
 
 echo "== 3. Node CLI syntax & JSON manifests =="
@@ -143,6 +147,9 @@ echo "== 22. Unit tests: bump-version.sh =="
 
 echo "== 23. Unit tests: jvm-gates.sh =="
 ./tests/test-jvm-gates.sh
+
+echo "== 24. Unit tests: ask-glow (glow-catalog.py, glow-doctor.py) =="
+python3 -B -m unittest -v tests/test_glow_catalog.py tests/test_glow_doctor.py
 
 echo ""
 echo "ALL CHECKS PASSED"

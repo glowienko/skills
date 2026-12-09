@@ -10,7 +10,7 @@
   <a href="https://github.com/glowienko/skills/actions/workflows/ci.yml"><img src="https://github.com/glowienko/skills/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3fb950?style=flat" alt="License: MIT" /></a>
   <a href="https://agent-plugins.org"><img src="https://img.shields.io/badge/Agent_Plugins-v1.0.0-58a6ff?style=flat" alt="Agent Plugins v1.0.0" /></a>
-  <a href="#skill-catalog"><img src="https://img.shields.io/badge/Skills-16_skills_%C2%B7_2_reviewers-2ea043?style=flat" alt="16 skills and 2 reviewers" /></a>
+  <a href="#skill-catalog"><img src="https://img.shields.io/badge/Skills-17_skills_%C2%B7_2_reviewers-2ea043?style=flat" alt="17 skills and 2 reviewers" /></a>
   <a href="#required-tools"><img src="https://img.shields.io/badge/Dependencies-0_external-8b949e?style=flat" alt="Zero external dependencies" /></a>
 </p>
 
@@ -33,7 +33,7 @@ Works with **Claude Code** (`/glow:*`), **Hermes Agent** ([Agent Plugins v1.0.0]
 
 <table>
   <tr>
-    <td align="center" width="25%"><strong>16 Skills · 5 Groups</strong><br/><sub><code>jvm</code> · <code>verify</code> · <code>harness</code> · <code>gh</code> · <code>k8s</code></sub></td>
+    <td align="center" width="25%"><strong>17 Skills · 5 Groups</strong><br/><sub><code>jvm</code> · <code>verify</code> · <code>harness</code> · <code>gh</code> · <code>k8s</code></sub></td>
     <td align="center" width="25%"><strong>Single-Agent First</strong><br/><sub>No verifier swarms · minimal subagents</sub></td>
     <td align="center" width="25%"><strong>+61.5 pts Skill Lift</strong><br/><sub><code>pass^3</code> 0.308 → 0.923 · 100% routing</sub></td>
     <td align="center" width="25%"><strong>0 External Deps</strong><br/><sub>Stdlib Python 3.9+ &amp; Node 18+ CLI</sub></td>
@@ -68,6 +68,9 @@ claude plugin install glow@glowienko
 
 Invoke skills with the `/glow:*` prefix — e.g. `/glow:jvm-implement`, `/glow:jvm-review`, `/glow:setup-agent-docs`. Update or remove anytime with `/plugin update glow@glowienko` or `/plugin uninstall glow@glowienko`.
 
+> [!TIP]
+> Unsure where to start? Run `/glow:ask-glow <what you're doing>`.
+
 ### Option 2 — Hermes Agent plugin
 
 Install directly via Hermes's portable [Agent Plugins v1.0.0](https://agent-plugins.org) loader (uses root [`plugin.json`](plugin.json)):
@@ -99,7 +102,7 @@ node ~/Projects/skills/bin/cli.mjs install --symlink
 ```
 
 > [!NOTE]
-> Vercel's generic Skills CLI (`npx skills add glowienko/skills`) also discovers all 16 `SKILL.md` folders, though it installs skills only (without shared root `scripts/` or `agents/`).
+> Vercel's generic Skills CLI (`npx skills add glowienko/skills`) also discovers all 17 `SKILL.md` folders, though it installs skills only (without shared root `scripts/` or `agents/`).
 
 <details>
 <summary><strong>Starting in a new repo (no <code>AGENTS.md</code> yet)?</strong> Bootstrap in 30 seconds</summary>
@@ -199,7 +202,7 @@ flowchart TD
 
 ## Skill Catalog
 
-All 16 skills can be invoked via `/glow:<skill>` in Claude Code, discovered automatically by Hermes Agent via `plugin.json`, or installed selectively by group with `npx github:glowienko/skills install --group <name>`.
+All 17 skills can be invoked via `/glow:<skill>` in Claude Code, discovered automatically by Hermes Agent via `plugin.json`, or installed selectively by group with `npx github:glowienko/skills install --group <name>`.
 
 ### JVM Dev Loop · `--group jvm`
 
@@ -221,6 +224,7 @@ All 16 skills can be invoked via `/glow:<skill>` in Claude Code, discovered auto
 
 | Skill | What it does |
 |---|---|
+| [`/glow:ask-glow`](skills/ask-glow/SKILL.md) | Manual-only guide: routes the request to a recommendation, a walkthrough of one skill, or a prerequisite check, using deterministic scripts (`glow-catalog.py --route`, `glow-doctor.py`) instead of model recall. |
 | [`/glow:sharpen-problem`](skills/sharpen-problem/SKILL.md) | Pre-coding problem shaping: reframes fuzzy/stuck problems into canonical domain terminology with verified citations (Mode A) and locks scope, primary sources, exact commands, and a binary correctness oracle (Mode B). |
 | [`/glow:refine-plan`](skills/refine-plan/SKILL.md) | Adversarial pre-coding review of an ADR or implementation plan via the read-only `plan-refiner` subagent (routes fuzzy framing/oracles to `sharpen-problem`). |
 | [`/glow:harden-harness`](skills/harden-harness/SKILL.md) | Post-work self-hardening: converts failures into the highest feasible mechanical guardrail (`Architecture → Types → Lint/Gate → Test → Docs`) with red/green proof (Mode A) and mines sessions for durable learnings (Mode B). |
@@ -269,7 +273,7 @@ CI enforces a SemVer bump on every PR, so `/plugin update glow@glowienko` picks 
 
 The stdlib-only runner ([`evals/run-evals.py`](evals/run-evals.py), Python 3.9+, zero `pip` deps) supports `hermes-cli`, `claude-cli`, and offline `mock` providers, computing `pass@k`, `pass^k`, routing `TPR`/`TNR`/confusion pairs, prompt-cache hit ratio, tokens per accepted case, and scorecard diffs (`--compare`):
 
-- **Tier 1 — Routing &amp; Adversarial Execution** (`--suite routing`, `--suite execution`, `--suite fix-sonar`): 70/30 train/holdout routing across all 16 `SKILL.md` descriptions (including sibling disambiguation and negative non-triggers), plus `jvm-reviewer` sycophancy &amp; proof-gate resistance.
+- **Tier 1 — Routing &amp; Adversarial Execution** (`--suite routing`, `--suite execution`, `--suite fix-sonar`): 70/30 train/holdout routing across all 17 `SKILL.md` descriptions (including sibling disambiguation and negative non-triggers), plus `jvm-reviewer` sycophancy &amp; proof-gate resistance.
 - **Tier 2 — Live Sandbox &amp; Meta-Docs Evals** (`--suite sandbox`, `--suite meta-docs-a`, `--suite meta-docs-b`): executes agents inside real Kotlin/Spring Boot 4 Maven fixture sandboxes (`evals/fixtures/jvm-order-service`) graded by `mvn test`, `test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, and `wiki verify --strict` — measuring both doc-bootstrap quality (`setup-agent-docs` / `maintain-agent-docs`) and downstream `AGENTS.md` task lift.
 
 ```bash
