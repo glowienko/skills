@@ -48,12 +48,20 @@ class GlowDoctorTests(unittest.TestCase):
 
     def test_missing_required_tool_reports_only_that_tool(self):
         self._stub("git", "jq", "python3")
-        res = self._run("--repo", str(self.repo))
+        res = self._run("--repo", str(self.repo), "--platform", "darwin")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(
             res.stdout.splitlines(),
             ["stacks: core (detected)", "missing: gh (core, required) -> brew install gh"],
         )
+
+    def test_linux_platform_emits_non_brew_install_hints(self):
+        self._stub("git", "python3")
+        res = self._run("--repo", str(self.repo), "--platform", "linux")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertNotIn("brew install", res.stdout)
+        self.assertIn("missing: gh (core, required) -> https://cli.github.com", res.stdout)
+        self.assertIn("missing: jq (core, required) -> sudo apt-get install jq", res.stdout)
 
     def test_kotlin_stack_detected_from_deep_sources(self):
         self._stub(*CORE_TOOLS)
@@ -61,7 +69,7 @@ class GlowDoctorTests(unittest.TestCase):
         deep.mkdir(parents=True)
         (deep / "Order.kt").write_text("class Order\n", encoding="utf-8")
 
-        res = self._run("--repo", str(self.repo))
+        res = self._run("--repo", str(self.repo), "--platform", "darwin")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(res.stdout.splitlines()[0], "stacks: core, kotlin (detected)")
         self.assertEqual(
@@ -95,7 +103,7 @@ class GlowDoctorTests(unittest.TestCase):
         self._stub(*CORE_TOOLS)
         (self.repo / "App.kt").write_text("class App\n", encoding="utf-8")
 
-        res = self._run("--repo", str(self.repo), "--stack", "k8s")
+        res = self._run("--repo", str(self.repo), "--stack", "k8s", "--platform", "darwin")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         lines = res.stdout.splitlines()
         self.assertEqual(lines[0], "stacks: core, k8s (requested)")

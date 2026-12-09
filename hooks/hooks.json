@@ -1,5 +1,5 @@
 {
-  "description": "Zero-token deterministic JVM gates on file edits and pre-push checks.",
+  "description": "Zero-token deterministic JVM gates on file edits and pre-push checks (warn-only by default; set GLOW_STRICT_PRE_PUSH=1 to block pushes).",
   "hooks": {
     "PostToolUse": [
       {

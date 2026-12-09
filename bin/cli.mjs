@@ -96,9 +96,10 @@ Commands:
 Options:
   --group <list>    Comma-separated groups: jvm, verify, harness, gh, k8s, other, all (default: all; alias: think -> harness)
   --skills <list>   Comma-separated skill names (overrides --group)
-  --target <list>   Comma-separated targets: agents, claude (default: agents,claude)
-                    agents -> ~/.agents/skills (Hermes Agent, Codex, universal)
-                    claude -> ~/.claude/skills + ~/.claude/agents (Claude Code)
+  --target <list>   Comma-separated targets: agents, claude, copilot (default: agents,claude)
+                    agents  -> ~/.agents/skills (Hermes Agent, Codex, universal)
+                    claude  -> ~/.claude/skills + ~/.claude/agents (Claude Code)
+                    copilot -> ~/.copilot/skills + ~/.copilot/agents (GitHub Copilot CLI & IntelliJ)
   --symlink         Symlink instead of copy (for local git checkouts)
   --dry-run         Show what would change without touching disk
   -v, --version     Print version
@@ -107,6 +108,7 @@ Options:
 Examples:
   npx github:glowienko/skills
   npx github:glowienko/skills install --group jvm,gh --target claude
+  npx github:glowienko/skills install --target copilot
   npx github:glowienko/skills install --symlink --target agents,claude
   npx github:glowienko/skills doctor
   npx github:glowienko/skills uninstall`);
@@ -167,18 +169,32 @@ function splitCsv(value) {
 function resolveTargets(targetCsv) {
   const home = os.homedir();
   const names = splitCsv(targetCsv);
-  const valid = new Set(['agents', 'claude']);
+  const valid = new Set(['agents', 'claude', 'copilot']);
   for (const n of names) {
     if (!valid.has(n)) {
-      console.error(`Invalid target '${n}'. Expected one of: agents, claude`);
+      console.error(`Invalid target '${n}'. Expected one of: agents, claude, copilot`);
       process.exit(2);
     }
   }
-  return names.map((name) =>
-    name === 'agents'
-      ? { name, skillsDir: path.join(home, '.agents', 'skills'), agentsDir: null }
-      : { name, skillsDir: path.join(home, '.claude', 'skills'), agentsDir: path.join(home, '.claude', 'agents') },
-  );
+  return names.map((name) => {
+    if (name === 'agents') {
+      return { name, skillsDir: path.join(home, '.agents', 'skills'), agentsDir: null, agentFormat: null };
+    }
+    if (name === 'copilot') {
+      return {
+        name,
+        skillsDir: path.join(home, '.copilot', 'skills'),
+        agentsDir: path.join(home, '.copilot', 'agents'),
+        agentFormat: 'copilot',
+      };
+    }
+    return {
+      name,
+      skillsDir: path.join(home, '.claude', 'skills'),
+      agentsDir: path.join(home, '.claude', 'agents'),
+      agentFormat: 'claude',
+    };
+  });
 }
 
 function resolveSelection(opts) {
@@ -207,6 +223,31 @@ function resolveSelection(opts) {
   }
   const wanted = new Set(groups);
   return allSkills.filter((s) => wanted.has(groupMap.get(s)));
+}
+
+function renderCopilotAgent(srcPath) {
+  const raw = fs.readFileSync(srcPath, 'utf8');
+  const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
+  if (!match) return raw;
+  const [, fm, body] = match;
+  const outFm = [];
+  for (const line of fm.split(/\r?\n/)) {
+    if (/^(name|description):/.test(line)) {
+      outFm.push(line);
+    }
+  }
+  outFm.push('tools: ["read", "search"]');
+  return `---\n${outFm.join('\n')}\n---\n${body}`;
+}
+
+function installCopilotAgent(src, dest, { dryRun }) {
+  if (dryRun) {
+    console.log(`  [dry-run] render: ${dest}`);
+    return;
+  }
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.rmSync(dest, { recursive: true, force: true });
+  fs.writeFileSync(dest, renderCopilotAgent(src), 'utf8');
 }
 
 function installEntry(src, dest, { symlink, dryRun }) {
@@ -272,8 +313,18 @@ function cmdInstall(opts) {
     const installedAgents = [];
     if (target.agentsDir && agents.length > 0) {
       for (const agent of agents) {
-        installEntry(path.join(REPO_ROOT, 'agents', agent), path.join(target.agentsDir, agent), opts);
-        installedAgents.push(agent);
+        if (target.agentFormat === 'copilot') {
+          const copilotName = agent.replace(/\.md$/, '.agent.md');
+          installCopilotAgent(
+            path.join(REPO_ROOT, 'agents', agent),
+            path.join(target.agentsDir, copilotName),
+            opts,
+          );
+          installedAgents.push(copilotName);
+        } else {
+          installEntry(path.join(REPO_ROOT, 'agents', agent), path.join(target.agentsDir, agent), opts);
+          installedAgents.push(agent);
+        }
       }
     }
     if (!opts.dryRun) {
@@ -407,7 +458,13 @@ function cmdDoctor() {
     console.log(`  [OPT ] ${'context7'.padEnd(9)} ${'optional (versioned docs)'.padEnd(28)} not configured (fallback: web/metadata)`);
   }
   if (missingBrew.length > 0) {
-    console.log(`\nInstall missing tools on macOS:\n  brew install ${missingBrew.join(' ')}`);
+    if (process.platform === 'darwin') {
+      console.log(`\nInstall missing tools on macOS:\n  brew install ${missingBrew.join(' ')}`);
+    } else {
+      console.log(
+        `\nInstall missing tools via your OS package manager or official releases:\n  missing: ${missingBrew.join(', ')}`,
+      );
+    }
   } else {
     console.log('\nAll required tools are installed.');
   }

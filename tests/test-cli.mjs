@@ -171,6 +171,33 @@ test('install --dry-run does not create files', () => {
   }
 });
 
+test('install --target copilot installs skills, shared scripts, and read-only .agent.md files, then uninstalls cleanly', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-copilot-'));
+  try {
+    const res = runCli(['install', '--group', 'jvm,harness', '--target', 'copilot'], home);
+    assert.equal(res.status, 0, res.stderr);
+    assert.ok(fs.existsSync(path.join(home, '.copilot', 'skills', 'jvm-implement', 'SKILL.md')));
+    assert.ok(fs.existsSync(path.join(home, '.copilot', 'skills', 'scripts', 'jvm-gates.sh')));
+
+    const reviewerPath = path.join(home, '.copilot', 'agents', 'jvm-reviewer.agent.md');
+    const refinerPath = path.join(home, '.copilot', 'agents', 'plan-refiner.agent.md');
+    assert.ok(fs.existsSync(reviewerPath));
+    assert.ok(fs.existsSync(refinerPath));
+    const reviewerText = fs.readFileSync(reviewerPath, 'utf8');
+    assert.match(reviewerText, /^---\nname: jvm-reviewer\n/);
+    assert.match(reviewerText, /tools: \["read", "search"\]/);
+    assert.doesNotMatch(reviewerText, /disallowedTools:/);
+
+    const un = runCli(['uninstall', '--target', 'copilot'], home);
+    assert.equal(un.status, 0, un.stderr);
+    assert.ok(!fs.existsSync(path.join(home, '.copilot', 'skills', 'jvm-implement')));
+    assert.ok(!fs.existsSync(reviewerPath));
+    assert.ok(!fs.existsSync(refinerPath));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('doctor prints tool checks', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-doc-'));
   try {

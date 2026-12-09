@@ -7,10 +7,18 @@ description: >-
 inputs:
   base-ref:
     description: >-
-      Base git ref to diff against (default: origin/${{ github.base_ref }} on
-      pull requests, or HEAD~1 on push events).
+      Base git ref to diff against (default: merge-base with origin/${{ github.base_ref }}
+      on pull requests, or HEAD~1 on push events). Use actions/checkout with fetch-depth: 0
+      so merge-base resolves cleanly on stale PR branches.
     required: false
     default: ""
+  run-test-proof:
+    description: >-
+      Run test-proof.py against JUnit XML reports (true|false). Requires running
+      mvn test / ./gradlew test earlier in the same job; set false to run static/invariant
+      gates standalone.
+    required: false
+    default: "true"
   run-static:
     description: Run static-gate.py when Kotlin files changed (true|false).
     required: false
@@ -29,6 +37,8 @@ runs:
         ACTION_SCRIPTS: ${{ github.action_path }}/../../scripts
         INPUT_BASE_REF: ${{ inputs.base-ref }}
         GH_BASE_REF: ${{ github.base_ref }}
+        GH_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        RUN_TEST_PROOF: ${{ inputs.run-test-proof }}
         RUN_STATIC: ${{ inputs.run-static }}
         RUN_DRIFT: ${{ inputs.run-drift }}
       run: |
@@ -38,7 +48,14 @@ runs:
         if [ -z "$BASE_REF" ] && [ -n "$GH_BASE_REF" ]; then
           BASE_REF="origin/$GH_BASE_REF"
           if ! git rev-parse --verify "${BASE_REF}^{commit}" >/dev/null 2>&1; then
-            git fetch --no-tags origin "+refs/heads/${GH_BASE_REF}:refs/remotes/origin/${GH_BASE_REF}" --depth=1
+            if [ -n "${GH_BASE_SHA:-}" ]; then
+              git fetch --no-tags origin "$GH_BASE_SHA" --depth=1 || true
+            fi
+            if [ -n "${GH_BASE_SHA:-}" ] && git rev-parse --verify "${GH_BASE_SHA}^{commit}" >/dev/null 2>&1; then
+              BASE_REF="$GH_BASE_SHA"
+            else
+              git fetch --no-tags origin "+refs/heads/${GH_BASE_REF}:refs/remotes/origin/${GH_BASE_REF}" --depth=1
+            fi
           fi
         fi
         if [ -z "$BASE_REF" ]; then
@@ -49,7 +66,15 @@ runs:
           fi
         fi
 
-        python3 "$ACTION_SCRIPTS/test-proof.py"
+        # Prefer merge-base so stale PR branches never fail on unrelated commits merged to base
+        MERGE_BASE="$(git merge-base "$BASE_REF" HEAD 2>/dev/null || true)"
+        if [ -n "$MERGE_BASE" ]; then
+          BASE_REF="$MERGE_BASE"
+        fi
+
+        if [ "$RUN_TEST_PROOF" = "true" ]; then
+          python3 "$ACTION_SCRIPTS/test-proof.py"
+        fi
         python3 "$ACTION_SCRIPTS/jvm-invariant-gate.py" --base "$BASE_REF"
         python3 "$ACTION_SCRIPTS/spring-props-gate.py" --base "$BASE_REF"
 

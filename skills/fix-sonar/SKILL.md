@@ -38,7 +38,7 @@ After any source edit, run the full build/test command once. Do not re-fetch iss
 ```markdown
 | Issue | Rule | Outcome | Evidence |
 |---|---|---|---|
-| AX... | java:S112 | fixed | `Example.kt`: specific domain exception |
+| AX... | java:S112 | fixed | `Example.java`: specific domain exception |
 | AY... | java:S112 | same-root -> AX... | same constructor fixed above |
 ```
 

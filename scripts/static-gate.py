@@ -161,7 +161,10 @@ def main() -> int:
         if shutil.which(tool):
             runnable.append(tool)
         elif own[tool]:
-            print(f"ERROR: `{tool}` not on PATH; install with `brew install {tool}`", file=sys.stderr)
+            print(
+                f"ERROR: `{tool}` not on PATH; install `{tool}` (macOS: `brew install {tool}`; Linux: package manager or release binary)",
+                file=sys.stderr,
+            )
             return 2
         else:
             print(f"WARNING: {tool} not installed and not configured in repo; skipping {tool}")

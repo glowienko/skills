@@ -67,7 +67,7 @@ done
 [[ -z "$PR" || "$EXPLICIT_BRANCH" == false ]] || die "--pr and --branch are mutually exclusive"
 
 command -v curl >/dev/null || die "curl not found"
-command -v jq   >/dev/null || die "jq not found (brew install jq)"
+command -v jq   >/dev/null || die "jq not found (install via your package manager, e.g. brew install jq or apt-get install jq)"
 
 [[ -n "$SONAR_HOST" ]] || die "no SonarQube host: set \$SONAR_HOST or pass --host <URL>"
 SONAR_HOST="${SONAR_HOST%/}"
