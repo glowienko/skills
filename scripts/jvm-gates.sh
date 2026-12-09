@@ -2,10 +2,10 @@
 # jvm-gates.sh — run the JVM verification gates in order, one GATE line each.
 # Usage: scripts/jvm-gates.sh --base <REF> [--fix]
 #   test-proof.py (no --base; reads the build's test reports), jvm-invariant-gate.py, spring-props-gate.py,
-#   and static-gate.py (only when .kt/.kts files changed or are untracked).
+#   verify-drift.sh --all, and static-gate.py (only when .kt/.kts files changed or are untracked).
 # Gates run from the repo root. static-gate.py runs first so its `ktlint -F` edits precede test-proof.py's
 # freshness check. Each gate's output goes to a temp file; its machine status line (TESTS:, JVM-INVARIANTS:,
-# SPRING-PROPS:, STATIC:) is printed verbatim, and its WARNING: lines are forwarded on success. On the first
+# SPRING-PROPS:, STATIC:, DRIFT:) is printed verbatim, and its WARNING: lines are forwarded on success. On the first
 # non-zero exit, the captured tail goes to stderr and the script exits with that gate's exit code.
 set -euo pipefail
 
@@ -58,7 +58,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 # status_line FILE: last machine status line of a gate's output, or empty.
 status_line() {
-  grep -E '^(TESTS|JVM-INVARIANTS|SPRING-PROPS|STATIC):' "$1" | tail -1 || true
+  grep -E '^(TESTS|JVM-INVARIANTS|SPRING-PROPS|STATIC|DRIFT):' "$1" | tail -1 || true
 }
 
 # run_gate NAME CMD...: run one gate, print its GATE line, forwarded WARNING lines and status line; stop on failure.
@@ -95,5 +95,6 @@ fi
 run_gate test-proof python3 "$S/test-proof.py"
 run_gate jvm-invariant python3 "$S/jvm-invariant-gate.py" --base "$BASE"
 run_gate spring-props python3 "$S/spring-props-gate.py" --base "$BASE"
+run_gate verify-drift "$S/verify-drift.sh" --all
 
 exit 0

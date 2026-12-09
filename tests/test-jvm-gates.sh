@@ -29,8 +29,8 @@ cp "$SCRIPT" "$BIN/jvm-gates.sh"
 chmod +x "$BIN/jvm-gates.sh"
 
 make_stub() {
-  local name="$1" line="$2"
-  cat > "$BIN/$name.py" <<EOF
+  local name="$1" line="$2" ext="${3:-.py}"
+  cat > "$BIN/$name$ext" <<EOF
 #!/usr/bin/env python3
 import os, sys
 from pathlib import Path
@@ -49,11 +49,13 @@ print(override.read_text(encoding="utf-8").strip() if override.exists() else "$l
 rc = int(os.environ.get("FAIL_RC", "0")) if os.environ.get("FAIL_GATE") == name else 0
 sys.exit(rc)
 EOF
+  chmod +x "$BIN/$name$ext"
 }
 make_stub test-proof "TESTS: 3 passed, 0 failed, 0 skipped | fresh: yes | sha: abc1234"
 make_stub jvm-invariant-gate "JVM-INVARIANTS: PASS (0 violations)"
 make_stub spring-props-gate "SPRING-PROPS: PASS (0 new issues)"
 make_stub static-gate "STATIC: PASS (0 blockers, 0 warnings)"
+make_stub verify-drift "DRIFT: N/A (no verify-*/SKILL.md found)" ".sh"
 
 REPO="$TMP/repo"
 mkdir -p "$REPO/src"
@@ -90,14 +92,17 @@ new_case allpass
 echo "class B" > "$REPO/src/B.kt"
 run_jvm --base HEAD
 [ "$RC" -eq 0 ] || fail "all-pass should exit 0, got $RC"
-[ "$(grep -c '^GATE ' "$TMP/out")" -eq 4 ] || fail "all-pass should print 4 GATE lines"
+[ "$(grep -c '^GATE ' "$TMP/out")" -eq 5 ] || fail "all-pass should print 5 GATE lines"
 grep -qx "GATE test-proof: PASS" "$TMP/out" || fail "missing GATE test-proof: PASS"
 grep -qx "TESTS: 3 passed, 0 failed, 0 skipped | fresh: yes | sha: abc1234" "$TMP/out" \
   || fail "TESTS status line must be verbatim"
 grep -qx "GATE static: PASS" "$TMP/out" || fail "missing GATE static: PASS"
+grep -qx "GATE verify-drift: PASS" "$TMP/out" || fail "missing GATE verify-drift: PASS"
+grep -qx "DRIFT: N/A (no verify-\*/SKILL.md found)" "$TMP/out" || fail "missing DRIFT status line"
 [ -f "$STUB_DIR/ran-static-gate" ] || fail "static-gate should run when .kt is untracked"
+[ "$(cat "$STUB_DIR/ran-verify-drift")" = "--all" ] || fail "verify-drift must be invoked with --all"
 rm -f "$REPO/src/B.kt"
-pass "all gates pass: 4 GATE lines, status lines verbatim, exit 0"
+pass "all gates pass: 5 GATE lines, status lines verbatim, exit 0"
 
 # --- positive: .kt change tracked-modified triggers static-gate ---
 new_case tracked
@@ -114,10 +119,10 @@ new_case mdonly
 echo "more" >> "$REPO/README.md"
 run_jvm --base HEAD
 [ "$RC" -eq 0 ] || fail "md-only change should exit 0, got $RC"
-[ "$(grep -c '^GATE ' "$TMP/out")" -eq 3 ] || fail "md-only change should print 3 GATE lines"
+[ "$(grep -c '^GATE ' "$TMP/out")" -eq 4 ] || fail "md-only change should print 4 GATE lines"
 [ ! -e "$STUB_DIR/ran-static-gate" ] || fail "static-gate must not run for a .md-only change"
 git -C "$REPO" checkout -q -- README.md
-pass ".md-only change does not run static-gate (3 GATE lines)"
+pass ".md-only change does not run static-gate (4 GATE lines)"
 
 # --- negative: invariant failure stops the run and skips spring-props ---
 new_case invfail
@@ -183,5 +188,18 @@ grep -qx "GATE static: SKIP" "$TMP/out" || fail "skipped static gate must print 
 ! grep -q "GATE static: PASS" "$TMP/out" || fail "skipped static gate must not claim PASS"
 rm -f "$REPO/src/S.kt"
 pass "STATIC: SKIP is labelled GATE static: SKIP, never PASS"
+
+# --- negative: verify-drift failure fails jvm-gates and prints drifted files ---
+new_case driftfail
+echo "DRIFT: src/RetryPolicy.kt" > "$STUB_DIR/extra-verify-drift"
+echo "DRIFT: DETECTED" > "$STUB_DIR/status-verify-drift"
+export FAIL_GATE=verify-drift FAIL_RC=1
+run_jvm --base HEAD
+unset FAIL_GATE FAIL_RC
+[ "$RC" -eq 1 ] || fail "verify-drift failure should exit 1, got $RC"
+grep -qx "GATE verify-drift: FAIL (exit 1)" "$TMP/out" || fail "missing GATE verify-drift FAIL line"
+grep -qx "DRIFT: DETECTED" "$TMP/out" || fail "missing DRIFT: DETECTED status line"
+grep -q "DRIFT: src/RetryPolicy.kt" "$TMP/err" || fail "drifted file should appear in stderr tail"
+pass "verify-drift failure exits 1 with DRIFT: DETECTED and stderr tail"
 
 echo "ALL jvm-gates CHECKS PASSED"

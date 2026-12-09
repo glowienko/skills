@@ -15,6 +15,7 @@ Require verbatim machine output from the parent:
 - `jvm-invariant-gate.py --base <REF>` output.
 - `spring-props-gate.py --base <REF>` output (validates Spring config keys, duplicate YAML keys, literal secrets, `@Value("${...}")` placeholders, unsafe `ddl-auto`, `open-in-view: true`, and actuator `*`/sensitive endpoint exposure against the repo's Boot metadata).
 - `static-gate.py --base <REF>` output whenever `.kt`/`.kts` files changed.
+- `verify-drift.sh --all` output (`DRIFT: NONE`, or `DRIFT: N/A` / `n/a` when no `.agents/skills/verify-*` exists; included in `jvm-gates.sh`) — `DRIFT: DETECTED` is a BLOCKER.
 
 Reject hand-typed test summaries. If `test-proof.py` output is missing, `fresh: no`, or non-zero failed/skipped (and no remote CI proof applies), stop and return `Verdict: BLOCKED`.
 
@@ -63,6 +64,7 @@ Report every finding you can back; the parent filters and owns the user conversa
 - jvm-invariant-gate: <verbatim JVM-INVARIANTS: ... line>
 - spring-props-gate: <verbatim SPRING-PROPS: ... line | n/a (no config changed)>
 - static-gate: <verbatim STATIC: ... line | n/a (no Kotlin)>
+- verify-drift: <verbatim DRIFT: ... line | n/a (no formal verifiers)>
 
 Verdict: APPROVE | APPROVE WITH WARNINGS | REJECT | BLOCKED
 ```

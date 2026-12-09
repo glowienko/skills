@@ -16,7 +16,7 @@ Implement the plan, spec, or ticket in a Java, Kotlin, or mixed JVM repo. Set `S
    - Domain unit tests with in-memory fakes; property tests (`jqwik` / `kotest-property`) for parsers, codecs, math, and state transitions; an integration or E2E test (Testcontainers + WireMock) per new or changed entry point (a narrow delta may use a slice test).
 
    Pick edit tools pragmatically (native edits, or a rerunnable script or OpenRewrite for mechanical multi-file changes that fails on zero matches). Compile after each batch. Done when every slice is green.
-4. **Deterministic proof gates.** Iterate with the repo's fast check, then run its full suite once, serially, then `$S/jvm-gates.sh --base $FIXED_POINT --fix` (runs `test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, and `static-gate.py` when Kotlin changed; stops at the first failure). Done when it exits `0` with `fresh: yes`.
+4. **Deterministic proof gates.** Iterate with the repo's fast check, then run its full suite once, serially, then `$S/jvm-gates.sh --base $FIXED_POINT --fix` (runs `test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, `verify-drift.sh --all`, and `static-gate.py` when Kotlin changed; stops at the first failure). Done when it exits `0` with `fresh: yes`.
 5. **Self-audit & behavioral E2E.** Audit the diff; add missing tests or ADR amendments, then rerun Step 4 if anything changed. Check:
    - **Terminal error paths:** retries and fallbacks land on the intended outcome at the final failure.
    - **Loop & pagination bounds:** each drain, poll, or paging loop has a test proving it terminates with more items than one batch.
@@ -38,7 +38,7 @@ Hand off only when Step 4 exits `0` (`fresh: yes`), Step 5 passes, and Step 7 is
 
 Emit the machine blocks, plus brief context where it helps:
 - `git diff --stat` and `git log --oneline` for `$FIXED_POINT..HEAD`
-- Verbatim `jvm-gates.sh` output (`TESTS: ... | fresh: yes | sha: ...`, `JVM-INVARIANTS`, `SPRING-PROPS`, `STATIC` when Kotlin changed)
+- Verbatim `jvm-gates.sh` output (`TESTS: ... | fresh: yes | sha: ...`, `JVM-INVARIANTS`, `SPRING-PROPS`, `DRIFT`, `STATIC` when Kotlin changed)
 - Review triage: `rounds: 1|2`; `accepted:` / `declined:` with reasons; `Open decisions:` (flag unresolved BLOCKERs as blocking PR)
 
 Ready for `pr-publish` when `Open decisions` has no unresolved BLOCKERs. Run `/jvm-review` only for a requested separate-session audit or inline GitHub PR review.

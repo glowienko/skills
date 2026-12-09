@@ -3,7 +3,7 @@
 tlc-to-mermaid.py: Run TLC on a TLA+ spec (.tla + .cfg) and emit a Mermaid
 stateDiagram-v2 plus shortest counterexample trace on invariant violation.
 
-Usage: tlc-to-mermaid.py <spec.tla> [--cfg <spec.cfg>] [--out <file.md>]
+Usage: tlc-to-mermaid.py <spec.tla> [--cfg <spec.cfg>] [--out <file.md>] [--allow-uncovered]
 
 TLC resolution order:
   1. $TLC_CMD (split via shlex)
@@ -11,8 +11,8 @@ TLC resolution order:
   3. `java -cp $TLA2TOOLS_JAR tlc2.TLC` when $TLA2TOOLS_JAR points to an existing jar
 
 Exit codes:
-  0  PASS (zero invariant/deadlock violations)
-  1  VIOLATION (invariant violation, deadlock, or temporal property failure)
+  0  PASS (zero invariant/deadlock violations and all declared actions fired)
+  1  VIOLATION or VACUOUS (property violation, deadlock, or 0-hit declared action)
   2  ERROR (missing TLC, missing spec/cfg, or tool/syntax crash)
 """
 
@@ -32,6 +32,10 @@ DOT_NODE_RE = re.compile(r'^\s*"?(?P<id>-?\d+)"?\s*\[(?P<attrs>[^\]]*)\]\s*;?\s*
 DOT_EDGE_RE = re.compile(r'^\s*"?(?P<src>-?\d+)"?\s*->\s*"?(?P<dst>-?\d+)"?\s*(?:\[(?P<attrs>[^\]]*)\])?\s*;?\s*$')
 LABEL_ATTR_RE = re.compile(r'label\s*=\s*"((?:\\.|[^"\\])*)"')
 STATE_HEADER_RE = re.compile(r"^State\s+(\d+):\s*(.*)$")
+COVERAGE_HEADER_RE = re.compile(r"^The coverage statistics at\b")
+COVERAGE_ACTION_RE = re.compile(
+    r"^<(?P<action>[A-Za-z0-9_]+)(?:\s+[^>]*)?>:\s*(?P<first>\d+)(?::(?P<second>\d+))?\s*$"
+)
 
 
 def resolve_tlc_cmd() -> list[str] | None:
@@ -136,6 +140,23 @@ def parse_counterexample(output: str) -> tuple[str | None, list[tuple[int, str, 
     return violation, trace
 
 
+def parse_coverage(output: str) -> dict[str, int]:
+    """Extract action hit counts from the final TLC -coverage report."""
+    actions: dict[str, int] = {}
+    for raw in output.splitlines():
+        line = raw.strip()
+        if COVERAGE_HEADER_RE.match(line):
+            actions = {}
+            continue
+        m = COVERAGE_ACTION_RE.match(line)
+        if m:
+            first = int(m.group("first"))
+            second = m.group("second")
+            hits = max(first, int(second)) if second is not None else first
+            actions[m.group("action")] = hits
+    return actions
+
+
 def render_counterexample_mermaid(trace: list[tuple[int, str, list[str]]]) -> str:
     lines = ["stateDiagram-v2"]
     for num, _hdr, vars_list in trace:
@@ -157,6 +178,11 @@ def main() -> int:
     ap.add_argument("spec", help="Path to .tla specification file")
     ap.add_argument("--cfg", help="Path to .cfg file (default: <spec_stem>.cfg)")
     ap.add_argument("--out", help="Optional output markdown file path")
+    ap.add_argument(
+        "--allow-uncovered",
+        action="store_true",
+        help="Opt out of -coverage 1 vacuity check (allow 0-hit actions)",
+    )
     args = ap.parse_args()
 
     spec_path = Path(args.spec).resolve()
@@ -187,6 +213,7 @@ def main() -> int:
             str(meta_dir),
             "-config",
             str(cfg_path),
+            *([] if args.allow_uncovered else ["-coverage", "1"]),
             "-dump",
             "dot",
             str(dot_path),
@@ -220,6 +247,17 @@ def main() -> int:
                     ce_lines.append(f"- **State {num}** `{hdr}`: " + "; ".join(vars_list))
             sections.append("\n".join(ce_lines))
             summary = f"TLC: VIOLATION ({headline} | trace: {len(trace)} states)"
+            sections.append(summary)
+            rendered = "\n\n".join(sections) + "\n"
+            if args.out:
+                Path(args.out).write_text(rendered, encoding="utf-8")
+            print(rendered, end="")
+            return 1
+
+        uncovered = [name for name, hits in parse_coverage(combined).items() if hits == 0]
+        if uncovered and not args.allow_uncovered:
+            detail = ", ".join(f"{name}: 0 hits" for name in uncovered)
+            summary = f"TLC: VACUOUS ({detail})"
             sections.append(summary)
             rendered = "\n\n".join(sections) + "\n"
             if args.out:
