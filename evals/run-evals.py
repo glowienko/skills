@@ -2007,7 +2007,12 @@ def format_terminal_summary(scorecard: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def compare_scorecards(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+def compare_scorecards(
+    old: dict[str, Any],
+    new: dict[str, Any],
+    *,
+    max_token_regression_pct: float | None = None,
+) -> dict[str, Any]:
     """Compare two saved scorecards (one-diff-per-lever A/B regression check)."""
     old_ov = old["summary"]["overall"]
     new_ov = new["summary"]["overall"]
@@ -2021,10 +2026,12 @@ def compare_scorecards(old: dict[str, Any], new: dict[str, Any]) -> dict[str, An
 
     old_tok = old_ov.get("tokens") or {}
     new_tok = new_ov.get("tokens") or {}
-    if old_tok.get("tokens_per_accepted_case") is not None and new_tok.get("tokens_per_accepted_case") is not None:
-        deltas["tokens_per_accepted_case"] = round(
-            new_tok["tokens_per_accepted_case"] - old_tok["tokens_per_accepted_case"], 1
-        )
+    old_tpa = old_tok.get("tokens_per_accepted_case")
+    new_tpa = new_tok.get("tokens_per_accepted_case")
+    if old_tpa is not None and new_tpa is not None:
+        deltas["tokens_per_accepted_case"] = round(new_tpa - old_tpa, 1)
+        if old_tpa > 0:
+            deltas["tokens_per_accepted_case_pct"] = round((new_tpa - old_tpa) / old_tpa * 100.0, 2)
     if old_tok.get("cache_hit_ratio") is not None and new_tok.get("cache_hit_ratio") is not None:
         deltas["cache_hit_ratio"] = round(
             new_tok["cache_hit_ratio"] - old_tok["cache_hit_ratio"], 6
@@ -2064,18 +2071,20 @@ def compare_scorecards(old: dict[str, Any], new: dict[str, Any]) -> dict[str, An
         if old_val is not None and new_val is not None and old_val != new_val:
             warnings.append(f"{key} mismatch: old={old_val!r} vs new={new_val!r}")
 
-    return {
+    result: dict[str, Any] = {
         "old": {
             "provider": old.get("provider"),
             "model": old.get("model"),
             "pass@k": old_ov["pass@k"],
             "pass^k": old_ov["pass^k"],
+            "tokens_per_accepted_case": old_tpa,
         },
         "new": {
             "provider": new.get("provider"),
             "model": new.get("model"),
             "pass@k": new_ov["pass@k"],
             "pass^k": new_ov["pass^k"],
+            "tokens_per_accepted_case": new_tpa,
         },
         "shared_cases": len(shared_ids),
         "warnings": warnings,
@@ -2083,6 +2092,19 @@ def compare_scorecards(old: dict[str, Any], new: dict[str, Any]) -> dict[str, An
         "regressions": regressions,
         "improvements": improvements,
     }
+    if max_token_regression_pct is not None:
+        actual_pct = deltas.get("tokens_per_accepted_case_pct")
+        exceeded = (actual_pct is not None and actual_pct > max_token_regression_pct) or (
+            old_tpa is not None and old_tpa > 0 and new_tpa is None
+        )
+        result["token_regression"] = {
+            "exceeded": exceeded,
+            "max_pct": max_token_regression_pct,
+            "actual_pct": actual_pct,
+            "old_tokens_per_accepted_case": old_tpa,
+            "new_tokens_per_accepted_case": new_tpa,
+        }
+    return result
 
 
 def format_comparison(diff: dict[str, Any]) -> str:
@@ -2103,7 +2125,27 @@ def format_comparison(diff: dict[str, Any]) -> str:
         ]
     )
     if "tokens_per_accepted_case" in d:
-        lines.append(f"tok/acc: delta {d['tokens_per_accepted_case']:+.1f} tokens/accepted case")
+        old_tpa = diff["old"].get("tokens_per_accepted_case")
+        new_tpa = diff["new"].get("tokens_per_accepted_case")
+        pct = d.get("tokens_per_accepted_case_pct")
+        pct_part = f" ({pct:+.1f}%)" if pct is not None else ""
+        treg = diff.get("token_regression")
+        gate_part = ""
+        if treg is not None:
+            gate_part = (
+                f" [TOKEN REGRESSION > +{treg['max_pct']:.1f}%]"
+                if treg["exceeded"]
+                else f" [OK <= +{treg['max_pct']:.1f}%]"
+            )
+        lines.append(
+            f"TOK/ACC: {old_tpa:.0f} -> {new_tpa:.0f} "
+            f"(delta {d['tokens_per_accepted_case']:+.1f}{pct_part}){gate_part}"
+        )
+    elif (diff.get("token_regression") or {}).get("exceeded"):
+        treg = diff["token_regression"]
+        lines.append(
+            f"TOK/ACC: {treg['old_tokens_per_accepted_case']:.0f} -> N/A [TOKEN REGRESSION: 0 accepted cases]"
+        )
     if "cache_hit_ratio" in d:
         lines.append(f"cache  : delta {d['cache_hit_ratio'] * 100:+.1f}% hit ratio")
     lines.append(
@@ -2205,6 +2247,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         metavar=("OLD_JSON", "NEW_JSON"),
         default=None,
         help="Compare two saved scorecard JSON files and report deltas/regressions",
+    )
+    ap.add_argument(
+        "--max-token-regression-pct",
+        type=float,
+        default=None,
+        help="With --compare, exit 1 if tokens_per_accepted_case regresses by more than this percentage",
     )
     ap.add_argument(
         "--provider",
@@ -2361,11 +2409,19 @@ def main(argv: list[str] | None = None) -> int:
     ap = build_arg_parser()
     args = ap.parse_args(argv)
 
+    if args.max_token_regression_pct is not None and args.max_token_regression_pct < 0:
+        print("ERROR: --max-token-regression-pct must be >= 0", file=sys.stderr)
+        return 2
+
     if args.compare:
         try:
             old_doc = json.loads(Path(args.compare[0]).read_text(encoding="utf-8"))
             new_doc = json.loads(Path(args.compare[1]).read_text(encoding="utf-8"))
-            diff = compare_scorecards(old_doc, new_doc)
+            diff = compare_scorecards(
+                old_doc,
+                new_doc,
+                max_token_regression_pct=args.max_token_regression_pct,
+            )
         except Exception as exc:  # noqa: BLE001
             print(f"ERROR: failed comparing scorecards: {exc}", file=sys.stderr)
             return 2
@@ -2382,7 +2438,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Saved comparison JSON: {args.out}")
         if args.report_only:
             return 0
-        return 0 if not diff["regressions"] else 1
+        token_regressed = bool((diff.get("token_regression") or {}).get("exceeded"))
+        return 0 if (not diff["regressions"] and not token_regressed) else 1
 
     if args.trials < 1:
         print("ERROR: --trials must be >= 1", file=sys.stderr)

@@ -23,10 +23,14 @@ python3 -B -m py_compile \
   skills/formal-verify/scripts/tlc-to-mermaid.py \
   skills/ask-glow/scripts/glow-catalog.py \
   skills/ask-glow/scripts/glow-doctor.py \
+  hooks/post-edit-gate.py \
+  hooks/pre-push-gate.py \
   evals/run-evals.py \
+  evals/render-scorecard.py \
   evals/sandbox_harness.py \
   tests/lint-skills.py \
   tests/test_evals.py \
+  tests/test_hooks.py \
   tests/test_static_gate.py \
   tests/test_test_proof.py \
   tests/test_jvm_invariant_gate.py \
@@ -155,6 +159,13 @@ echo "== 23. Unit tests: jvm-gates.sh =="
 
 echo "== 24. Unit tests: ask-glow (glow-catalog.py, glow-doctor.py) =="
 python3 -B -m unittest -v tests/test_glow_catalog.py tests/test_glow_doctor.py
+
+echo "== 25. Unit tests: plugin hooks & reusable GitHub Action =="
+python3 -B -m unittest -v tests/test_hooks.py
+if command -v ruby >/dev/null 2>&1; then
+  ruby -ryaml -e 'YAML.safe_load(File.read("actions/jvm-gates/action.yml"))'
+  echo "ok - actions/jvm-gates/action.yml YAML valid"
+fi
 
 echo ""
 echo "ALL CHECKS PASSED"

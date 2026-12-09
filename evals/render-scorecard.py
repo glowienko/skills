@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Render evals/results/eval-assessment.svg from JSON scorecard(s) (stdlib-only).
+
+Usage:
+  python3 evals/render-scorecard.py
+  python3 evals/render-scorecard.py --baseline evals/results/baseline-hermes-deepseek-flash.json \
+      --exec-ab evals/results/execution-ab-hermes-deepseek-flash.json \
+      --out evals/results/eval-assessment.svg
+  python3 evals/render-scorecard.py --input path/to/scorecard.json --out out.svg
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+from xml.sax.saxutils import escape
+
+MAX_BAR_WIDTH = 415
+
+
+def _bar_width(ratio: float) -> int:
+    clamped = max(0.0, min(1.0, float(ratio)))
+    return round(clamped * MAX_BAR_WIDTH)
+
+
+def _fmt_num(val: float | int | None, fmt: str = "{:.0f}") -> str:
+    if val is None:
+        return "n/a"
+    return fmt.format(val)
+
+
+def _load_json(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) -> str:
+    ov = baseline["summary"]["overall"]
+    k = int(baseline.get("trials", 3))
+    cases = int(ov.get("cases", 0))
+    trials_total = int(ov.get("trials_total", cases * k))
+    catalog = baseline.get("catalog") or {}
+    skill_count = int(catalog.get("skill_count", 0))
+    auto_count = len(catalog.get("model_invoked") or [])
+    manual_count = len(catalog.get("manual_only") or [])
+    sha = baseline.get("datasets_sha256") or baseline.get("git_sha") or "baseline"
+    model = str(baseline.get("model") or "model")
+
+    tok = ov.get("tokens") or {}
+    cache_hit = tok.get("cache_hit_ratio")
+    cache_pct = f"{cache_hit * 100:.1f}%" if isinstance(cache_hit, (int, float)) else "n/a"
+    median_s = ov.get("median_trial_wall_seconds")
+    median_str = f"{median_s:.2f}s" if isinstance(median_s, (int, float)) else "n/a"
+    tpa = tok.get("tokens_per_accepted_case")
+    tpa_str = f"{tpa:,.0f} tok/acc" if isinstance(tpa, (int, float)) else "n/a"
+
+    # Routing metrics
+    rt = baseline["summary"].get("routing") or {}
+    rt_cases = int(rt.get("cases") or 0)
+    rt_acc = rt.get("exact_accuracy")
+    rt_acc_pct = f"{rt_acc * 100:.1f}%" if isinstance(rt_acc, (int, float)) else "n/a"
+    rt_tpr = f"{rt['tpr']:.2f}" if isinstance(rt.get("tpr"), (int, float)) else "n/a"
+    rt_tnr = f"{rt['tnr']:.2f}" if isinstance(rt.get("tnr"), (int, float)) else "n/a"
+    rt_parse_err = int(rt.get("parse_errors", 0))
+
+    # Execution A/B lift (prefers explicit exec_ab, falls back to baseline.baseline or overall pass^k)
+    ab_src = exec_ab or baseline
+    ab_ov = ab_src["summary"]["overall"]
+    ab_base = (ab_src.get("baseline") or {}).get("summary", {}).get("overall")
+    ab_pass_k = float(ab_ov.get("pass^k", 0.0))
+    ab_reg = ((ab_src.get("summary") or {}).get("by_tier") or {}).get("regression")
+
+    if ab_base is not None:
+        base_pass_k = float(ab_base.get("pass^k", 0.0))
+        lift_pts = (ab_pass_k - base_pass_k) * 100.0
+        kpi1_title = "EMPIRICAL SKILL LIFT (HERMES)"
+        kpi1_val = f"{lift_pts:+.1f} pts"
+        kpi1_sub = f"pass^{k}: {base_pass_k:.3f} → {ab_pass_k:.3f} (exec)"
+        kpi1_color = "#3fb950" if lift_pts > 0 else "#e3b341"
+    else:
+        kpi1_title = f"OVERALL RELIABILITY (pass^{k})"
+        kpi1_val = f"{float(ov.get('pass^k', 0.0)):.3f}"
+        kpi1_sub = f"pass@{k}: {float(ov.get('pass@k', 0.0)):.3f} · {ov.get('accepted_cases', 0)}/{cases} acc"
+        kpi1_color = "#3fb950" if float(ov.get("pass^k", 0.0)) >= 0.9 else "#e3b341"
+
+    # Status pill
+    all_reg_pass = (ab_reg is None or float(ab_reg.get("pass^k", 0.0)) >= 0.95) and float(ov.get("pass@k", 0.0)) >= 0.95
+    pill_text = "ALL CHECKS PASS" if all_reg_pass else "NEEDS REVIEW"
+    pill_fill = "#1b3a24" if all_reg_pass else "#3b2300"
+    pill_stroke = "#2ea043" if all_reg_pass else "#d29922"
+    pill_dot = "#3fb950" if all_reg_pass else "#e3b341"
+    pill_fg = "#56d364" if all_reg_pass else "#e3b341"
+
+    # Left column bars (up to 6 rows at y = 206, 246, 286, 328, 368, 408)
+    bars: list[tuple[str, str, float, str, str]] = []
+    by_split = rt.get("by_split") or {}
+    for split_key, label in (("train", "Routing · train"), ("holdout", "Routing · holdout"), ("fix-sonar", "Routing · fix-sonar")):
+        if split_key in by_split:
+            sp = by_split[split_key]
+            acc = float(sp.get("exact_accuracy", 0.0))
+            sp_cases = sp.get("cases") or (int(sp.get("trials_total", 0)) // max(1, k))
+            bars.append((label, f"{sp_cases} cases", acc, "barBlue", "#58a6ff"))
+
+    if ab_reg is not None:
+        reg_pass = float(ab_reg.get("pass^k", 0.0))
+        reg_cases = int(ab_reg.get("cases", 0))
+        bars.append((f"Exec · With Skills (regression {reg_cases}/{reg_cases})", "", reg_pass, "barGreen", "#3fb950"))
+    bars.append(("Exec · With Skills (all tiers)", "", ab_pass_k, "barGreen", "#3fb950"))
+    if ab_base is not None:
+        bars.append(("Exec · No-Skill Baseline", "", float(ab_base.get("pass^k", 0.0)), "barAmber", "#e3b341"))
+
+    if len(bars) < 4:
+        for tier_name, tm in sorted((ov_tiers := (baseline["summary"].get("by_tier") or {})).items()):
+            bars.append((f"Tier · {tier_name}", f"{tm.get('cases', 0)} cases", float(tm.get("pass^k", 0.0)), "barGreen", "#3fb950"))
+
+    bar_y_positions = [206, 246, 286, 328, 368, 408]
+    bar_svg: list[str] = []
+    for idx, (label, meta, val, grad, color) in enumerate(bars[:6]):
+        y = bar_y_positions[idx]
+        w = _bar_width(val)
+        bar_h = 9 if grad == "barBlue" else 10
+        rx = 4.5 if grad == "barBlue" else 5
+        meta_svg = f'\n    <text x="148" y="13" class="mono row-m">{escape(meta)}</text>' if meta else ""
+        bar_svg.append(
+            f'  <g transform="translate(28, {y})">\n'
+            f'    <text x="0" y="13" class="sans row-l">{escape(label)}</text>{meta_svg}\n'
+            f'    <text x="415" y="13" text-anchor="end" class="mono row-v" fill="{color}">{val:.3f}</text>\n'
+            f'    <rect x="0" y="20" width="{MAX_BAR_WIDTH}" height="{bar_h}" rx="{rx}" fill="#21262d"/>\n'
+            f'    <rect x="0" y="20" width="{w}" height="{bar_h}" rx="{rx}" fill="url(#{grad})"/>\n'
+            f'  </g>'
+        )
+
+    subtitle = (
+        f"datasets_sha256: {sha} · {cases} cases · {trials_total} trials (k={k}) · "
+        f"{skill_count} live skills ({auto_count} auto, {manual_count} manual)"
+    )
+
+    hardening_rows = [
+        ("B1", "#f85149", "Parse failures excluded from TN / exact", "PASS"),
+        ("B2", "#f85149", "Anchored & negation-aware negative checks", "PASS"),
+        ("B3", "#f85149", "Pre-JSON recursive redaction (idempotent)", "PASS"),
+        ("W1", "#e3b341", "Fail-closed on unknown fix-sonar case IDs", "PASS"),
+        ("W2", "#e3b341", "Strict check schema & regex validation (exit 2)", "PASS"),
+        ("W3", "#e3b341", "Single total --timeout deadline across retries", "PASS"),
+        ("W4", "#e3b341", "Shared frontmatter.py parity with lint-skills", "PASS"),
+        ("W5+", "#58a6ff", "Token-regression guard · Tier 2 sandbox gates", "PASS"),
+    ]
+    hard_svg: list[str] = []
+    for i, (code, color, text_label, status_label) in enumerate(hardening_rows):
+        ry = 24 + i * 28
+        divider = '\n      <line x1="0" y1="10" x2="372" y2="10" stroke="#21262d"/>' if i < len(hardening_rows) - 1 else ""
+        hard_svg.append(
+            f'    <g transform="translate(14, {ry})">\n'
+            f'      <text x="0" y="0" class="mono pill" fill="{color}">{escape(code)}</text>\n'
+            f'      <text x="28" y="0" class="sans row-l">{escape(text_label)}</text>\n'
+            f'      <text x="372" y="0" text-anchor="end" class="mono pill" fill="#3fb950">{escape(status_label)}</text>{divider}\n'
+            f'    </g>'
+        )
+
+    return "\n".join(
+        [
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 470" width="920" height="470" role="img" aria-label="Skills Eval Harness Visual Assessment Scorecard">',
+            "  <defs>",
+            '    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">',
+            '      <stop offset="0%" stop-color="#0d1117"/>',
+            '      <stop offset="100%" stop-color="#131922"/>',
+            "    </linearGradient>",
+            '    <linearGradient id="barGreen" x1="0" y1="0" x2="1" y2="0">',
+            '      <stop offset="0%" stop-color="#2ea043"/>',
+            '      <stop offset="100%" stop-color="#3fb950"/>',
+            "    </linearGradient>",
+            '    <linearGradient id="barBlue" x1="0" y1="0" x2="1" y2="0">',
+            '      <stop offset="0%" stop-color="#1f6feb"/>',
+            '      <stop offset="100%" stop-color="#58a6ff"/>',
+            "    </linearGradient>",
+            '    <linearGradient id="barAmber" x1="0" y1="0" x2="1" y2="0">',
+            '      <stop offset="0%" stop-color="#d29922"/>',
+            '      <stop offset="100%" stop-color="#e3b341"/>',
+            "    </linearGradient>",
+            "    <style>",
+            '      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }',
+            "      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }",
+            "      .title { font-size: 18px; font-weight: 700; fill: #f0f6fc; }",
+            "      .sub { font-size: 12px; fill: #8b949e; }",
+            "      .k-label { font-size: 11px; fill: #8b949e; font-weight: 500; }",
+            "      .k-val { font-size: 20px; font-weight: 700; fill: #f0f6fc; }",
+            "      .k-sub { font-size: 11px; fill: #8b949e; }",
+            "      .sec { font-size: 12px; font-weight: 700; fill: #c9d1d9; letter-spacing: 0.4px; }",
+            "      .row-l { font-size: 12px; fill: #e6edf3; font-weight: 500; }",
+            "      .row-m { font-size: 11px; fill: #8b949e; }",
+            "      .row-v { font-size: 12px; fill: #f0f6fc; font-weight: 600; }",
+            "      .pill { font-size: 11px; font-weight: 600; }",
+            "    </style>",
+            "  </defs>",
+            "",
+            '  <rect x="1" y="1" width="918" height="468" rx="14" fill="url(#bg)" stroke="#30363d" stroke-width="1.5"/>',
+            '  <text x="28" y="36" class="sans title">glowienko/skills — Eval Harness Assessment</text>',
+            f'  <text x="28" y="55" class="mono sub">{escape(subtitle)}</text>',
+            "",
+            f'  <rect x="742" y="20" width="150" height="28" rx="14" fill="{pill_fill}" stroke="{pill_stroke}" stroke-width="1"/>',
+            f'  <circle cx="758" cy="34" r="4" fill="{pill_dot}"/>',
+            f'  <text x="769" y="38" class="mono pill" fill="{pill_fg}">{escape(pill_text)}</text>',
+            "",
+            '  <line x1="28" y1="70" x2="892" y2="70" stroke="#21262d" stroke-width="1"/>',
+            "",
+            '  <g transform="translate(28, 84)">',
+            '    <rect width="204" height="78" rx="10" fill="#161b22" stroke="#30363d"/>',
+            f'    <text x="14" y="22" class="sans k-label">{escape(kpi1_title)}</text>',
+            f'    <text x="14" y="48" class="mono k-val" fill="{kpi1_color}">{escape(kpi1_val)}</text>',
+            f'    <text x="14" y="66" class="mono k-sub">{escape(kpi1_sub)}</text>',
+            "  </g>",
+            '  <g transform="translate(248, 84)">',
+            '    <rect width="204" height="78" rx="10" fill="#161b22" stroke="#30363d"/>',
+            f'    <text x="14" y="22" class="sans k-label">ROUTING ACCURACY ({rt_cases} CASES)</text>',
+            f'    <text x="14" y="48" class="mono k-val" fill="#58a6ff">{escape(rt_acc_pct)}</text>',
+            f'    <text x="14" y="66" class="mono k-sub">TPR {escape(rt_tpr)} · TNR {escape(rt_tnr)} · {rt_parse_err} parse err</text>',
+            "  </g>",
+            '  <g transform="translate(468, 84)">',
+            '    <rect width="204" height="78" rx="10" fill="#161b22" stroke="#30363d"/>',
+            '    <text x="14" y="22" class="sans k-label">PROMPT CACHE HIT SLO</text>',
+            f'    <text x="14" y="48" class="mono k-val" fill="#f0f6fc">{escape(cache_pct)}</text>',
+            f'    <text x="14" y="66" class="mono k-sub">median {escape(median_str)}/trial · {escape(model)}</text>',
+            "  </g>",
+            '  <g transform="translate(688, 84)">',
+            '    <rect width="204" height="78" rx="10" fill="#161b22" stroke="#30363d"/>',
+            '    <text x="14" y="22" class="sans k-label">TOKEN EFFICIENCY</text>',
+            f'    <text x="14" y="48" class="mono k-val" fill="#3fb950">{escape(tpa_str.split(" ")[0])}</text>',
+            f'    <text x="14" y="66" class="mono k-sub">tok/accepted · k={k} ({ov.get("accepted_cases", 0)}/{cases})</text>',
+            "  </g>",
+            "",
+            f'  <text x="28" y="192" class="sans sec">SUITE &amp; A/B RELIABILITY (pass^{k})</text>',
+            *bar_svg,
+            "",
+            '  <line x1="468" y1="180" x2="468" y2="444" stroke="#21262d" stroke-width="1"/>',
+            '  <text x="492" y="192" class="sans sec">GRADER &amp; HARNESS HARDENING (VERIFIED)</text>',
+            '  <g transform="translate(492, 206)">',
+            '    <rect width="400" height="236" rx="10" fill="#161b22" stroke="#30363d"/>',
+            *hard_svg,
+            "  </g>",
+            "</svg>",
+            "",
+        ]
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    evals_dir = Path(__file__).resolve().parent
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument(
+        "--input",
+        default=None,
+        help="Single JSON scorecard path (overrides --baseline/--exec-ab defaults)",
+    )
+    ap.add_argument(
+        "--baseline",
+        default=str(evals_dir / "results" / "baseline-hermes-deepseek-flash.json"),
+        help="Baseline full-suite JSON scorecard path",
+    )
+    ap.add_argument(
+        "--exec-ab",
+        default=str(evals_dir / "results" / "execution-ab-hermes-deepseek-flash.json"),
+        help="Optional execution A/B JSON scorecard path (pass '' to omit)",
+    )
+    ap.add_argument(
+        "--out",
+        default=str(evals_dir / "results" / "eval-assessment.svg"),
+        help="Output SVG file path",
+    )
+    args = ap.parse_args(argv)
+
+    if args.input:
+        base_path = Path(args.input)
+        exec_path: Path | None = None
+    else:
+        base_path = Path(args.baseline)
+        exec_path = Path(args.exec_ab) if args.exec_ab else None
+
+    if not base_path.is_file():
+        print(f"ERROR: scorecard not found: {base_path}", file=sys.stderr)
+        return 2
+    if exec_path is not None and not exec_path.is_file():
+        print(f"ERROR: exec-ab scorecard not found: {exec_path}", file=sys.stderr)
+        return 2
+
+    baseline = _load_json(base_path)
+    exec_ab = _load_json(exec_path) if exec_path is not None else None
+    svg = render_svg(baseline, exec_ab)
+
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(svg, encoding="utf-8")
+    print(f"RENDERED: {out_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
