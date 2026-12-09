@@ -56,21 +56,34 @@ class Tool:
     name: str
     stack: str
     required: bool
-    install: str
+    install_macos: str
+    install_linux: str
     env: tuple[str, ...] = ()
+
+    def install_hint(self, platform: str) -> str:
+        if platform == "darwin":
+            return self.install_macos
+        return self.install_linux
 
 
 TOOLS: tuple[Tool, ...] = (
-    Tool("git", "core", True, "brew install git"),
-    Tool("gh", "core", True, "brew install gh"),
-    Tool("jq", "core", True, "brew install jq"),
-    Tool("python3", "core", True, "brew install python"),
-    Tool("detekt", "kotlin", False, "brew install detekt"),
-    Tool("ktlint", "kotlin", False, "brew install ktlint"),
-    Tool("kubectl", "k8s", False, "brew install kubernetes-cli"),
-    Tool("helm", "k8s", False, "brew install helm"),
-    Tool("yq", "k8s", False, "brew install yq"),
-    Tool("tlc", "formal", False, "set TLC_CMD or TLA2TOOLS_JAR (TLA+ Toolbox)", env=("TLC_CMD", "TLA2TOOLS_JAR")),
+    Tool("git", "core", True, "brew install git", "sudo apt-get install git (or distro pkg)"),
+    Tool("gh", "core", True, "brew install gh", "https://cli.github.com (or distro pkg)"),
+    Tool("jq", "core", True, "brew install jq", "sudo apt-get install jq (or distro pkg)"),
+    Tool("python3", "core", True, "brew install python", "sudo apt-get install python3 (or distro pkg)"),
+    Tool("detekt", "kotlin", False, "brew install detekt", "https://detekt.dev/docs/gettingstarted/cli (or sdk install detekt)"),
+    Tool("ktlint", "kotlin", False, "brew install ktlint", "https://pinterest.github.io/ktlint/latest/install/cli/"),
+    Tool("kubectl", "k8s", False, "brew install kubernetes-cli", "https://kubernetes.io/docs/tasks/tools/"),
+    Tool("helm", "k8s", False, "brew install helm", "https://helm.sh/docs/intro/install/"),
+    Tool("yq", "k8s", False, "brew install yq", "https://github.com/mikefarah/yq#install (Go yq v4)"),
+    Tool(
+        "tlc",
+        "formal",
+        False,
+        "set TLC_CMD or TLA2TOOLS_JAR (TLA+ Toolbox)",
+        "set TLC_CMD or TLA2TOOLS_JAR (TLA+ Toolbox)",
+        env=("TLC_CMD", "TLA2TOOLS_JAR"),
+    ),
 )
 
 
@@ -112,6 +125,12 @@ def main(argv: list[str]) -> int:
         metavar="NAME",
         help=f"stack to check, repeatable (default: detect from the repo); one of: {', '.join(STACK_ORDER)}",
     )
+    ap.add_argument(
+        "--platform",
+        default=None,
+        choices=("darwin", "linux"),
+        help="override detected OS for install hints (default: current platform)",
+    )
     args = ap.parse_args(argv)
 
     unknown = [stack for stack in args.stack if stack not in STACK_ORDER]
@@ -131,6 +150,7 @@ def main(argv: list[str]) -> int:
         selected = detect_stacks(repo.resolve())
         source = "detected"
 
+    platform = args.platform or ("darwin" if sys.platform == "darwin" else "linux")
     print(f"stacks: {', '.join(stack for stack in STACK_ORDER if stack in selected)} ({source})")
     missing = [tool for tool in TOOLS if tool.stack in selected and not available(tool)]
     if not missing:
@@ -138,7 +158,7 @@ def main(argv: list[str]) -> int:
         return 0
     for tool in missing:
         kind = "required" if tool.required else "optional"
-        print(f"missing: {tool.name} ({tool.stack}, {kind}) -> {tool.install}")
+        print(f"missing: {tool.name} ({tool.stack}, {kind}) -> {tool.install_hint(platform)}")
     return 0
 
 

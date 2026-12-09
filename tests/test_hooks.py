@@ -141,7 +141,12 @@ class PrePushHookTests(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def _run_hook(self, command: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    def _run_hook(
+        self,
+        command: str,
+        cwd: Path | None = None,
+        extra_env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         payload = json.dumps(
             {
                 "tool_name": "Bash",
@@ -150,6 +155,9 @@ class PrePushHookTests(unittest.TestCase):
             }
         )
         env = {**os.environ, "CLAUDE_PLUGIN_ROOT": str(REPO_ROOT)}
+        env.pop("GLOW_STRICT_PRE_PUSH", None)
+        if extra_env:
+            env.update(extra_env)
         return subprocess.run(
             [sys.executable, str(PRE_PUSH_HOOK)],
             input=payload,
@@ -159,9 +167,23 @@ class PrePushHookTests(unittest.TestCase):
         )
 
     def test_non_push_command_and_commit_message_are_silent(self) -> None:
-        for cmd in ("git status", 'git commit -m "fix git push"', "echo git push"):
+        for cmd in ("git status", 'git commit -m "fix git push"', "echo git push", "git pushfoo"):
             res = self._run_hook(cmd)
             self.assertEqual(res.returncode, 0, cmd)
+            self.assertEqual(res.stdout, "")
+            self.assertEqual(res.stderr, "")
+
+    def test_benign_push_flags_are_silent(self) -> None:
+        (self.repo / "pom.xml").write_text("<project/>", encoding="utf-8")
+        for cmd in (
+            "git push origin --delete old-branch",
+            "git push -d origin old-branch",
+            "git push origin :old-branch",
+            "git push --tags",
+            "git push --dry-run origin feat",
+        ):
+            res = self._run_hook(cmd)
+            self.assertEqual(res.returncode, 0, cmd + "\n" + res.stderr)
             self.assertEqual(res.stdout, "")
             self.assertEqual(res.stderr, "")
 
@@ -171,13 +193,36 @@ class PrePushHookTests(unittest.TestCase):
         self.assertEqual(res.stdout, "")
         self.assertEqual(res.stderr, "")
 
-    def test_jvm_repo_push_blocks_without_fresh_test_proof(self) -> None:
+    def test_jvm_repo_docs_only_push_passes_silently(self) -> None:
         (self.repo / "pom.xml").write_text("<project/>", encoding="utf-8")
-        res = self._run_hook("git push origin feat")
-        self.assertEqual(res.returncode, 2)
+        _git(self.repo, "add", "pom.xml")
+        _git(self.repo, "commit", "-m", "add pom")
+        base_sha = _git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        _git(self.repo, "update-ref", "refs/remotes/origin/main", base_sha)
+
+        (self.repo / "README.md").write_text("# Updated docs\n", encoding="utf-8")
+        _git(self.repo, "add", "README.md")
+        _git(self.repo, "commit", "-m", "docs only")
+
+        res = self._run_hook("git push origin feat", extra_env={"GLOW_STRICT_PRE_PUSH": "1"})
+        self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(res.stdout, "")
-        self.assertIn("BLOCKER [pre-push]:", res.stderr)
-        self.assertIn("test-proof:", res.stderr)
+        self.assertEqual(res.stderr, "")
+
+    def test_jvm_repo_push_warns_by_default_and_blocks_in_strict_mode(self) -> None:
+        (self.repo / "pom.xml").write_text("<project/>", encoding="utf-8")
+        warn = self._run_hook("git push origin feat")
+        self.assertEqual(warn.returncode, 0)
+        self.assertEqual(warn.stdout, "")
+        self.assertIn("WARNING [pre-push]:", warn.stderr)
+        self.assertIn("test-proof:", warn.stderr)
+        self.assertIn("GLOW_STRICT_PRE_PUSH=1", warn.stderr)
+
+        strict = self._run_hook("git push origin feat", extra_env={"GLOW_STRICT_PRE_PUSH": "1"})
+        self.assertEqual(strict.returncode, 2)
+        self.assertEqual(strict.stdout, "")
+        self.assertIn("BLOCKER [pre-push]:", strict.stderr)
+        self.assertIn("test-proof:", strict.stderr)
 
     def test_jvm_repo_push_passes_with_fresh_junit_xml_and_no_drift(self) -> None:
         (self.repo / "pom.xml").write_text("<project/>", encoding="utf-8")
@@ -189,12 +234,12 @@ class PrePushHookTests(unittest.TestCase):
             "</testsuite>\n",
             encoding="utf-8",
         )
-        res = self._run_hook("git push")
+        res = self._run_hook("git push", extra_env={"GLOW_STRICT_PRE_PUSH": "1"})
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(res.stdout, "")
         self.assertEqual(res.stderr, "")
 
-    def test_drift_detected_blocks_push(self) -> None:
+    def test_drift_detected_warns_by_default_and_blocks_in_strict_mode(self) -> None:
         src = self.repo / "src" / "Order.kt"
         src.parent.mkdir(parents=True)
         src.write_text("class Order(val id: Int)\n", encoding="utf-8")
@@ -212,10 +257,19 @@ class PrePushHookTests(unittest.TestCase):
         # Mutate covered file after sync_sha
         src.write_text("class Order(val id: Long)\n", encoding="utf-8")
 
-        res = self._run_hook(f"git -C {self.repo} push origin HEAD", cwd=self.tmp)
-        self.assertEqual(res.returncode, 2)
-        self.assertIn("BLOCKER [pre-push]:", res.stderr)
-        self.assertIn("verify-drift:", res.stderr)
+        warn = self._run_hook(f"git -C {self.repo} push origin HEAD", cwd=self.tmp)
+        self.assertEqual(warn.returncode, 0)
+        self.assertIn("WARNING [pre-push]:", warn.stderr)
+        self.assertIn("verify-drift:", warn.stderr)
+
+        strict = self._run_hook(
+            f"git -C {self.repo} push origin HEAD",
+            cwd=self.tmp,
+            extra_env={"GLOW_STRICT_PRE_PUSH": "1"},
+        )
+        self.assertEqual(strict.returncode, 2)
+        self.assertIn("BLOCKER [pre-push]:", strict.stderr)
+        self.assertIn("verify-drift:", strict.stderr)
 
 
 class ReusableActionTests(unittest.TestCase):
@@ -259,6 +313,8 @@ class ReusableActionTests(unittest.TestCase):
                 "ACTION_SCRIPTS": str(REPO_ROOT / "scripts"),
                 "INPUT_BASE_REF": "HEAD",
                 "GH_BASE_REF": "",
+                "GH_BASE_SHA": "",
+                "RUN_TEST_PROOF": "true",
                 "RUN_STATIC": "true",
                 "RUN_DRIFT": "true",
             }
@@ -268,6 +324,64 @@ class ReusableActionTests(unittest.TestCase):
             self.assertIn("JVM-INVARIANTS: PASS", res.stdout)
             self.assertIn("SPRING-PROPS: PASS", res.stdout)
             self.assertIn("DRIFT: N/A", res.stdout)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_action_uses_merge_base_on_stale_pr_and_supports_run_test_proof_false(self) -> None:
+        raw = ACTION_YML.read_text(encoding="utf-8")
+        self.assertIn("run-test-proof:", raw)
+        marker = "      run: |\n"
+        idx = raw.index(marker) + len(marker)
+        script = "\n".join(ln[8:] if ln.startswith("        ") else ln for ln in raw[idx:].splitlines())
+
+        tmp = Path(tempfile.mkdtemp(prefix="test-jvm-action-mb-"))
+        try:
+            repo = tmp / "svc"
+            repo.mkdir()
+            _init_git_repo(repo)
+            (repo / "pom.xml").write_text("<project/>", encoding="utf-8")
+            (repo / "src" / "main" / "kotlin").mkdir(parents=True)
+            (repo / "src" / "main" / "kotlin" / "Base.kt").write_text("class Base\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "base")
+            _git(repo, "branch", "-M", "main")
+
+            # PR branch adds a clean Kotlin file
+            _git(repo, "checkout", "-b", "feat/clean")
+            (repo / "src" / "main" / "kotlin" / "Clean.kt").write_text("class Clean\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "clean pr")
+            pr_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+            # Meanwhile main advances with an unrelated file that would fail if diffed two-dot
+            _git(repo, "checkout", "main")
+            (repo / "src" / "main" / "kotlin" / "Other.kt").write_text(
+                "import org.springframework.transaction.annotation.Transactional\n"
+                "class Other { @Transactional private fun bad() {} }\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "unrelated main commit")
+            main_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+            _git(repo, "update-ref", "refs/remotes/origin/main", main_sha)
+
+            # Back on stale PR branch, no JUnit XML present
+            _git(repo, "checkout", pr_sha)
+            env = {
+                **os.environ,
+                "ACTION_SCRIPTS": str(REPO_ROOT / "scripts"),
+                "INPUT_BASE_REF": "",
+                "GH_BASE_REF": "main",
+                "GH_BASE_SHA": main_sha,
+                "RUN_TEST_PROOF": "false",
+                "RUN_STATIC": "false",
+                "RUN_DRIFT": "true",
+            }
+            res = subprocess.run(["bash", "-c", script], cwd=str(repo), capture_output=True, text=True, env=env)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertNotIn("TESTS:", res.stdout)
+            self.assertIn("JVM-INVARIANTS: PASS", res.stdout)
+            self.assertIn("SPRING-PROPS: PASS", res.stdout)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

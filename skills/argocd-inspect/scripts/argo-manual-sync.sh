@@ -29,7 +29,7 @@ mode="diff"
 [[ "${2:-}" == "--apply" ]] && mode=apply
 
 for tool in helm yq jq gh kubectl; do
-  command -v "$tool" >/dev/null || { echo "Missing $tool: brew install $tool" >&2; exit 1; }
+  command -v "$tool" >/dev/null || { echo "Missing $tool (install via your package manager, e.g. brew install $tool)" >&2; exit 1; }
 done
 
 work="${TMPDIR:-/tmp}/argo-manual-sync/$app"

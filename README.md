@@ -29,7 +29,7 @@
 
 Built around **harness engineering**, not prompt wishes: deterministic scripts emit machine proof (`test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, `static-gate.py`, `pr-ci-watch.sh`, `verify-drift.sh`), `jvm-outline.py` optimizes context windows with token-budgeted package skeletons, fresh-context subagents review with edit tools disabled, and non-derivable repository knowledge is written back to `AGENTS.md` on every change.
 
-Works with **Claude Code** (`/glow:*`), **Hermes Agent** ([Agent Plugins v1.0.0](https://agent-plugins.org)), **Codex**, and any agent supporting the [Agent Skills (`SKILL.md`)](https://agentskills.io) convention.
+Works with **Claude Code** (`/glow:*`), **GitHub Copilot CLI &amp; IntelliJ IDEA** (Agent Skills + `.agent.md`), **Hermes Agent** ([Agent Plugins v1.0.0](https://agent-plugins.org)), **Codex**, and any agent supporting the [Agent Skills (`SKILL.md`)](https://agentskills.io) convention.
 
 <table>
   <tr>
@@ -49,6 +49,12 @@ Works with **Claude Code** (`/glow:*`), **Hermes Agent** ([Agent Plugins v1.0.0]
 ---
 
 ## Quick Start
+
+> [!TIP]
+> **Week 1 Starter Path (ignore the other 13 skills until you need them):**
+> 1. Install the plugin below, then run `/glow:ask-glow setup` to verify prerequisites for your repo.
+> 2. Run `/glow:jvm-implement <ticket or plan>` for test-first implementation behind deterministic gates.
+> 3. Run `/glow:jvm-review` (or `/glow:pr-publish`) before opening a PR. Unsure what fits? Ask `/glow:ask-glow <what you're doing>`.
 
 ### Option 1 — Claude Code plugin (`/glow:*`)
 
@@ -79,13 +85,16 @@ Install directly via Hermes's portable [Agent Plugins v1.0.0](https://agent-plug
 hermes plugins install https://github.com/glowienko/skills.git --enable
 ```
 
-### Option 3 — Universal `npx` installer (Claude Code, Hermes, Codex)
+### Option 3 — Universal `npx` installer (Claude Code, Copilot CLI / IntelliJ, Hermes, Codex)
 
-Installs skills, shared deterministic `scripts/`, and fresh-context `agents/` into `~/.agents/skills` (Hermes / Codex / universal) and `~/.claude/` (Claude Code):
+Installs skills, shared deterministic `scripts/`, and fresh-context `agents/` into `~/.agents/skills` (Hermes / Codex / universal), `~/.claude/` (Claude Code), or `~/.copilot/` (GitHub Copilot CLI &amp; IntelliJ IDEA, converting reviewers to read-only `.agent.md` files):
 
 ```bash
 # Install everything (copy mode — safe for npx)
 npx github:glowienko/skills
+
+# Install for GitHub Copilot CLI & IntelliJ IDEA (skills + scripts + read-only .agent.md agents)
+npx github:glowienko/skills install --target copilot
 
 # Install specific groups (jvm, verify, harness, gh, k8s), individual skills, or a single target
 npx github:glowienko/skills install --group jvm,harness,gh --target claude
@@ -95,6 +104,7 @@ npx github:glowienko/skills install --skills jvm-review,pr-publish --dry-run
 npx github:glowienko/skills list
 npx github:glowienko/skills doctor
 npx github:glowienko/skills uninstall
+npx github:glowienko/skills uninstall --target copilot
 
 # From a local git clone (symlink mode — edits reflect immediately)
 git clone https://github.com/glowienko/skills.git ~/Projects/skills
@@ -102,7 +112,11 @@ node ~/Projects/skills/bin/cli.mjs install --symlink
 ```
 
 > [!NOTE]
-> Vercel's generic Skills CLI (`npx skills add glowienko/skills`) also discovers all 16 `SKILL.md` folders, though it installs skills only (without shared root `scripts/` or `agents/`).
+> **GitHub Copilot CLI &amp; IntelliJ IDEA:** After running `npx github:glowienko/skills install --target copilot`, enable Agent Skills in IntelliJ under **Settings → GitHub Copilot → Chat → Agent** (for Copilot Business/Enterprise, your org admin may need to enable preview features). Invoke skills without the `/glow:` prefix (e.g. `/jvm-implement`, `/ask-glow`) or via natural language; verify discovery in Copilot CLI with `/skills list`. Claude Code plugin hooks (`hooks/hooks.json`) do not fire in Copilot — use `/jvm-implement`, `/jvm-review`, and `actions/jvm-gates` in CI for the same deterministic gates.
+>
+> **Plugin hooks &amp; team customization:** Installing via Claude Code plugin automatically activates silent-on-pass hooks ([`hooks/hooks.json`](hooks/hooks.json)): `PostToolUse` checks edited `.kt`/`.java`/Spring config files, and `PreToolUse` warns on `git push` if JVM test proof or formal-model drift fails (docs/deletions/tags are skipped; set `GLOW_STRICT_PRE_PUSH=1` to hard-block pushes). To adapt build flags, PR templates, Sonar keys, or K8s/Argo conventions to your team, document them in your repo's `AGENTS.md` — scripts read it first.
+>
+> Vercel's generic Skills CLI (`npx skills add glowienko/skills`) also discovers all 16 `SKILL.md` folders, though it installs skills only (without shared root `scripts/`, `agents/`, or `hooks/`).
 
 <details>
 <summary><strong>Starting in a new repo (no <code>AGENTS.md</code> yet)?</strong> Bootstrap in 30 seconds</summary>
@@ -253,6 +267,8 @@ All 16 skills can be invoked via `/glow:<skill>` in Claude Code, discovered auto
   <a href="evals/README.md">
     <img src="evals/results/eval-assessment.svg" alt="glowienko/skills Eval Harness Assessment Scorecard" width="100%" />
   </a>
+  <br/>
+  <sub><em>Historical pre-v0.2 baseline (18-skill catalog). Re-run <code>evals/run-evals.py</code> + <code>evals/render-scorecard.py</code> against your preferred provider to refresh for the current 16-skill catalog.</em></sub>
 </p>
 
 ### Deterministic offline test suite
@@ -268,14 +284,14 @@ npm test
 **Versioning:** `./scripts/bump-version.sh patch|minor|major` atomically updates `plugin.json`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, and `package.json`.
 CI enforces a SemVer bump on every PR, so `/plugin update glow@glowienko` picks up releases cleanly (bypass with the `no-version-bump` label for typo-only PRs).
 
-**Reusable CI Action:** drop into any JVM repo's GitHub workflow (zero pip/npm installs, zero LLM cost):
+**Reusable CI Action:** drop into any JVM repo's GitHub workflow (zero pip/npm installs, zero LLM cost; pass `run-test-proof: "false"` to run invariant/props/static/drift gates without a prior test step):
 
 ```yaml
 - uses: actions/checkout@v4
-  with: { fetch-depth: 0 }
+  with: { fetch-depth: 0 } # enables merge-base diffing on stale PR branches
 - run: ./mvnw test
 - uses: glowienko/skills/actions/jvm-gates@master
-  with: { run-static: "true", run-drift: "true" }
+  with: { run-test-proof: "true", run-static: "true", run-drift: "true" }
 ```
 
 ### Tier 1 &amp; Tier 2 LLM judgment evals
@@ -309,11 +325,14 @@ See [`evals/README.md`](evals/README.md) for the full suite breakdown, tier rule
 
 ## Required Tools
 
-Install only what your selected skill group needs, then verify with `npx github:glowienko/skills doctor`:
+**Platform support:** Built and tested for **macOS and Linux**. Native Windows (PowerShell / `cmd.exe`) is **not supported** — deterministic gate and workflow scripts rely on Bash (`#!/usr/bin/env bash`) and `python3`. Windows developers should run inside **WSL2** (Ubuntu/Debian).
+
+Install only what your selected skill group needs, then verify with `npx github:glowienko/skills doctor` (OS-aware on macOS &amp; Linux):
 
 ```bash
+# macOS (Homebrew) — on Linux/WSL use apt/dnf/pacman or official releases
 brew install git gh jq python              # Core (all groups)
-brew install detekt ktlint                 # Kotlin static gate
+brew install detekt ktlint                 # Kotlin static gate (optional unless configured in repo)
 brew install kubernetes-cli helm yq        # Kubernetes & Argo CD (Go yq v4)
 ```
 

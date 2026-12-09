@@ -41,4 +41,4 @@ Emit the machine blocks, plus brief context where it helps:
 - Verbatim `jvm-gates.sh` output (`TESTS: ... | fresh: yes | sha: ...`, `JVM-INVARIANTS`, `SPRING-PROPS`, `DRIFT`, `STATIC` when Kotlin changed)
 - Review triage: `rounds: 1|2`; `accepted:` / `declined:` with reasons; `Open decisions:` (flag unresolved BLOCKERs as blocking PR)
 
-Ready for `pr-publish` when `Open decisions` has no unresolved BLOCKERs. Run `/jvm-review` only for a requested separate-session audit or inline GitHub PR review.
+Ready for `pr-publish` when `Open decisions` has no unresolved BLOCKERs. Run `/glow:jvm-review` only for a requested separate-session audit or inline GitHub PR review.
