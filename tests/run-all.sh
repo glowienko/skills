@@ -11,6 +11,8 @@ echo "ok - all shell scripts parse cleanly"
 
 echo "== 2. Python syntax (py_compile) =="
 python3 -B -m py_compile \
+  scripts/glow_boot.py \
+  scripts/glow_secrets.py \
   scripts/static-gate.py \
   scripts/test-proof.py \
   scripts/jvm-invariant-gate.py \
@@ -31,6 +33,7 @@ python3 -B -m py_compile \
   tests/lint-skills.py \
   tests/test_evals.py \
   tests/test_hooks.py \
+  tests/test_gate_precision.py \
   tests/test_static_gate.py \
   tests/test_test_proof.py \
   tests/test_jvm_invariant_gate.py \
@@ -169,6 +172,9 @@ fi
 
 echo "== 26. Unit tests: safety scripts (release-watch, monitor, pr-ci-watch, argo-manual-sync) =="
 ./tests/test-safety-scripts.sh
+
+echo "== 27. Unit tests: gate precision & new mechanical checks =="
+python3 -B -m unittest -v tests/test_gate_precision.py
 
 echo ""
 echo "ALL CHECKS PASSED"
