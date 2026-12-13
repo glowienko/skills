@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/post-edit-gate.py\"",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_hook.py\" --event post-edit --format claude",
             "timeout": 10
           }
         ]
@@ -19,7 +19,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-push-gate.py\"",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/gate_hook.py\" --event pre-push --format claude",
             "timeout": 20
           }
         ]

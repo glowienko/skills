@@ -26,12 +26,13 @@ ko() {
 # the first-run initialization path, setting it covers steady-state bumps.
 make_repo() {
   local dir="$1" version="${2:-0.1.0}" marketplace_version="${3:-}"
-  mkdir -p "$dir/scripts" "$dir/.claude-plugin"
+  mkdir -p "$dir/scripts" "$dir/.claude-plugin" "$dir/.antigravity-plugin"
   cp "$SCRIPT" "$dir/scripts/bump-version.sh"
   chmod +x "$dir/scripts/bump-version.sh"
   printf '{\n  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",\n  "name": "glow",\n  "version": "%s"\n}\n' \
     "$version" > "$dir/plugin.json"
   printf '{\n  "name": "glow",\n  "version": "%s"\n}\n' "$version" > "$dir/.claude-plugin/plugin.json"
+  printf '{\n  "name": "glow",\n  "version": "%s"\n}\n' "$version" > "$dir/.antigravity-plugin/plugin.json"
   if [[ -n "$marketplace_version" ]]; then
     printf '{\n  "name": "glowienko",\n  "plugins": [\n    {\n      "name": "glow",\n      "source": "./",\n      "version": "%s"\n    }\n  ]\n}\n' \
       "$marketplace_version" > "$dir/.claude-plugin/marketplace.json"
@@ -59,16 +60,16 @@ PY
 # Snapshot all manifest contents so dry-run/failed runs can prove zero writes.
 checksums() {
   local dir="$1"
-  ( cd "$dir" && cksum plugin.json .claude-plugin/plugin.json .claude-plugin/marketplace.json package.json )
+  ( cd "$dir" && cksum plugin.json .claude-plugin/plugin.json .claude-plugin/marketplace.json .antigravity-plugin/plugin.json package.json )
 }
 
 assert_all_versions() {
   local name="$1" dir="$2" expected="$3" rel got=()
-  for rel in plugin.json .claude-plugin/plugin.json .claude-plugin/marketplace.json package.json; do
+  for rel in plugin.json .claude-plugin/plugin.json .claude-plugin/marketplace.json .antigravity-plugin/plugin.json package.json; do
     got+=("$(version_of "$dir/$rel")")
   done
-  if [[ "${got[0]}" == "$expected" && "${got[1]}" == "$expected" && "${got[2]}" == "$expected" && "${got[3]}" == "$expected" ]]; then
-    ok "$name: all four manifests report $expected"
+  if [[ "${got[0]}" == "$expected" && "${got[1]}" == "$expected" && "${got[2]}" == "$expected" && "${got[3]}" == "$expected" && "${got[4]}" == "$expected" ]]; then
+    ok "$name: all five manifests report $expected"
   else
     ko "$name: expected $expected in all manifests" "got: ${got[*]}"
   fi

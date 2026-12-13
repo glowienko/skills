@@ -61,6 +61,10 @@ class LintSkillsTests(unittest.TestCase):
                 }
             ),
         )
+        self._write(
+            ".antigravity-plugin/plugin.json",
+            json.dumps({"name": "test", "version": "0.1.0"}),
+        )
         self._write("package.json", json.dumps({"name": "test", "version": "0.1.0"}))
 
     def _run(self, *extra: str) -> subprocess.CompletedProcess:

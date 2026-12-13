@@ -10,7 +10,7 @@
   <a href="https://github.com/glowienko/skills/actions/workflows/ci.yml"><img src="https://github.com/glowienko/skills/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3fb950?style=flat" alt="License: MIT" /></a>
   <a href="https://agent-plugins.org"><img src="https://img.shields.io/badge/Agent_Plugins-v1.0.0-58a6ff?style=flat" alt="Agent Plugins v1.0.0" /></a>
-  <a href="#skill-catalog"><img src="https://img.shields.io/badge/Skills-16_skills_%C2%B7_2_reviewers-2ea043?style=flat" alt="16 skills and 2 reviewers" /></a>
+  <a href="#skill-catalog"><img src="https://img.shields.io/badge/Skills-20_skills_%C2%B7_2_reviewers-2ea043?style=flat" alt="20 skills and 2 reviewers" /></a>
   <a href="#required-tools"><img src="https://img.shields.io/badge/Dependencies-0_external-8b949e?style=flat" alt="Zero external dependencies" /></a>
 </p>
 
@@ -29,11 +29,11 @@
 
 Built around **harness engineering**, not prompt wishes: deterministic scripts emit machine proof (`test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, `static-gate.py`, `pr-ci-watch.sh`, `verify-drift.sh`), `jvm-outline.py` optimizes context windows with token-budgeted package skeletons, fresh-context subagents review with edit tools disabled, and non-derivable repository knowledge is written back to `AGENTS.md` on every change.
 
-Works with **Claude Code** (`/glow:*`), **GitHub Copilot CLI &amp; IntelliJ IDEA** (Agent Skills + `.agent.md`), **Hermes Agent** ([Agent Plugins v1.0.0](https://agent-plugins.org)), **Codex**, and any agent supporting the [Agent Skills (`SKILL.md`)](https://agentskills.io) convention.
+Works with **Claude Code** (`/glow:*`), **GitHub Copilot CLI &amp; IntelliJ IDEA** (Agent Skills + `com.github.copilot/` `.agent.md` &amp; hooks), **Antigravity** (`.antigravity-plugin/plugin.json` + `--target antigravity`), **Hermes Agent** ([Agent Plugins v1.0.0](https://agent-plugins.org)), **Codex**, and any agent supporting the [Agent Skills (`SKILL.md`)](https://agentskills.io) convention.
 
 <table>
   <tr>
-    <td align="center" width="25%"><strong>16 Skills · 5 Groups</strong><br/><sub><code>jvm</code> · <code>verify</code> · <code>harness</code> · <code>gh</code> · <code>k8s</code></sub></td>
+    <td align="center" width="25%"><strong>20 Skills · 5 Groups</strong><br/><sub><code>jvm</code> · <code>verify</code> · <code>harness</code> · <code>gh</code> · <code>k8s</code></sub></td>
     <td align="center" width="25%"><strong>Single-Agent First</strong><br/><sub>No verifier swarms · minimal subagents</sub></td>
     <td align="center" width="25%"><strong>+61.5 pts Skill Lift</strong><br/><sub><code>pass^3</code> 0.308 → 0.923 · 100% routing</sub></td>
     <td align="center" width="25%"><strong>0 External Deps</strong><br/><sub>Stdlib Python 3.9+ &amp; Node 18+ CLI</sub></td>
@@ -51,10 +51,10 @@ Works with **Claude Code** (`/glow:*`), **GitHub Copilot CLI &amp; IntelliJ IDEA
 ## Quick Start
 
 > [!TIP]
-> **Week 1 Starter Path (ignore the other 13 skills until you need them):**
-> 1. Install the plugin below, then run `/glow:ask-glow setup` to verify prerequisites for your repo.
+> **Week 1 Starter Path (ignore the other skills until you need them):**
+> 1. Install the plugin below, then run `/glow:setup-glow` to verify prerequisites and Context7 MCP for your repo.
 > 2. Run `/glow:jvm-implement <ticket or plan>` for test-first implementation behind deterministic gates.
-> 3. Run `/glow:jvm-review` (or `/glow:pr-publish`) before opening a PR. Unsure what fits? Ask `/glow:ask-glow <what you're doing>`.
+> 3. Run `/glow:jvm-review` (or `/glow:pr-publish`) before opening a PR.
 
 ### Option 1 — Claude Code plugin (`/glow:*`)
 
@@ -72,10 +72,10 @@ claude plugin marketplace add glowienko/skills
 claude plugin install glow@glowienko
 ```
 
-Invoke skills with the `/glow:*` prefix — e.g. `/glow:jvm-implement`, `/glow:jvm-review`, `/glow:setup-agent-docs`. Update or remove anytime with `/plugin update glow@glowienko` or `/plugin uninstall glow@glowienko`.
+Invoke skills with the `/glow:*` prefix — e.g. `/glow:jvm-implement`, `/glow:jvm-review`, `/glow:agent-docs`. Update or remove anytime with `/plugin update glow@glowienko` or `/plugin uninstall glow@glowienko`.
 
 > [!TIP]
-> Unsure where to start? Run `/glow:ask-glow <what you're doing>`.
+> New to a repo? Run `/glow:setup-glow` to check local tools, Context7 MCP, and repo readiness.
 
 ### Option 2 — Hermes Agent plugin
 
@@ -85,16 +85,19 @@ Install directly via Hermes's portable [Agent Plugins v1.0.0](https://agent-plug
 hermes plugins install https://github.com/glowienko/skills.git --enable
 ```
 
-### Option 3 — Universal `npx` installer (Claude Code, Copilot CLI / IntelliJ, Hermes, Codex)
+### Option 3 — Universal `npx` installer (Claude Code, Copilot CLI / IntelliJ, Antigravity, Hermes, Codex)
 
-Installs skills, shared deterministic `scripts/`, and fresh-context `agents/` into `~/.agents/skills` (Hermes / Codex / universal), `~/.claude/` (Claude Code), or `~/.copilot/` (GitHub Copilot CLI &amp; IntelliJ IDEA, converting reviewers to read-only `.agent.md` files):
+Installs skills (including `jvm-gates` shared scripts) and fresh-context subagents into `~/.agents/skills` (Hermes / Codex / universal), `~/.claude/` (Claude Code), `~/.copilot/` (GitHub Copilot CLI &amp; IntelliJ IDEA, with read-only `.agent.md` files), or `~/.gemini/config/plugins/glow` (Antigravity plugin bundle; pass `--project` for `./.agents/plugins/glow`):
 
 ```bash
 # Install everything (copy mode — safe for npx)
 npx github:glowienko/skills
 
-# Install for GitHub Copilot CLI & IntelliJ IDEA (skills + scripts + read-only .agent.md agents)
+# Install for GitHub Copilot CLI & IntelliJ IDEA (skills + read-only .agent.md agents)
 npx github:glowienko/skills install --target copilot
+
+# Install for Antigravity (full plugin bundle: plugin.json + skills + agents + hooks)
+npx github:glowienko/skills install --target antigravity
 
 # Install specific groups (jvm, verify, harness, gh, k8s), individual skills, or a single target
 npx github:glowienko/skills install --group jvm,harness,gh --target claude
@@ -105,6 +108,7 @@ npx github:glowienko/skills list
 npx github:glowienko/skills doctor
 npx github:glowienko/skills uninstall
 npx github:glowienko/skills uninstall --target copilot
+npx github:glowienko/skills uninstall --target antigravity
 
 # From a local git clone (symlink mode — edits reflect immediately)
 git clone https://github.com/glowienko/skills.git ~/Projects/skills
@@ -116,22 +120,22 @@ node ~/Projects/skills/bin/cli.mjs install --symlink
 >
 > **Plugin hooks &amp; team customization:** Installing via Claude Code plugin automatically activates silent-on-pass hooks ([`hooks/hooks.json`](hooks/hooks.json)): `PostToolUse` checks edited `.kt`/`.java`/Spring config files and hands a failing gate's BLOCKER line to the agent as `additionalContext`, and `PreToolUse` shows you and the agent a warning on `git push` if JVM test proof or formal-model drift fails, without blocking the push (docs/deletions/tags are skipped; set `GLOW_STRICT_PRE_PUSH=1` to hard-block pushes). To adapt build flags, PR templates, Sonar keys, or K8s/Argo conventions to your team, document them in your repo's `AGENTS.md` — scripts read it first.
 >
-> Vercel's generic Skills CLI (`npx skills add glowienko/skills`) also discovers all 16 `SKILL.md` folders, though it installs skills only (without shared root `scripts/`, `agents/`, or `hooks/`).
+> Vercel's generic Skills CLI (`npx skills add glowienko/skills`) also discovers all 20 `SKILL.md` folders, though it installs skills only (without `agents/` or `hooks/`).
 
 <details>
 <summary><strong>Starting in a new repo (no AGENTS.md yet)?</strong> Bootstrap in 30 seconds</summary>
 
-Invoke `/glow:setup-agent-docs` inside your agent session (Mode A: root bootstrap; Mode B: subsystem-scoped folder `AGENTS.md` + `CLAUDE.md` symlink), or run the underlying deterministic scripts directly:
+Invoke `/glow:agent-docs init` inside your agent session, or run the underlying deterministic scripts directly:
 
 ```bash
 # 1. Bootstrap a tight, non-derivable AGENTS.md + CLAUDE.md symlink (preview with --dry-run)
-python3 ~/.agents/skills/setup-agent-docs/scripts/init-agent-repo.py --repo /path/to/repo
+python3 ~/.agents/skills/agent-docs/scripts/init-agent-repo.py --repo /path/to/repo
 
 # 2. (Optional, JVM repos) Inspect Spring/JPA/Kafka stereotypes without opening whole files
-python3 ~/.agents/skills/scripts/jvm-outline.py /path/to/repo/src/main --annotations-only --max-lines 80
+python3 ~/.agents/skills/jvm-gates/scripts/jvm-outline.py /path/to/repo/src/main --annotations-only --max-lines 80
 
 # 3. Verify links, backticked paths, placeholders, and line budget
-python3 ~/.agents/skills/maintain-agent-docs/scripts/wiki verify --repo /path/to/repo --strict
+python3 ~/.agents/skills/agent-docs/scripts/wiki verify --repo /path/to/repo --strict
 ```
 
 </details>
@@ -216,33 +220,37 @@ flowchart TD
 
 ## Skill Catalog
 
-All 16 skills can be invoked via `/glow:<skill>` in Claude Code, discovered automatically by Hermes Agent via `plugin.json`, or installed selectively by group with `npx github:glowienko/skills install --group <name>`.
+All 20 skills can be invoked via `/glow:<skill>` in Claude Code, discovered via `plugin.json` (Copilot CLI / Hermes) or `.antigravity-plugin/plugin.json` (Antigravity), or installed selectively by group with `npx github:glowienko/skills install --group <name>`.
 
 ### JVM Dev Loop · `--group jvm`
 
 | Skill | What it does |
 |---|---|
-| [`/glow:jvm-spring-backend`](skills/jvm-spring-backend/SKILL.md) | House rules for Java, Kotlin &amp; Spring Boot (hexagonal/DDD, rich domain model, deep modules, FP/immutability, testing, Context7 doc/property verification) + on-demand `kotlin.md`, `java.md`, `spring-boot.md`, `ddd.md` references. |
-| [`/glow:jvm-implement`](skills/jvm-implement/SKILL.md) | Java, Kotlin, or mixed Maven/Gradle outside-in Red → Green workflow with eager verification ladder, deterministic proof gates (`test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, `static-gate.py`), adversarial self-audit, and bounded fresh-context `jvm-reviewer` loop (max 2 rounds). |
+| [`/glow:jvm-spring-backend`](skills/jvm-spring-backend/SKILL.md) | Auto-loaded house rules (`paths:`) for Java, Kotlin &amp; Spring Boot + 13 on-demand references (`kotlin.md`, `java.md`, `spring-boot.md`, `ddd.md`, `testing.md`, `messaging.md`, `outbox.md`, `persistence.md`, `resilience.md`, `security.md`, `observability.md`, `api.md`, `runtime.md`). |
+| [`/glow:jvm-gates`](skills/jvm-gates/SKILL.md) | Owns and runs the shared deterministic JVM proof gates (`test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, `static-gate.py`, `verify-drift.sh`, `api-surface.py`, `security-scan.py`, `dep-report.py`). |
+| [`/glow:jvm-implement`](skills/jvm-implement/SKILL.md) | Manual outside-in Red → Green workflow with goal/contract checkpoints, Context7 API verification, deterministic proof gates, and bounded fresh-context `jvm-reviewer` loop. |
 | [`/glow:jvm-review`](skills/jvm-review/SKILL.md) | Local diff or remote GitHub PR review for JVM repos with invariant/static/test gates, executable-proof checks, and hunk-validated inline PR comments (`pr-review.py`). |
 | [`/glow:story-workflow`](skills/story-workflow/SKILL.md) | End-to-end conductor chaining intake, branch, implementation, review, PR publish, CI watch, and deploy verification with explicit human gates. |
+| [`/glow:spring-boot-upgrade`](skills/spring-boot-upgrade/SKILL.md) | Hop-by-hop Spring Boot upgrade planner &amp; workflow (`boot-upgrade-plan.py`) intersecting official release notes, migration guides, and configuration changelogs against your repo. |
+| [`/glow:upgrade-dependencies`](skills/upgrade-dependencies/SKILL.md) | CVE-driven (`security`) or compatible family (`all`) Maven/Gradle dependency upgrades behind `security-scan.py`, `dep-report.py`, and full test proof. |
+| [`/glow:security-audit`](skills/security-audit/SKILL.md) | Read-only security audit combining `security-scan.py` (CVEs, working-tree &amp; git-history secrets, prod config, Dockerfile checks) with code-level OWASP/authz review. |
+| [`/glow:jvm-diagnose`](skills/jvm-diagnose/SKILL.md) | Read-only JVM runtime diagnostics using token-budgeted thread dump, heap histogram diff, JFR, and Actuator metrics summarizers. |
 
 ### Formal &amp; Empirical Verification · `--group verify`
 
 | Skill | What it does |
 |---|---|
 | [`/glow:formal-verify`](skills/formal-verify/SKILL.md) | Opt-in verification for critical JVM logic: stateful MBT (`jqwik`/`kotest-property`), differential &amp; seeded DST, JetBrains Lincheck, and TLA+/TLC or Quint (`tlc-to-mermaid.py` with `-coverage 1` vacuity gate) + `verify-drift.sh`. |
-| [`/glow:create-service-verifier`](skills/create-service-verifier/SKILL.md) | Generates red-proven ArchUnit/Konsist `*ArchitectureTest` gates plus repo-local `verify.sh` (`--fast`/full), `run-e2e-proof.sh`, `verify-docker.sh`, and change-aware `preflight.sh`. |
+| [`/glow:scaffold-architecture-tests`](skills/scaffold-architecture-tests/SKILL.md) | Generates red-proven ArchUnit/Konsist `*ArchitectureTest` gates plus repo-local verification scripts (`scaffold-arch-test.py`). |
 
 ### Harness, Planning &amp; Agent Docs · `--group harness` *(alias `--group think`)*
 
 | Skill | What it does |
 |---|---|
-| [`/glow:ask-glow`](skills/ask-glow/SKILL.md) | Manual-only guide: routes the request to a recommendation, a walkthrough of one skill, or a prerequisite check, using deterministic scripts (`glow-catalog.py --route`, `glow-doctor.py`) instead of model recall. |
+| [`/glow:setup-glow`](skills/setup-glow/SKILL.md) | Unified doctor (`glow-doctor.py`): checks OS-aware CLI prerequisites, repo readiness, installed targets, and Context7 MCP presence across Claude, Copilot, Antigravity, and Hermes. |
 | [`/glow:refine-plan`](skills/refine-plan/SKILL.md) | Adversarial pre-coding review of an ADR or implementation plan via the read-only `plan-refiner` subagent (surfaces gaps, risks, and missing pass/fail oracles in one pass). |
 | [`/glow:harden-harness`](skills/harden-harness/SKILL.md) | Post-work self-hardening: converts failures into the highest feasible mechanical guardrail (`Architecture → Types → Lint/Gate → Test → Docs`) with red/green proof (Mode A) and mines sessions for durable learnings (Mode B). |
-| [`/glow:setup-agent-docs`](skills/setup-agent-docs/SKILL.md) | Bootstraps a root `AGENTS.md` + `CLAUDE.md` symlink (`init-agent-repo.py`) or creates a folder-scoped `AGENTS.md` + `CLAUDE.md` symlink for evolving subsystems. |
-| [`/glow:maintain-agent-docs`](skills/maintain-agent-docs/SKILL.md) | Owns the non-derivable `AGENTS.md` write-back contract, drift detector (`scripts/wiki gaps`), integrity verifier (`scripts/wiki verify`), and ADR loader (`scripts/list-adrs.sh`). |
+| [`/glow:agent-docs`](skills/agent-docs/SKILL.md) | Bootstraps and maintains `AGENTS.md` + `CLAUDE.md` symlink (`init-agent-repo.py`, `wiki verify`, `wiki gaps`, `list-adrs.sh`). |
 
 ### GitHub &amp; SonarQube · `--group gh`
 
@@ -281,7 +289,7 @@ Zero network calls, zero live tools required — validates shell syntax (`bash -
 npm test
 ```
 
-**Versioning:** `./scripts/bump-version.sh patch|minor|major` atomically updates `plugin.json`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, and `package.json`.
+**Versioning &amp; packaging:** `./scripts/bump-version.sh patch|minor|major` atomically updates `plugin.json`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.antigravity-plugin/plugin.json`, and `package.json`, and `python3 scripts/build-packages.py --check` enforces zero drift across generated Claude, Copilot CLI, and Antigravity packages. See [`CHANGELOG.md`](CHANGELOG.md) for release notes.
 CI enforces a SemVer bump on every PR, so `/plugin update glow@glowienko` picks up releases cleanly (bypass with the `no-version-bump` label for typo-only PRs).
 
 **Reusable CI Action:** drop into any JVM repo's GitHub workflow (zero pip/npm installs, zero LLM cost; pass `run-test-proof: "false"` to run invariant/props/static/drift gates without a prior test step):

@@ -33,6 +33,9 @@ python3 -B -m py_compile \
   skills/formal-verify/scripts/tlc-to-mermaid.py \
   skills/setup-glow/scripts/glow-doctor.py \
   scripts/glow-catalog.py \
+  scripts/build-packages.py \
+  hooks-src/gate_hook.py \
+  hooks/gate_hook.py \
   hooks/post-edit-gate.py \
   hooks/pre-push-gate.py \
   evals/run-evals.py \
@@ -58,7 +61,8 @@ python3 -B -m py_compile \
   tests/test_glow_doctor.py \
   tests/test_boot_upgrade_plan.py \
   tests/test_security_scan.py \
-  tests/test_jvm_diagnose.py
+  tests/test_jvm_diagnose.py \
+  tests/test_build_packages.py
 echo "ok - all Python scripts compile cleanly"
 
 echo "== 3. Node CLI syntax & JSON manifests =="
@@ -67,14 +71,15 @@ python3 - <<'PY'
 import json, pathlib
 
 root = pathlib.Path(".")
-for rel in ("package.json", "plugin.json", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json"):
+for rel in ("package.json", "plugin.json", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json", ".antigravity-plugin/plugin.json"):
     data = json.loads((root / rel).read_text(encoding="utf-8"))
     assert isinstance(data, dict), f"{rel} must be a JSON object"
 
 root_plugin = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
 plugin = json.loads((root / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
 marketplace = json.loads((root / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
-assert root_plugin["name"] == plugin["name"] == marketplace["plugins"][0]["name"], "plugin names must match across manifests"
+antigravity = json.loads((root / ".antigravity-plugin/plugin.json").read_text(encoding="utf-8"))
+assert root_plugin["name"] == plugin["name"] == marketplace["plugins"][0]["name"] == antigravity["name"], "plugin names must match across manifests"
 for s in plugin.get("skills", []):
     assert (root / s / "SKILL.md").is_file(), f"missing skill in plugin.json: {s}"
 for a in plugin.get("agents", []):
@@ -189,6 +194,10 @@ python3 -B -m unittest -v tests/test_gate_precision.py tests/test_api_surface.py
 
 echo "== 28. Unit tests: boot-upgrade-plan, security-scan, dep-report & jvm-diagnose =="
 python3 -B -m unittest -v tests/test_boot_upgrade_plan.py tests/test_security_scan.py tests/test_jvm_diagnose.py
+
+echo "== 29. Cross-agent packaging drift check & unit tests =="
+python3 -B scripts/build-packages.py --check
+python3 -B -m unittest -v tests/test_build_packages.py
 
 echo ""
 echo "ALL CHECKS PASSED"

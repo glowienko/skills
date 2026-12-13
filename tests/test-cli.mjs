@@ -266,3 +266,51 @@ test('install refuses --symlink from an npx cache path', () => {
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('install --target antigravity creates global plugin bundle and uninstalls cleanly', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-agy-'));
+  try {
+    const res = runCli(['install', '--group', 'jvm,harness', '--target', 'antigravity'], home);
+    assert.equal(res.status, 0, res.stderr);
+    const pluginDir = path.join(home, '.gemini', 'config', 'plugins', 'glow');
+    assert.ok(fs.existsSync(path.join(pluginDir, 'plugin.json')));
+    assert.ok(fs.existsSync(path.join(pluginDir, 'hooks.json')));
+    assert.ok(fs.existsSync(path.join(pluginDir, 'hooks', 'gate_hook.py')));
+    assert.ok(fs.existsSync(path.join(pluginDir, 'skills', 'jvm-implement', 'SKILL.md')));
+    assert.ok(fs.existsSync(path.join(pluginDir, 'skills', 'jvm-gates', 'scripts', 'jvm-gates.sh')));
+
+    const reviewerPath = path.join(pluginDir, 'agents', 'jvm-reviewer.md');
+    assert.ok(fs.existsSync(reviewerPath));
+    const reviewerText = fs.readFileSync(reviewerPath, 'utf8');
+    assert.match(reviewerText, /tools: \["read_file"/);
+    assert.match(reviewerText, /- skills\/jvm-spring-backend/);
+    assert.doesNotMatch(reviewerText, /disallowedTools:/);
+
+    const un = runCli(['uninstall', '--target', 'antigravity'], home);
+    assert.equal(un.status, 0, un.stderr);
+    assert.ok(!fs.existsSync(path.join(pluginDir, 'plugin.json')));
+    assert.ok(!fs.existsSync(reviewerPath));
+    assert.ok(!fs.existsSync(pluginDir));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('install --target antigravity --project installs to ./.agents/plugins/glow', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-agy-proj-'));
+  const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-agy-cwd-'));
+  try {
+    const res = spawnSync(process.execPath, [CLI, 'install', '--skills', 'jvm-gates', '--target', 'antigravity', '--project'], {
+      encoding: 'utf8',
+      cwd: proj,
+      env: { ...process.env, HOME: home },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const pluginDir = path.join(proj, '.agents', 'plugins', 'glow');
+    assert.ok(fs.existsSync(path.join(pluginDir, 'plugin.json')));
+    assert.ok(fs.existsSync(path.join(pluginDir, 'skills', 'jvm-gates', 'SKILL.md')));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(proj, { recursive: true, force: true });
+  }
+});

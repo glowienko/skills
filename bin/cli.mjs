@@ -121,10 +121,12 @@ Commands:
 Options:
   --group <list>    Comma-separated groups: jvm, verify, harness, gh, k8s, other, all (default: all; alias: think -> harness)
   --skills <list>   Comma-separated skill names (overrides --group)
-  --target <list>   Comma-separated targets: agents, claude, copilot (default: agents,claude)
-                    agents  -> ~/.agents/skills (Hermes Agent, Codex, universal)
-                    claude  -> ~/.claude/skills + ~/.claude/agents (Claude Code)
-                    copilot -> ~/.copilot/skills + ~/.copilot/agents (GitHub Copilot CLI & IntelliJ)
+  --target <list>   Comma-separated targets: agents, claude, copilot, antigravity (default: agents,claude)
+                    agents      -> ~/.agents/skills (Hermes Agent, Codex, universal)
+                    claude      -> ~/.claude/skills + ~/.claude/agents (Claude Code)
+                    copilot     -> ~/.copilot/skills + ~/.copilot/agents (GitHub Copilot CLI & IntelliJ)
+                    antigravity -> ~/.gemini/config/plugins/glow (or ./.agents/plugins/glow with --project)
+  --project         Install Antigravity plugin into ./.agents/plugins/glow instead of ~/.gemini/config/plugins/glow
   --symlink         Symlink instead of copy (for local git checkouts; refused from npx cache)
   --dry-run         Show what would change without touching disk
   --force           Replace existing unmanaged skills/scripts/agents (backs them up to .bak-<ts>)
@@ -135,6 +137,7 @@ Examples:
   npx github:glowienko/skills
   npx github:glowienko/skills install --group jvm,gh --target claude
   npx github:glowienko/skills install --target copilot
+  npx github:glowienko/skills install --target antigravity
   npx github:glowienko/skills install --symlink --target agents,claude
   npx github:glowienko/skills doctor
   npx github:glowienko/skills uninstall`);
@@ -153,6 +156,7 @@ function parseArgs(argv) {
     symlink: false,
     dryRun: false,
     force: false,
+    project: false,
     help: false,
     version: false,
     doctorArgs: [],
@@ -173,6 +177,7 @@ function parseArgs(argv) {
     else if (a === '--copy') opts.symlink = false;
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--force') opts.force = true;
+    else if (a === '--project') opts.project = true;
     else if (a === '--all') opts.group = 'all';
     else if (a === '--group') opts.group = requireVal(args, ++i, '--group');
     else if (a.startsWith('--group=')) opts.group = a.slice('--group='.length);
@@ -203,33 +208,53 @@ function splitCsv(value) {
     .filter(Boolean);
 }
 
-function resolveTargets(targetCsv) {
+function resolveTargets(targetCsv, opts = {}) {
   const home = os.homedir();
   const names = splitCsv(targetCsv);
-  const valid = new Set(['agents', 'claude', 'copilot']);
+  const valid = new Set(['agents', 'claude', 'copilot', 'antigravity']);
   for (const n of names) {
     if (!valid.has(n)) {
-      console.error(`Invalid target '${n}'. Expected one of: agents, claude, copilot`);
+      console.error(`Invalid target '${n}'. Expected one of: agents, claude, copilot, antigravity`);
       process.exit(2);
     }
   }
   return names.map((name) => {
     if (name === 'agents') {
-      return { name, skillsDir: path.join(home, '.agents', 'skills'), agentsDir: null, agentFormat: null };
+      const skillsDir = path.join(home, '.agents', 'skills');
+      return { name, skillsDir, agentsDir: null, agentFormat: null, pluginDir: null, manifestPath: path.join(skillsDir, MANIFEST_NAME) };
     }
     if (name === 'copilot') {
+      const skillsDir = path.join(home, '.copilot', 'skills');
       return {
         name,
-        skillsDir: path.join(home, '.copilot', 'skills'),
+        skillsDir,
         agentsDir: path.join(home, '.copilot', 'agents'),
         agentFormat: 'copilot',
+        pluginDir: null,
+        manifestPath: path.join(skillsDir, MANIFEST_NAME),
       };
     }
+    if (name === 'antigravity') {
+      const pluginDir = opts.project
+        ? path.join(process.cwd(), '.agents', 'plugins', 'glow')
+        : path.join(home, '.gemini', 'config', 'plugins', 'glow');
+      return {
+        name,
+        skillsDir: path.join(pluginDir, 'skills'),
+        agentsDir: path.join(pluginDir, 'agents'),
+        agentFormat: 'antigravity',
+        pluginDir,
+        manifestPath: path.join(pluginDir, MANIFEST_NAME),
+      };
+    }
+    const skillsDir = path.join(home, '.claude', 'skills');
     return {
       name,
-      skillsDir: path.join(home, '.claude', 'skills'),
+      skillsDir,
       agentsDir: path.join(home, '.claude', 'agents'),
       agentFormat: 'claude',
+      pluginDir: null,
+      manifestPath: path.join(skillsDir, MANIFEST_NAME),
     };
   });
 }
@@ -302,6 +327,84 @@ function claimDest(dest, owned, { force, dryRun }) {
   return true;
 }
 
+function renderAntigravityAgent(srcPath) {
+  const raw = fs.readFileSync(srcPath, 'utf8');
+  const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
+  if (!match) return raw;
+  const [, fm, body] = match;
+  const outFm = [];
+  const skills = [];
+  let inSkills = false;
+  for (const line of fm.split(/\r?\n/)) {
+    if (/^(name|description):/.test(line)) {
+      outFm.push(line);
+      inSkills = false;
+    } else if (/^skills:\s*$/.test(line)) {
+      inSkills = true;
+    } else if (inSkills && /^\s+-\s+/.test(line)) {
+      const s = line.replace(/^\s+-\s+/, '').trim();
+      skills.push(s.startsWith('skills/') ? s : `skills/${s}`);
+    } else {
+      inSkills = false;
+    }
+  }
+  outFm.push('tools: ["read_file", "grep_search", "find_by_name", "list_dir", "run_command"]');
+  if (skills.length > 0) {
+    outFm.push('skills:');
+    for (const s of skills) outFm.push(`  - ${s}`);
+  }
+  return `---\n${outFm.join('\n')}\n---\n${body}`;
+}
+
+function installAntigravityAgent(src, dest, opts, owned) {
+  if (!claimDest(dest, owned, opts)) return false;
+  if (opts.dryRun) {
+    console.log(`  [dry-run] render: ${dest}`);
+    return true;
+  }
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.rmSync(dest, { recursive: true, force: true });
+  fs.writeFileSync(dest, renderAntigravityAgent(src), 'utf8');
+  return true;
+}
+
+function installAntigravityPluginFiles(target, opts) {
+  const files = ['plugin.json', 'hooks.json', 'hooks/gate_hook.py'];
+  if (opts.dryRun) {
+    for (const f of files) {
+      console.log(`  [dry-run] copy: ${path.join(target.pluginDir, f)}`);
+    }
+    return files;
+  }
+  fs.mkdirSync(path.join(target.pluginDir, 'hooks'), { recursive: true });
+  const agyManifestSrc = path.join(REPO_ROOT, '.antigravity-plugin', 'plugin.json');
+  fs.copyFileSync(agyManifestSrc, path.join(target.pluginDir, 'plugin.json'));
+
+  const hookSrc = path.join(REPO_ROOT, 'hooks', 'gate_hook.py');
+  const hookDest = path.join(target.pluginDir, 'hooks', 'gate_hook.py');
+  fs.copyFileSync(hookSrc, hookDest);
+  fs.chmodSync(hookDest, 0o755);
+
+  const hooksJson = {
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: 'run_command',
+          hooks: [
+            {
+              type: 'command',
+              command: 'python3 ./hooks/gate_hook.py --event pre-push --format antigravity',
+              timeout: 20,
+            },
+          ],
+        },
+      ],
+    },
+  };
+  fs.writeFileSync(path.join(target.pluginDir, 'hooks.json'), JSON.stringify(hooksJson, null, 2) + '\n', 'utf8');
+  return files;
+}
+
 function installCopilotAgent(src, dest, opts, owned) {
   if (!claimDest(dest, owned, opts)) return false;
   if (opts.dryRun) {
@@ -310,7 +413,12 @@ function installCopilotAgent(src, dest, opts, owned) {
   }
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.rmSync(dest, { recursive: true, force: true });
-  fs.writeFileSync(dest, renderCopilotAgent(src), 'utf8');
+  const prebuilt = path.join(REPO_ROOT, 'com.github.copilot', 'agents', path.basename(dest));
+  if (fs.existsSync(prebuilt)) {
+    fs.copyFileSync(prebuilt, dest);
+  } else {
+    fs.writeFileSync(dest, renderCopilotAgent(src), 'utf8');
+  }
   return true;
 }
 
@@ -362,7 +470,7 @@ function cmdInstall(opts) {
     process.exit(2);
   }
   const selected = expandSkillDependencies(resolveSelection(opts));
-  const targets = resolveTargets(opts.target);
+  const targets = resolveTargets(opts.target, opts);
   const includeAgents = selected.some((s) => SKILLS_NEEDING_AGENTS.has(s));
   const agents = includeAgents ? discoverAgents() : [];
 
@@ -373,11 +481,13 @@ function cmdInstall(opts) {
   );
 
   for (const target of targets) {
-    console.log(`Target: ${target.name} (${target.skillsDir})`);
-    const manifestPath = path.join(target.skillsDir, MANIFEST_NAME);
+    console.log(`Target: ${target.name} (${target.pluginDir || target.skillsDir})`);
+    const manifestPath = target.manifestPath;
     const previous = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : {};
     const ownedSkills = new Set(previous.skills || []);
     const ownedAgents = new Set(previous.agents || []);
+
+    const installedPluginFiles = target.name === 'antigravity' ? installAntigravityPluginFiles(target, opts) : [];
 
     const installedSkills = [];
     for (const skill of selected) {
@@ -400,6 +510,17 @@ function cmdInstall(opts) {
           ) {
             installedAgents.push(copilotName);
           }
+        } else if (target.agentFormat === 'antigravity') {
+          if (
+            installAntigravityAgent(
+              path.join(REPO_ROOT, 'agents', agent),
+              path.join(target.agentsDir, agent),
+              opts,
+              ownedAgents,
+            )
+          ) {
+            installedAgents.push(agent);
+          }
         } else if (
           installEntry(path.join(REPO_ROOT, 'agents', agent), path.join(target.agentsDir, agent), opts, ownedAgents)
         ) {
@@ -408,7 +529,7 @@ function cmdInstall(opts) {
       }
     }
     if (!opts.dryRun) {
-      fs.mkdirSync(target.skillsDir, { recursive: true });
+      fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
       const manifest = {
         package: PKG.name,
         version: PKG.version,
@@ -416,6 +537,9 @@ function cmdInstall(opts) {
         skills: [...new Set([...(previous.skills || []), ...installedSkills])],
         agents: [...new Set([...(previous.agents || []), ...installedAgents])],
       };
+      if (installedPluginFiles.length > 0 || (previous.pluginFiles && previous.pluginFiles.length > 0)) {
+        manifest.pluginFiles = [...new Set([...(previous.pluginFiles || []), ...installedPluginFiles])];
+      }
       fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
     }
   }
@@ -428,11 +552,11 @@ function cmdInstall(opts) {
 }
 
 function cmdUninstall(opts) {
-  const targets = resolveTargets(opts.target);
+  const targets = resolveTargets(opts.target, opts);
   let removed = 0;
 
   for (const target of targets) {
-    const manifestPath = path.join(target.skillsDir, MANIFEST_NAME);
+    const manifestPath = target.manifestPath;
     if (!fs.existsSync(manifestPath)) {
       console.log(`Target ${target.name}: no manifest found at ${manifestPath} (nothing to remove).`);
       continue;
@@ -465,7 +589,29 @@ function cmdUninstall(opts) {
         }
       }
     }
-    if (!opts.dryRun) fs.rmSync(manifestPath, { force: true });
+    if (target.pluginDir) {
+      for (const rel of manifest.pluginFiles || []) {
+        const p = path.join(target.pluginDir, rel);
+        if (fs.existsSync(p) || isSymlink(p)) {
+          if (opts.dryRun) console.log(`  [dry-run] rm ${p}`);
+          else fs.rmSync(p, { recursive: true, force: true });
+          removed++;
+        }
+      }
+    }
+    if (!opts.dryRun) {
+      fs.rmSync(manifestPath, { force: true });
+      if (target.pluginDir) {
+        for (const sub of ['hooks', 'agents', 'skills', '']) {
+          const d = sub ? path.join(target.pluginDir, sub) : target.pluginDir;
+          try {
+            if (fs.existsSync(d) && fs.readdirSync(d).length === 0) fs.rmdirSync(d);
+          } catch {
+            // ignore non-empty
+          }
+        }
+      }
+    }
   }
   console.log(`\nRemoved ${removed} item(s).`);
 }

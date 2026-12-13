@@ -1,0 +1,573 @@
+#!/usr/bin/env python3
+"""Unified cross-agent hook core for JVM edit and pre-push gates.
+
+Usage:
+  gate_hook.py --event post-edit|pre-push --format claude|copilot|antigravity
+
+Silent-on-pass hook handler shared by Claude Code, GitHub Copilot CLI, and
+Antigravity. Reads hook JSON from stdin and dispatches to the deterministic
+scripts under `skills/jvm-gates/scripts/`:
+  - `post-edit`: runs `jvm-invariant-gate.py` on `.kt`/`.java` files or
+    `spring-props-gate.py` on `application*.yml`/`.yaml`, `bootstrap*.yml`/`.yaml`,
+    and `*.properties` files.
+  - `pre-push`: detects non-benign `git push` invocations via `shlex`, then runs
+    `test-proof.py` (for JVM repos with JVM/build/config changes) and
+    `verify-drift.sh --all`. Warn-only by default; set `GLOW_STRICT_PRE_PUSH=1`
+    to enforce hard blocking.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+JVM_EXTS = {".kt", ".java"}
+YAML_EXTS = {".yml", ".yaml"}
+DEFAULT_POST_EDIT_TIMEOUT = 8
+DEFAULT_PRE_PUSH_TIMEOUT = 12
+
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+SHELL_CONTROL_TOKENS = {"if", "then", "elif", "else", "do", "while", "until", "!", "{"}
+SHELL_WRAPPERS = {"sudo", "command", "nohup", "nice", "time", "exec"}
+SHELL_BINARIES = {"bash", "sh", "zsh", "dash", "ksh"}
+GIT_VALUE_FLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
+
+JVM_CODE_EXTS = {".java", ".kt", ".kts", ".groovy"}
+JVM_BUILD_FILES = {
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "settings.gradle",
+    "settings.gradle.kts",
+    "gradle.properties",
+    "libs.versions.toml",
+}
+SPRING_CFG_EXTS = {".yml", ".yaml", ".properties"}
+
+
+def _plugin_scripts_dir() -> Path:
+    root_env = os.environ.get("CLAUDE_PLUGIN_ROOT") or os.environ.get("PLUGIN_ROOT")
+    root = Path(root_env) if root_env else Path(__file__).resolve().parent.parent
+    return root / "skills" / "jvm-gates" / "scripts"
+
+
+def _is_strict_mode() -> bool:
+    val = os.environ.get("GLOW_STRICT_PRE_PUSH", "").strip().lower()
+    return val in {"1", "true", "yes"}
+
+
+def _subprocess_timeout(default_s: float) -> float:
+    raw = os.environ.get("GLOW_HOOK_SUBPROCESS_TIMEOUT", "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return default_s
+
+
+def _extract_tool_input(payload: dict[str, Any]) -> dict[str, Any]:
+    for key in ("tool_input", "toolArgs", "arguments", "input"):
+        val = payload.get(key)
+        if isinstance(val, dict):
+            return val
+        if isinstance(val, str) and val.strip():
+            try:
+                parsed = json.loads(val)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
+    return {}
+
+
+def _git_context(start_dir: Path) -> tuple[Path, bool]:
+    r = subprocess.run(
+        ["git", "-C", str(start_dir), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    if r.returncode == 0 and r.stdout.strip():
+        repo_root = Path(r.stdout.strip()).resolve()
+        has_head = (
+            subprocess.run(
+                ["git", "-C", str(repo_root), "rev-parse", "--verify", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            ).returncode
+            == 0
+        )
+        return repo_root, has_head
+    return start_dir.resolve(), False
+
+
+def _first_blocker_line(proc: subprocess.CompletedProcess[str]) -> str:
+    blockers = [ln.strip() for ln in proc.stdout.splitlines() if "BLOCKER" in ln]
+    if blockers:
+        extra = f" (+{len(blockers) - 1} more)" if len(blockers) > 1 else ""
+        return f"{blockers[0]}{extra}"
+    for stream in (proc.stdout, proc.stderr):
+        for ln in stream.splitlines():
+            s = ln.strip()
+            if s:
+                return f"BLOCKER [hook]: {s}"
+    return f"BLOCKER [hook]: gate exited with code {proc.returncode}"
+
+
+def _emit_post_edit(fmt: str, message: str) -> int:
+    if fmt == "claude":
+        print(
+            json.dumps(
+                {
+                    "hookSpecificOutput": {
+                        "hookEventName": "PostToolUse",
+                        "additionalContext": message,
+                    }
+                }
+            )
+        )
+        return 0
+    if fmt == "copilot":
+        print(json.dumps({"additionalContext": message}))
+        return 0
+    # antigravity: always exit 0 with JSON on stdout
+    print(json.dumps({"systemMessage": message}))
+    return 0
+
+
+def _handle_post_edit(payload: dict[str, Any], fmt: str) -> int:
+    tool_input = _extract_tool_input(payload)
+    file_path = tool_input.get("file_path") or tool_input.get("path") or tool_input.get("Path") or ""
+    if not isinstance(file_path, str) or not file_path.strip():
+        return 0
+
+    target = Path(file_path).expanduser()
+    if not target.is_file():
+        return 0
+
+    suffix = target.suffix.lower()
+    name = target.name.lower()
+    is_jvm = suffix in JVM_EXTS
+    is_spring_cfg = suffix == ".properties" or (
+        suffix in YAML_EXTS and (name.startswith("application") or name.startswith("bootstrap"))
+    )
+    if not is_jvm and not is_spring_cfg:
+        return 0
+
+    scripts_dir = _plugin_scripts_dir()
+    resolved = target.resolve()
+    try:
+        repo_root, has_head = _git_context(resolved.parent)
+    except subprocess.TimeoutExpired:
+        return _emit_post_edit(fmt, "BLOCKER [hook]: git rev-parse timed out")
+
+    if is_jvm:
+        cmd = [sys.executable, str(scripts_dir / "jvm-invariant-gate.py"), "--file", str(resolved)]
+        if has_head:
+            cmd.extend(["--base", "HEAD"])
+    else:
+        cmd = [
+            sys.executable,
+            str(scripts_dir / "spring-props-gate.py"),
+            "--repo-root",
+            str(repo_root),
+            "--file",
+            str(resolved),
+        ]
+        if has_head:
+            cmd.extend(["--base", "HEAD"])
+
+    timeout_s = _subprocess_timeout(DEFAULT_POST_EDIT_TIMEOUT)
+    try:
+        proc = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        return _emit_post_edit(fmt, f"BLOCKER [hook]: {Path(cmd[1]).name} timed out after {timeout_s:g}s")
+
+    if proc.returncode == 0:
+        return 0
+
+    return _emit_post_edit(fmt, _first_blocker_line(proc))
+
+
+def _split_shell_segments(command: str) -> list[str]:
+    """Split a shell command string on unquoted ;, &&, ||, |, and newlines."""
+    segments: list[str] = []
+    buf: list[str] = []
+    in_single = False
+    in_double = False
+    escaped = False
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            i += 1
+            continue
+        if ch == "\\" and not in_single:
+            buf.append(ch)
+            escaped = True
+            i += 1
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            buf.append(ch)
+            i += 1
+            continue
+        if not in_single and not in_double:
+            if ch in ";\n":
+                seg = "".join(buf).strip()
+                if seg:
+                    segments.append(seg)
+                buf = []
+                i += 1
+                continue
+            if ch in "&|":
+                seg = "".join(buf).strip()
+                if seg:
+                    segments.append(seg)
+                buf = []
+                if i + 1 < n and command[i + 1] == ch:
+                    i += 2
+                else:
+                    i += 1
+                continue
+        buf.append(ch)
+        i += 1
+    seg = "".join(buf).strip()
+    if seg:
+        segments.append(seg)
+    return segments
+
+
+def _strip_wrappers(tokens: list[str]) -> list[str]:
+    """Strip shell control keywords, env assignments, and wrappers (sudo, timeout, env, command)."""
+    idx = 0
+    n = len(tokens)
+    while idx < n:
+        tok = tokens[idx]
+        if tok in SHELL_CONTROL_TOKENS:
+            idx += 1
+            continue
+        if ENV_ASSIGN_RE.match(tok):
+            idx += 1
+            continue
+        base = os.path.basename(tok)
+        if base == "env":
+            idx += 1
+            while idx < n:
+                if tokens[idx] in {"-u", "-C", "-S"}:
+                    idx += 2
+                elif tokens[idx].startswith("-") or ENV_ASSIGN_RE.match(tokens[idx]):
+                    idx += 1
+                else:
+                    break
+            continue
+        if base == "timeout":
+            idx += 1
+            while idx < n and tokens[idx].startswith("-"):
+                if tokens[idx] in {"-k", "-s", "--kill-after", "--signal"}:
+                    idx += 2
+                else:
+                    idx += 1
+            if idx < n:
+                idx += 1
+            continue
+        if base in SHELL_WRAPPERS:
+            idx += 1
+            if base == "sudo":
+                while idx < n and tokens[idx].startswith("-"):
+                    if tokens[idx] in {"-u", "-g", "-C", "-p"}:
+                        idx += 2
+                    else:
+                        idx += 1
+            elif base == "nice":
+                if idx < n and tokens[idx] == "-n":
+                    idx += 2
+                elif idx < n and tokens[idx].startswith("-"):
+                    idx += 1
+            elif base == "command":
+                while idx < n and tokens[idx] in {"-p", "-v", "-V", "--"}:
+                    idx += 1
+            continue
+        break
+    return tokens[idx:]
+
+
+def _is_benign_push_tokens(rest_tokens: list[str]) -> bool:
+    """Return True for branch deletions, tag-only pushes, or dry-runs."""
+    for tok in rest_tokens:
+        if tok in {"--delete", "-d", "--tags", "--dry-run", "-n"}:
+            return True
+        if tok.startswith(":") and len(tok) > 1:
+            return True
+    return False
+
+
+def find_git_pushes(command: str, depth: int = 0) -> list[tuple[str | None, list[str]]]:
+    """Return list of (cdir_or_none, push_arg_tokens) for every non-benign `git push` invocation."""
+    if depth > 4:
+        return []
+    matches: list[tuple[str | None, list[str]]] = []
+    for seg in _split_shell_segments(command):
+        try:
+            tokens = shlex.split(seg)
+        except ValueError:
+            tokens = seg.split()
+        tokens = _strip_wrappers(tokens)
+        if not tokens:
+            continue
+        head = os.path.basename(tokens[0])
+        if head in SHELL_BINARIES:
+            i = 1
+            while i < len(tokens):
+                t = tokens[i]
+                if t == "-c" or (t.startswith("-") and not t.startswith("--") and "c" in t[1:]):
+                    if i + 1 < len(tokens):
+                        matches.extend(find_git_pushes(tokens[i + 1], depth + 1))
+                    break
+                if not t.startswith("-"):
+                    break
+                i += 1
+            continue
+        if head != "git":
+            continue
+        cdir: str | None = None
+        i = 1
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok == "-C" and i + 1 < len(tokens):
+                cdir = tokens[i + 1]
+                i += 2
+                continue
+            if tok.startswith("-C") and len(tok) > 2:
+                cdir = tok[2:]
+                i += 1
+                continue
+            if tok in GIT_VALUE_FLAGS and i + 1 < len(tokens):
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            if tok == "push":
+                rest = tokens[i + 1 :]
+                if not _is_benign_push_tokens(rest):
+                    matches.append((cdir, rest))
+            break
+    return matches
+
+
+def _is_jvm_project(repo_root: Path) -> bool:
+    markers = (
+        repo_root / "pom.xml",
+        repo_root / "build.gradle",
+        repo_root / "build.gradle.kts",
+        repo_root / "target" / "surefire-reports",
+        repo_root / "target" / "failsafe-reports",
+        repo_root / "build" / "test-results",
+    )
+    return any(m.exists() for m in markers)
+
+
+def _is_jvm_relevant_path(rel_path: str) -> bool:
+    p = Path(rel_path)
+    name = p.name.lower()
+    suffix = p.suffix.lower()
+    if suffix in JVM_CODE_EXTS or name in JVM_BUILD_FILES:
+        return True
+    if suffix in SPRING_CFG_EXTS and (name.startswith("application") or name.startswith("bootstrap")):
+        return True
+    return False
+
+
+def _has_jvm_changes_to_push(repo_root: Path) -> bool:
+    """Return False only when we can prove the outgoing push has zero JVM/build/Spring changes."""
+    for base_ref in ("@{u}", "origin/main", "origin/master"):
+        mb = subprocess.run(
+            ["git", "-C", str(repo_root), "merge-base", base_ref, "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if mb.returncode == 0 and mb.stdout.strip():
+            base_sha = mb.stdout.strip()
+            diff = subprocess.run(
+                ["git", "-C", str(repo_root), "diff", "--name-only", f"{base_sha}..HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if diff.returncode == 0:
+                changed = [ln.strip() for ln in diff.stdout.splitlines() if ln.strip()]
+                if not changed:
+                    return False
+                return any(_is_jvm_relevant_path(path) for path in changed)
+    return True
+
+
+def _first_detail(proc: subprocess.CompletedProcess[str], prefix: str) -> str:
+    for stream in (proc.stdout, proc.stderr):
+        for ln in stream.splitlines():
+            s = ln.strip()
+            if s.startswith(prefix):
+                return s
+    for stream in (proc.stderr, proc.stdout):
+        for ln in stream.splitlines():
+            s = ln.strip()
+            if s:
+                return s
+    return f"exit {proc.returncode}"
+
+
+def _emit_pre_push_failure(fmt: str, detail: str, strict: bool) -> int:
+    if strict:
+        blocker = f"BLOCKER [pre-push]: {detail}"
+        if fmt == "claude":
+            print(blocker, file=sys.stderr)
+            return 2
+        if fmt == "copilot":
+            print(json.dumps({"permissionDecision": "deny", "permissionDecisionReason": blocker}))
+            return 0
+        # antigravity: always exit 0 + JSON on stdout
+        print(json.dumps({"decision": "deny", "reason": blocker}))
+        return 0
+
+    warning = f"WARNING [pre-push]: {detail} (push not blocked; set GLOW_STRICT_PRE_PUSH=1 to block)"
+    if fmt == "claude":
+        print(
+            json.dumps(
+                {
+                    "systemMessage": warning,
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "additionalContext": warning,
+                    },
+                }
+            )
+        )
+        return 0
+    if fmt == "copilot":
+        print(json.dumps({"systemMessage": warning}))
+        return 0
+    print(json.dumps({"decision": "allow", "systemMessage": warning}))
+    return 0
+
+
+def _handle_pre_push(payload: dict[str, Any], fmt: str) -> int:
+    tool_input = _extract_tool_input(payload)
+    command = tool_input.get("command") or tool_input.get("CommandLine") or ""
+    if not isinstance(command, str) or not command.strip():
+        return 0
+
+    pushes = find_git_pushes(command)
+    if not pushes:
+        return 0
+
+    default_cwd = Path(payload.get("cwd") or os.getcwd()).expanduser()
+    scripts_dir = _plugin_scripts_dir()
+    timeout_s = _subprocess_timeout(DEFAULT_PRE_PUSH_TIMEOUT)
+    failures: list[str] = []
+    checked_repos: set[Path] = set()
+
+    for cdir, _rest in pushes:
+        start_dir = Path(cdir).expanduser() if cdir else default_cwd
+        if not start_dir.is_absolute():
+            start_dir = (default_cwd / start_dir).resolve()
+        if not start_dir.exists():
+            continue
+
+        try:
+            git_top = subprocess.run(
+                ["git", "-C", str(start_dir), "rev-parse", "--show-toplevel"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+        except subprocess.TimeoutExpired:
+            failures.append("git rev-parse timed out")
+            continue
+        if git_top.returncode != 0 or not git_top.stdout.strip():
+            continue
+        repo_root = Path(git_top.stdout.strip()).resolve()
+        if repo_root in checked_repos:
+            continue
+        checked_repos.add(repo_root)
+
+        try:
+            has_jvm = _is_jvm_project(repo_root) and _has_jvm_changes_to_push(repo_root)
+        except subprocess.TimeoutExpired:
+            failures.append("git diff check timed out")
+            has_jvm = False
+
+        if has_jvm:
+            try:
+                tp = subprocess.run(
+                    [sys.executable, str(scripts_dir / "test-proof.py"), "--root", str(repo_root)],
+                    cwd=str(repo_root),
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_s,
+                )
+                if tp.returncode != 0:
+                    failures.append(f"test-proof: {_first_detail(tp, 'TESTS:')}")
+            except subprocess.TimeoutExpired:
+                failures.append(f"test-proof: timed out after {timeout_s:g}s")
+
+        try:
+            vd = subprocess.run(
+                ["bash", str(scripts_dir / "verify-drift.sh"), "--all", "--repo", str(repo_root)],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+            )
+            if vd.returncode != 0:
+                failures.append(f"verify-drift: {_first_detail(vd, 'DRIFT:')}")
+        except subprocess.TimeoutExpired:
+            failures.append(f"verify-drift: timed out after {timeout_s:g}s")
+
+    if failures:
+        return _emit_pre_push_failure(fmt, "; ".join(failures), _is_strict_mode())
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--event", required=True, choices=("post-edit", "pre-push"))
+    ap.add_argument("--format", default="claude", choices=("claude", "copilot", "antigravity"))
+    args = ap.parse_args(argv)
+
+    raw = sys.stdin.read()
+    if not raw.strip():
+        return 0
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return 0
+    if not isinstance(payload, dict):
+        return 0
+
+    if args.event == "post-edit":
+        return _handle_post_edit(payload, args.format)
+    return _handle_pre_push(payload, args.format)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
