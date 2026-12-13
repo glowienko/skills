@@ -4,6 +4,13 @@ Loaded when a change touches domain types, aggregates, value objects, or the bou
 domain logic and adapters. Apply proportionally: trivial CRUD and pass-through glue need the
 types, not the ceremony.
 
+## Contents
+
+- [Aggregates & boundaries](#aggregates--boundaries)
+- [Make illegal states unrepresentable](#make-illegal-states-unrepresentable)
+- [Expected rejections are values, not exceptions](#expected-rejections-are-values-not-exceptions)
+- [Money, time & events](#money-time--events)
+
 ## Aggregates & boundaries
 
 - An aggregate is the **transactional consistency boundary**: one aggregate is loaded, changed,
