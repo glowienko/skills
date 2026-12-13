@@ -36,7 +36,7 @@ Delivers a ticket, spec, or plan in a Java, Kotlin, or mixed Maven/Gradle repo w
 
 2. **Discover build & load rules.** Run `../jvm-gates/scripts/build-commands.sh` to capture `BUILD_TOOL`, `SPRING_BOOT`, `LANGUAGES`, `JAVA_VERSION`, `KOTLIN_VERSION`, `SPRING_BOOT_VERSION`, `STACK_HINTS`, and verified build/test commands (document custom flags per [references/build-setup.md](references/build-setup.md)).
    - When `BUILD_TOOL != none`, load `jvm-spring-backend` now (invoke via Skill tool or read `../jvm-spring-backend/SKILL.md`), plus the language references matching `LANGUAGES` (`kotlin.md` / `java.md`).
-   - When `SPRING_BOOT=yes`, also read `spring-boot.md` and every `jvm-spring-backend` reference matching `STACK_HINTS` (`kafka`, `jpa`/`flyway`/`liquibase`, `security`, `resilience4j`, `modulith`/`db-scheduler`, `testcontainers`).
+   - When `SPRING_BOOT=yes`, also read `spring-boot.md` and every `jvm-spring-backend` reference matching `STACK_HINTS` or the slice's surface: `kafka` → `messaging.md` + `outbox.md`, `jpa`/`flyway`/`liquibase` → `persistence.md`, `security` → `security.md`, `resilience4j` (or any outbound client) → `resilience.md`, `modulith`/`db-scheduler` → `outbox.md`, `testcontainers` (or any new test/entry point) → `testing.md`, controllers/OpenAPI → `api.md`, metrics/logging/probes → `observability.md`, Docker/Helm/schedulers/virtual threads → `runtime.md`.
    - For unfamiliar packages, map them with `python3 ../jvm-gates/scripts/jvm-outline.py <dir> --max-lines 120`.
    Done when `rules-loaded: jvm-spring-backend + <refs>` is stated.
 

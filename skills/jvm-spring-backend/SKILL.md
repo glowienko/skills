@@ -31,8 +31,17 @@ Read the language and stack references selected by `LANGUAGES`, `SPRING_BOOT`, a
 
 - Touching `.kt`/`.kts` files → read [references/kotlin.md](references/kotlin.md).
 - Touching `.java` files → read [references/java.md](references/java.md).
-- Touching transactions, JPA mappings, HTTP clients, actuator, or `application*.yml` → read [references/spring-boot.md](references/spring-boot.md).
+- Touching transactions, JPA mappings, `@Service` code, actuator, or `application*.yml` → read [references/spring-boot.md](references/spring-boot.md).
 - Touching aggregates, value objects, domain events, or money/time types → read [references/ddd.md](references/ddd.md).
+- Touching any test or adding a new entry point → read [references/testing.md](references/testing.md).
+- Touching Kafka/AMQP producers, consumers, or broker config → read [references/messaging.md](references/messaging.md).
+- Publishing events or invoking remote calls in a multi-step/long-running process → read [references/outbox.md](references/outbox.md).
+- Touching entities, repositories, queries, or Flyway/Liquibase migrations → read [references/persistence.md](references/persistence.md).
+- Touching any outbound call (HTTP, external DB, broker, RPC) → read [references/resilience.md](references/resilience.md).
+- Touching endpoints, security config, actuator exposure, or request logging → read [references/security.md](references/security.md).
+- Touching metrics, structured logging, tracing, or health probes → read [references/observability.md](references/observability.md).
+- Touching `@RestController`s, DTOs, `ProblemDetail`, or OpenAPI specs → read [references/api.md](references/api.md).
+- Touching `Dockerfile`, Helm/K8s resources, thread pools, virtual threads, or `@Scheduled` jobs → read [references/runtime.md](references/runtime.md).
 
 ## Versioned docs (Context7)
 

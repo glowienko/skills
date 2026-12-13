@@ -33,9 +33,9 @@ Reject hand-typed test summaries. If `test-proof.py` output is missing, `fresh: 
 - Semantic defects that scripts cannot catch:
   - **Spec breaks:** behavior contradicting the spec, locked deliverables, or out-of-scope list.
   - **Persistence:** N+1 queries from lazy loads in loops, unbounded result sets (`findAll`), wrong `@Transactional` rollback/propagation, unsafe locking DDL.
-  - **Transactions, messaging & resilience:** network I/O held inside a transaction, DB+broker dual writes without an outbox, non-idempotent consumers or retries, remote calls lacking circuit breaker/timeouts, poison messages blocking partitions.
+  - **Transactions, messaging & resilience (BLOCKER):** network I/O held inside a transaction, DB+broker dual writes without an outbox, non-idempotent consumers or retries, remote calls lacking circuit breaker or connect/read timeouts, mixing Resilience4j with Spring `@Retryable` on the same call path, poison messages blocking partitions.
   - **Concurrency:** shared mutable state, unbounded executors, blocking calls on coroutine/event-loop threads, lost `ThreadLocal`/MDC/trace context across suspension points or virtual threads.
-  - **Security & observability:** new endpoints lacking explicit authorization rules or 401/403 tests, secrets or PII in logs, unbounded metric tag cardinality.
+  - **Security & observability (BLOCKER):** new endpoints lacking explicit authorization rules or 401/403 tests, missing OAuth2 audience validation, secrets or PII in logs, unbounded metric tag cardinality, external dependencies in liveness probes.
 - **Empirical proof & locked scope:** back every BLOCKER or WARNING with a code quote plus executable or computed proof (failing test, exact threshold, HTTP/header check, SQL binding); drop speculative nits.
 - **Test quality:** assertions on real behavior (fakes over mock-interaction-only tests); flag missing entry-point/integration tests on new endpoints, consumers, or external integrations (allow slice tests for narrow deltas).
 - **Design (WARNING only for real impact):** anemic domain models where invariants live in services (skip trivial CRUD); shallow pass-through wrappers.
