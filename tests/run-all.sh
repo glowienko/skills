@@ -32,7 +32,6 @@ python3 -B -m py_compile \
   skills/agent-docs/scripts/init-agent-repo.py \
   skills/formal-verify/scripts/tlc-to-mermaid.py \
   skills/setup-glow/scripts/glow-doctor.py \
-  scripts/glow-catalog.py \
   scripts/build-packages.py \
   hooks-src/gate_hook.py \
   hooks/gate_hook.py \
@@ -57,7 +56,6 @@ python3 -B -m py_compile \
   tests/test_tlc_to_mermaid.py \
   tests/test_pr_review.py \
   tests/test_wiki.py \
-  tests/test_glow_catalog.py \
   tests/test_glow_doctor.py \
   tests/test_boot_upgrade_plan.py \
   tests/test_security_scan.py \
@@ -176,8 +174,8 @@ echo "== 22. Unit tests: bump-version.sh =="
 echo "== 23. Unit tests: jvm-gates.sh =="
 ./tests/test-jvm-gates.sh
 
-echo "== 24. Unit tests: setup-glow (glow-catalog.py, glow-doctor.py) =="
-python3 -B -m unittest -v tests/test_glow_catalog.py tests/test_glow_doctor.py
+echo "== 24. Unit tests: setup-glow (glow-doctor.py) =="
+python3 -B -m unittest -v tests/test_glow_doctor.py
 
 echo "== 25. Unit tests: plugin hooks & reusable GitHub Action =="
 python3 -B -m unittest -v tests/test_hooks.py

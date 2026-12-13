@@ -3,7 +3,7 @@ name: setup-glow
 description: Checks CLI prerequisites, Context7 MCP setup across installed agents, and repository readiness for glow skills. Use when setting up glow on a machine or onboarding a repository.
 compatibility: Requires python3.
 disable-model-invocation: true
-argument-hint: '[--repo <path>] [--stack core|kotlin|k8s|formal|sonar]'
+argument-hint: '[--repo <path>] [--stack core|kotlin|k8s|formal|sonar] [--fix]'
 allowed-tools: Bash("${CLAUDE_SKILL_DIR}/scripts/*" *)
 ---
 

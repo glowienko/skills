@@ -121,8 +121,8 @@ Commands:
 Options:
   --group <list>    Comma-separated groups: jvm, verify, harness, gh, k8s, other, all (default: all; alias: think -> harness)
   --skills <list>   Comma-separated skill names (overrides --group)
-  --target <list>   Comma-separated targets: agents, claude, copilot, antigravity (default: agents,claude)
-                    agents      -> ~/.agents/skills (Hermes Agent, Codex, universal)
+  --target <list>   Comma-separated targets: agents, hermes, claude, copilot, antigravity (default: agents,claude)
+                    agents      -> ~/.agents/skills (Hermes Agent, Codex, universal; alias: hermes)
                     claude      -> ~/.claude/skills + ~/.claude/agents (Claude Code)
                     copilot     -> ~/.copilot/skills + ~/.copilot/agents (GitHub Copilot CLI & IntelliJ)
                     antigravity -> ~/.gemini/config/plugins/glow (or ./.agents/plugins/glow with --project)
@@ -210,14 +210,16 @@ function splitCsv(value) {
 
 function resolveTargets(targetCsv, opts = {}) {
   const home = os.homedir();
-  const names = splitCsv(targetCsv);
-  const valid = new Set(['agents', 'claude', 'copilot', 'antigravity']);
-  for (const n of names) {
+  const targetAliases = { hermes: 'agents' };
+  const rawNames = splitCsv(targetCsv);
+  const valid = new Set(['agents', 'hermes', 'claude', 'copilot', 'antigravity']);
+  for (const n of rawNames) {
     if (!valid.has(n)) {
-      console.error(`Invalid target '${n}'. Expected one of: agents, claude, copilot, antigravity`);
+      console.error(`Invalid target '${n}'. Expected one of: agents, hermes, claude, copilot, antigravity`);
       process.exit(2);
     }
   }
+  const names = [...new Set(rawNames.map((n) => targetAliases[n] || n))];
   return names.map((name) => {
     if (name === 'agents') {
       const skillsDir = path.join(home, '.agents', 'skills');
@@ -310,9 +312,9 @@ function backupTimestamp() {
   return new Date().toISOString().replace(/[:.]/g, '-');
 }
 
-function claimDest(dest, owned, { force, dryRun }) {
+function claimDest(dest, owned, { force, dryRun }, ownedKey = path.basename(dest)) {
   const exists = fs.existsSync(dest) || isSymlink(dest);
-  if (!exists || owned.has(path.basename(dest))) return true;
+  if (!exists || owned.has(ownedKey)) return true;
   if (!force) {
     console.log(`  SKIPPED: ${dest} exists and is not listed in ${MANIFEST_NAME}; rerun with --force to replace it`);
     return false;
@@ -368,41 +370,66 @@ function installAntigravityAgent(src, dest, opts, owned) {
   return true;
 }
 
-function installAntigravityPluginFiles(target, opts) {
-  const files = ['plugin.json', 'hooks.json', 'hooks/gate_hook.py'];
-  if (opts.dryRun) {
-    for (const f of files) {
-      console.log(`  [dry-run] copy: ${path.join(target.pluginDir, f)}`);
+function installAntigravityPluginFiles(target, opts, ownedPluginFiles, includeHooks) {
+  const installed = [];
+
+  const manifestDest = path.join(target.pluginDir, 'plugin.json');
+  if (claimDest(manifestDest, ownedPluginFiles, opts, 'plugin.json')) {
+    if (opts.dryRun) {
+      console.log(`  [dry-run] copy: ${manifestDest}`);
+    } else {
+      fs.mkdirSync(target.pluginDir, { recursive: true });
+      const agyManifestSrc = path.join(REPO_ROOT, '.antigravity-plugin', 'plugin.json');
+      fs.copyFileSync(agyManifestSrc, manifestDest);
     }
-    return files;
+    installed.push('plugin.json');
   }
-  fs.mkdirSync(path.join(target.pluginDir, 'hooks'), { recursive: true });
-  const agyManifestSrc = path.join(REPO_ROOT, '.antigravity-plugin', 'plugin.json');
-  fs.copyFileSync(agyManifestSrc, path.join(target.pluginDir, 'plugin.json'));
 
-  const hookSrc = path.join(REPO_ROOT, 'hooks', 'gate_hook.py');
+  if (!includeHooks) {
+    return installed;
+  }
+
   const hookDest = path.join(target.pluginDir, 'hooks', 'gate_hook.py');
-  fs.copyFileSync(hookSrc, hookDest);
-  fs.chmodSync(hookDest, 0o755);
+  if (claimDest(hookDest, ownedPluginFiles, opts, 'hooks/gate_hook.py')) {
+    if (opts.dryRun) {
+      console.log(`  [dry-run] copy: ${hookDest}`);
+    } else {
+      fs.mkdirSync(path.join(target.pluginDir, 'hooks'), { recursive: true });
+      const hookSrc = path.join(REPO_ROOT, 'hooks', 'gate_hook.py');
+      fs.copyFileSync(hookSrc, hookDest);
+      fs.chmodSync(hookDest, 0o755);
+    }
+    installed.push('hooks/gate_hook.py');
+  }
 
-  const hooksJson = {
-    hooks: {
-      PreToolUse: [
-        {
-          matcher: 'run_command',
-          hooks: [
+  const hooksJsonDest = path.join(target.pluginDir, 'hooks.json');
+  if (claimDest(hooksJsonDest, ownedPluginFiles, opts, 'hooks.json')) {
+    if (opts.dryRun) {
+      console.log(`  [dry-run] write: ${hooksJsonDest}`);
+    } else {
+      fs.mkdirSync(target.pluginDir, { recursive: true });
+      const hooksJson = {
+        'glow-pre-push': {
+          PreToolUse: [
             {
-              type: 'command',
-              command: 'python3 ./hooks/gate_hook.py --event pre-push --format antigravity',
-              timeout: 20,
+              matcher: 'run_command',
+              hooks: [
+                {
+                  type: 'command',
+                  command: 'python3 ./hooks/gate_hook.py --event pre-push --format antigravity',
+                  timeout: 20,
+                },
+              ],
             },
           ],
         },
-      ],
-    },
-  };
-  fs.writeFileSync(path.join(target.pluginDir, 'hooks.json'), JSON.stringify(hooksJson, null, 2) + '\n', 'utf8');
-  return files;
+      };
+      fs.writeFileSync(hooksJsonDest, JSON.stringify(hooksJson, null, 2) + '\n', 'utf8');
+    }
+    installed.push('hooks.json');
+  }
+
+  return installed;
 }
 
 function installCopilotAgent(src, dest, opts, owned) {
@@ -486,8 +513,13 @@ function cmdInstall(opts) {
     const previous = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : {};
     const ownedSkills = new Set(previous.skills || []);
     const ownedAgents = new Set(previous.agents || []);
+    const ownedPluginFiles = new Set(previous.pluginFiles || []);
+    const includeHooks = selected.includes('jvm-gates') || ownedSkills.has('jvm-gates');
 
-    const installedPluginFiles = target.name === 'antigravity' ? installAntigravityPluginFiles(target, opts) : [];
+    const installedPluginFiles =
+      target.name === 'antigravity'
+        ? installAntigravityPluginFiles(target, opts, ownedPluginFiles, includeHooks)
+        : [];
 
     const installedSkills = [];
     for (const skill of selected) {
@@ -625,11 +657,8 @@ function isSymlink(p) {
 }
 
 function cmdDoctor(doctorArgs = []) {
-  const doctorScript = [
-    path.join(REPO_ROOT, 'skills', 'setup-glow', 'scripts', 'glow-doctor.py'),
-    path.join(REPO_ROOT, 'skills', 'ask-glow', 'scripts', 'glow-doctor.py'),
-  ].find((p) => fs.existsSync(p));
-  if (!doctorScript) {
+  const doctorScript = path.join(REPO_ROOT, 'skills', 'setup-glow', 'scripts', 'glow-doctor.py');
+  if (!fs.existsSync(doctorScript)) {
     console.error('glow-doctor.py not found in package.');
     process.exit(2);
   }

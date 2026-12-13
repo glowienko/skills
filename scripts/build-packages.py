@@ -208,7 +208,7 @@ def _render_copilot_hooks_json() -> str:
 
 def _render_antigravity_hooks_json() -> str:
     data = {
-        "hooks": {
+        "glow-pre-push": {
             "PreToolUse": [
                 {
                     "matcher": "run_command",

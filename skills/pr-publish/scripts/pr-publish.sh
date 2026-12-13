@@ -100,20 +100,30 @@ if $dry_run; then echo "DRY RUN: nothing pushed."; exit 0; fi
 
 # Run the shared pre-push gate (test-proof + verify-drift) when installed alongside this skill.
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-pre_push_hook=""
+pre_push_cmd=()
 for cand in \
   "${CLAUDE_PLUGIN_ROOT:-}/hooks/pre-push-gate.py" \
   "$script_dir/../../../hooks/pre-push-gate.py"; do
   if [[ -n "$cand" && -f "$cand" ]]; then
-    pre_push_hook="$cand"
+    pre_push_cmd=(python3 "$cand")
     break
   fi
 done
-if [[ -n "$pre_push_hook" ]] && command -v python3 >/dev/null 2>&1; then
+if [[ ${#pre_push_cmd[@]} -eq 0 ]]; then
+  for cand in \
+    "${CLAUDE_PLUGIN_ROOT:-}/hooks/gate_hook.py" \
+    "$script_dir/../../../hooks/gate_hook.py"; do
+    if [[ -n "$cand" && -f "$cand" ]]; then
+      pre_push_cmd=(python3 "$cand" --event pre-push --format claude)
+      break
+    fi
+  done
+fi
+if [[ ${#pre_push_cmd[@]} -gt 0 ]] && command -v python3 >/dev/null 2>&1; then
   gate_payload="$(python3 -c 'import json, os, sys; print(json.dumps({"tool_input": {"command": "git push origin " + sys.argv[1]}, "cwd": os.getcwd()}))' "$branch")"
   gate_out=""
   gate_rc=0
-  gate_out="$(printf '%s' "$gate_payload" | python3 "$pre_push_hook" 2>&1)" || gate_rc=$?
+  gate_out="$(printf '%s' "$gate_payload" | "${pre_push_cmd[@]}" 2>&1)" || gate_rc=$?
   if [[ "$gate_rc" -ne 0 ]]; then
     echo "$gate_out" >&2
     echo "REFUSED: pre-push gate blocked push (exit $gate_rc)." >&2

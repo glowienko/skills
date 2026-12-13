@@ -2,9 +2,9 @@
 name: fix-sonar
 description: Resolves existing SonarQube issues for a branch or PR and verifies fixes locally with full build and test checks. Use when the user says fix sonar, shares a Sonar issue or PR link, or CI fails on Sonar findings. Not for general code review (jvm-review).
 compatibility: Requires curl, jq, and SONAR_HOST plus SONAR_TOKEN (or ~/.sonar-token).
-allowed-tools: Bash("${CLAUDE_SKILL_DIR}/scripts/*" *)
+allowed-tools: Bash("${CLAUDE_SKILL_DIR}/scripts/*" *) Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)
 metadata:
-  glow-requires: jvm-gates
+  glow-requires: jvm-gates, jvm-spring-backend
 ---
 
 # Fix SonarQube Issues

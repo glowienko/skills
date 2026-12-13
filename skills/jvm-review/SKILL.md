@@ -5,7 +5,7 @@ compatibility: Requires git, python3, Maven or Gradle, gh (for PR mode), and opt
 argument-hint: '<fixed point> | pr <number or link> [out of scope: ...]'
 allowed-tools: Bash("${CLAUDE_SKILL_DIR}/scripts/*" *) Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)
 metadata:
-  glow-requires: jvm-gates
+  glow-requires: jvm-gates, jvm-spring-backend
 ---
 
 # JVM Review

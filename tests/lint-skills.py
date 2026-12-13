@@ -279,7 +279,13 @@ def check_manifest_versions(root: Path) -> list[str]:
     return errors
 
 
-def check_references(root: Path, skill_dir: Path, text: str, declared_requires: set[str]) -> list[str]:
+def check_references(
+    root: Path,
+    skill_dir: Path,
+    text: str,
+    declared_requires: set[str],
+    allowed_tools: str = "",
+) -> list[str]:
     errors: list[str] = []
     seen: set[str] = set()
 
@@ -305,10 +311,15 @@ def check_references(root: Path, skill_dir: Path, text: str, declared_requires: 
         if not target.exists():
             errors.append(f"missing sibling path `{key}` (expected skills/{sibling}/{rel_path})")
         if rel_path.startswith("scripts/") and sibling not in declared_requires:
-            # Allow story-workflow -> pr-publish/scripts or require metadata.glow-requires for all script deps
-            if sibling == "jvm-gates":
+            errors.append(
+                f"references `../{sibling}/{rel_path}` without declaring `metadata.glow-requires: {sibling}`"
+            )
+        if sibling == "jvm-gates" and rel_path.startswith("scripts/"):
+            expected_allow = 'Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)'
+            if expected_allow not in allowed_tools and f"missing-allow:{sibling}" not in seen:
+                seen.add(f"missing-allow:{sibling}")
                 errors.append(
-                    f"references `../{sibling}/{rel_path}` without declaring `metadata.glow-requires: {sibling}`"
+                    f"references `../{sibling}/{rel_path}` without `{expected_allow}` in `allowed-tools`"
                 )
     masked = SIBLING_REF_RE.sub("", masked)
 
@@ -441,7 +452,8 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
                     )
 
         # 4. Referenced paths exist and sibling script deps are declared
-        for ref_err in check_references(root, entry, text, declared_requires):
+        allowed_tools = (fm or {}).get("allowed-tools", "")
+        for ref_err in check_references(root, entry, text, declared_requires, allowed_tools=allowed_tools):
             errors.append(f"skills/{entry.name}/SKILL.md: {ref_err}")
 
     # Validate agents/*.md and agents-src/*.md frontmatter

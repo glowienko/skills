@@ -292,7 +292,7 @@ class LintSkillsTests(unittest.TestCase):
         )
         self._write(
             "skills/demo-skill/SKILL.md",
-            "---\nname: demo-skill\ndescription: Runs checks. Use when testing.\nmetadata:\n  glow-requires: jvm-gates\n---\n"
+            '---\nname: demo-skill\ndescription: Runs checks. Use when testing.\nallowed-tools: Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)\nmetadata:\n  glow-requires: jvm-gates\n---\n'
             "Run `../jvm-gates/scripts/helper.sh`.\n",
         )
         res = self._run()
@@ -477,8 +477,40 @@ class LintSkillsTests(unittest.TestCase):
         bad_req = self._run()
         self.assertEqual(bad_req.returncode, 1)
         self.assertIn("without declaring `metadata.glow-requires: jvm-gates`", bad_req.stdout)
+        self.assertIn("allowed-tools", bad_req.stdout)
 
+        # Declaring glow-requires without allowed-tools still fails for jvm-gates scripts
         self._skill_with_body("Run `../jvm-gates/scripts/jvm-gates.sh`.\n", extra="metadata:\n  glow-requires: jvm-gates\n")
+        bad_allow = self._run()
+        self.assertEqual(bad_allow.returncode, 1)
+        self.assertIn("without `Bash(\"${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*\" *)` in `allowed-tools`", bad_allow.stdout)
+
+        # Non-jvm-gates sibling script dependency also requires glow-requires
+        self._write("skills/helper-skill/SKILL.md", "---\nname: helper-skill\ndescription: Helps. Use when helping.\n---\nBody\n")
+        self._write("skills/helper-skill/scripts/run.sh", "#!/bin/sh\n")
+        self._write("bin/cli.mjs", "const KNOWN_GROUPS = { jvm: ['demo-skill', 'jvm-gates', 'helper-skill'] };\n")
+        self._write(
+            ".claude-plugin/plugin.json",
+            json.dumps(
+                {
+                    "name": "test",
+                    "version": "0.1.0",
+                    "skills": ["./skills/demo-skill", "./skills/jvm-gates", "./skills/helper-skill"],
+                }
+            ),
+        )
+        self._skill_with_body(
+            "Run `../jvm-gates/scripts/jvm-gates.sh` and `../helper-skill/scripts/run.sh`.\n",
+            extra='allowed-tools: Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)\nmetadata:\n  glow-requires: jvm-gates\n',
+        )
+        bad_sibling = self._run()
+        self.assertEqual(bad_sibling.returncode, 1)
+        self.assertIn("without declaring `metadata.glow-requires: helper-skill`", bad_sibling.stdout)
+
+        self._skill_with_body(
+            "Run `../jvm-gates/scripts/jvm-gates.sh` and `../helper-skill/scripts/run.sh`.\n",
+            extra='allowed-tools: Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)\nmetadata:\n  glow-requires: jvm-gates, helper-skill\n',
+        )
         ok_req = self._run()
         self.assertEqual(ok_req.returncode, 0, ok_req.stdout + ok_req.stderr)
 

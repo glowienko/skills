@@ -184,6 +184,34 @@ class GlowDoctorTests(unittest.TestCase):
         self.assertIn("[✓] CI jvm-gates action — configured", ready.stdout)
         self.assertIn("Next: /glow:jvm-implement <ticket>", ready.stdout)
 
+    def test_fix_prompts_and_installs_context7_for_antigravity_on_yes(self):
+        self._stub(*CORE_TOOLS)
+        (self.tmp / ".gemini" / "config").mkdir(parents=True)
+        # Declining leaves mcp_config.json absent
+        declined = subprocess.run(
+            [sys.executable, str(SCRIPT), "--repo", str(self.repo), "--fix"],
+            input="n\n",
+            capture_output=True,
+            text=True,
+            env={"PATH": str(self.bin), "HOME": str(self.tmp)},
+        )
+        self.assertEqual(declined.returncode, 0, declined.stdout + declined.stderr)
+        self.assertIn("[!] context7 (antigravity) — skipped", declined.stdout)
+        self.assertFalse((self.tmp / ".gemini" / "config" / "mcp_config.json").exists())
+
+        # Accepting writes context7 into mcp_config.json and confirms [✓]
+        accepted = subprocess.run(
+            [sys.executable, str(SCRIPT), "--repo", str(self.repo), "--fix"],
+            input="y\n",
+            capture_output=True,
+            text=True,
+            env={"PATH": str(self.bin), "HOME": str(self.tmp)},
+        )
+        self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
+        self.assertIn("[✓] context7 (antigravity) — installed", accepted.stdout)
+        cfg = (self.tmp / ".gemini" / "config" / "mcp_config.json").read_text(encoding="utf-8")
+        self.assertIn("https://mcp.context7.com/mcp", cfg)
+
     def test_script_is_stdlib_only(self):
         source = SCRIPT.read_text(encoding="utf-8")
         self.assertIsNone(re.search(r"^\s*(?:import|from)\s+yaml\b", source, re.MULTILINE))

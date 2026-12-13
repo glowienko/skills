@@ -6,7 +6,7 @@ argument-hint: '<target version, e.g. 4.0 or latest>'
 disable-model-invocation: true
 allowed-tools: Bash("${CLAUDE_SKILL_DIR}/scripts/*" *) Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)
 metadata:
-  glow-requires: jvm-gates
+  glow-requires: jvm-gates, jvm-spring-backend
 ---
 
 # Spring Boot Upgrade
@@ -42,7 +42,7 @@ Upgrades a Spring Boot repository hop-by-hop from its detected version to a targ
    - Bump the Spring Boot parent/BOM/plugin version and apply every `APPLIES` property rename or starter change for that hop.
    - Verify target-version APIs, starter renames, and optional OpenRewrite recipe names (`UpgradeSpringBoot_X_Y`) via Context7 (`version` = hop version) before editing code.
    - Temporarily add `org.springframework.boot:spring-boot-properties-migrator` as `runtime` (Maven) or `runtimeOnly` (Gradle), run the test suite once to catch any runtime-bound legacy properties, apply reported renames, then remove the migrator dependency.
-   - Run the full build and test command from `build-commands.sh`, then run `../jvm-gates/scripts/jvm-gates.sh --base HEAD~1` (or the hop base ref) and `python3 ../jvm-gates/scripts/spring-props-gate.py --all`.
+   - Run the full build and test command from `build-commands.sh`, then run `../jvm-gates/scripts/jvm-gates.sh --base HEAD` (or `--base HEAD~1` after committing) and `python3 ../jvm-gates/scripts/spring-props-gate.py --all`.
    - Commit the green hop before starting the next hop.
    Done when every hop has a green build, passing tests, and passing `jvm-gates`.
 

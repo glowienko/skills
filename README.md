@@ -11,7 +11,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3fb950?style=flat" alt="License: MIT" /></a>
   <a href="https://agent-plugins.org"><img src="https://img.shields.io/badge/Agent_Plugins-v1.0.0-58a6ff?style=flat" alt="Agent Plugins v1.0.0" /></a>
   <a href="#skill-catalog"><img src="https://img.shields.io/badge/Skills-20_skills_%C2%B7_2_reviewers-2ea043?style=flat" alt="20 skills and 2 reviewers" /></a>
-  <a href="#requirements"><img src="https://img.shields.io/badge/Dependencies-0_external-8b949e?style=flat" alt="Zero external dependencies" /></a>
+  <a href="#requirements"><img src="https://img.shields.io/badge/Runtime_Deps-0-8b949e?style=flat" alt="Zero runtime dependencies" /></a>
 </p>
 
 <p align="center">
@@ -33,8 +33,8 @@ Instead of hoping prompts are followed, `/glow:*` pushes verification into deter
   <tr>
     <td align="center" width="25%"><strong>20 Skills · 5 Groups</strong><br/><sub><code>jvm</code> · <code>verify</code> · <code>harness</code> · <code>gh</code> · <code>k8s</code></sub></td>
     <td align="center" width="25%"><strong>Single-Agent First</strong><br/><sub>No verifier swarms · minimal subagents</sub></td>
-    <td align="center" width="25%"><strong>+61.5 pts Skill Lift</strong><br/><sub><code>pass^3</code> 0.308 → 0.923 · historical A/B</sub></td>
-    <td align="center" width="25%"><strong>0 External Deps</strong><br/><sub>Stdlib Python 3.9+ &amp; Node 18+ CLI</sub></td>
+    <td align="center" width="25%"><strong>+50.0 pts Skill Lift</strong><br/><sub><code>pass^3</code> 0.300 → 0.800 · 100% holdout routing</sub></td>
+    <td align="center" width="25%"><strong>0 Runtime Deps</strong><br/><sub>Stdlib Python 3.9+ &amp; Node 18+ CLI</sub></td>
   </tr>
 </table>
 
@@ -54,7 +54,7 @@ Instead of hoping prompts are followed, `/glow:*` pushes verification into deter
 | **Claude Code** | `claude plugin marketplace add glowienko/skills && claude plugin install glow@glowienko` *(or `npx github:glowienko/skills install --target claude`)* | [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json) *(or `~/.claude/`)* | `/glow:<skill>` | 2 read-only subagents ([`agents/`](agents/)) + `PostToolUse` / `PreToolUse` ([`hooks/hooks.json`](hooks/hooks.json)) |
 | **GitHub Copilot CLI** *(+ IntelliJ IDEA)* | `npx github:glowienko/skills install --target copilot` | `~/.copilot/{skills,agents}` *(repo also ships [`com.github.copilot/`](com.github.copilot/))* | `/<skill>` | 2 read-only `.agent.md` subagents + Copilot CLI 1.0 hooks (`com.github.copilot/hooks/hooks.json`) |
 | **Antigravity** | `npx github:glowienko/skills install --target antigravity` *(add `--project` for `./.agents/plugins/glow`)* | `~/.gemini/config/plugins/glow` ([`.antigravity-plugin/plugin.json`](.antigravity-plugin/plugin.json)) | `/<skill>` or natural language | 2 read-only subagents + `PreToolUse` pre-push hook (`hooks/gate_hook.py`) |
-| **Hermes Agent** | `hermes plugins install https://github.com/glowienko/skills.git --enable` *(or `npx github:glowienko/skills install --target agents`)* | [`plugin.json`](plugin.json) or `~/.agents/skills` *(shared with Codex)* | `/<skill>` or natural language | All 20 skills + shared scripts ([`skills/jvm-gates/scripts/`](skills/jvm-gates/scripts/)) |
+| **Hermes Agent** | `hermes plugins install https://github.com/glowienko/skills.git --enable` *(or `npx github:glowienko/skills install --target hermes`)* | [`plugin.json`](plugin.json) or `~/.agents/skills` *(alias: `agents`, shared with Codex)* | `/<skill>` or natural language | All 20 skills + shared scripts ([`skills/jvm-gates/scripts/`](skills/jvm-gates/scripts/)) |
 
 <details>
 <summary><strong>Selective installs, local symlinks, hook flags &amp; direct AGENTS.md bootstrap</strong></summary>
@@ -193,8 +193,16 @@ All 20 skills across 5 groups (install selectively with `npx github:glowienko/sk
     <img src="evals/results/eval-assessment.svg" alt="glowienko/skills Eval Harness Assessment Scorecard" width="100%" />
   </a>
   <br/>
-  <sub><em>Historical pre-v0.2 baseline (18-skill catalog). Re-run <code>evals/run-evals.py</code> + <code>evals/render-scorecard.py</code> to refresh against the current 20-skill catalog.</em></sub>
+  <sub><em>20-skill catalog live evals (2026-12-13, Hermes <code>deepseek/deepseek-v4.1-flash-1017</code>, <code>--reasoning low</code>, <code>k=3</code>). Re-run <code>evals/run-evals.py</code> + <code>evals/render-scorecard.py</code> to refresh.</em></sub>
 </p>
+
+| Benchmark (`2026-12-13`, 20 skills) | Model / Provider | Scope (`k=3`) | `pass@3` | `pass^3` | Routing `TPR` / `TNR` | Efficiency &amp; Proof |
+|---|---|---|---:|---:|---:|---|
+| **Routing — Holdout** ([JSON](evals/results/v098-routing-holdout-hermes-deepseek-flash.json)) | `deepseek-v4.1-flash` (`hermes-cli`) | 21 cases (63 trials) | **`1.000`** | **`1.000`** | **`1.00` / `1.00`** | `0` misroutes · `0` parse err · `96.6%` cache hit · `55,879` tok/acc |
+| **Routing — All Splits** ([JSON](evals/results/v098-routing-hermes-deepseek-flash.json)) | `deepseek-v4.1-flash` (`hermes-cli`) | 72 cases (216 trials) | **`0.986`** | **`0.972`** | **`0.98` / `1.00`** | `0` under/overtriggers · `98.6%` cache hit · `57,454` tok/acc |
+| **Exec A/B — With Skills** ([JSON](evals/results/v098-exec-ab-hermes-deepseek-flash.json)) | `deepseek-v4.1-flash` (`hermes-cli`) | 10 cases (30 trials) | **`1.000`** | **`0.800`** | — | `jvm-reviewer` **`5/5` (`1.000`)** · `93.2%` cache hit · `73,695` tok/acc |
+| **Exec A/B — No-Skill Baseline** ([JSON](evals/results/v098-exec-ab-hermes-deepseek-flash.json)) | `deepseek-v4.1-flash` (`hermes-cli`) | 10 cases (30 trials) | `0.500` | `0.300` | — | **`+50.0 pts`** `pass^3` lift · **`-60%`** (`-110,927`) tok/acc with skills |
+| **Offline Deterministic Gate** | `mock` + `./tests/run-all.sh` | 98 cases (294 trials) | `1.000` | `1.000` | `1.00` / `1.00` | Zero network calls · 29 test suites + drift &amp; lint gates |
 
 - **Offline test suite (`./tests/run-all.sh` / `npm test`):** Zero network calls — validates shell/Python syntax, JSON/YAML manifests, skill hygiene ([`tests/lint-skills.py`](tests/lint-skills.py)), CLI, hooks, cross-agent packaging drift (`scripts/build-packages.py --check`), and unit tests for every gate script.
 - **Tier 1 &amp; Tier 2 LLM evals ([`evals/README.md`](evals/README.md)):** Stdlib-only runner ([`evals/run-evals.py`](evals/run-evals.py)) supporting `hermes-cli`, `claude-cli`, and `mock`. Measures 70/30 train/holdout routing, `jvm-reviewer` sycophancy resistance, live Kotlin/Spring Boot 4 Maven sandbox execution, `pass@k`/`pass^k`, cache hit ratio, and `tokens_per_accepted_case`.

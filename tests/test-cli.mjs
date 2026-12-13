@@ -309,8 +309,52 @@ test('install --target antigravity --project installs to ./.agents/plugins/glow'
     const pluginDir = path.join(proj, '.agents', 'plugins', 'glow');
     assert.ok(fs.existsSync(path.join(pluginDir, 'plugin.json')));
     assert.ok(fs.existsSync(path.join(pluginDir, 'skills', 'jvm-gates', 'SKILL.md')));
+    const hooksJson = JSON.parse(fs.readFileSync(path.join(pluginDir, 'hooks.json'), 'utf8'));
+    assert.ok(hooksJson['glow-pre-push']);
+    assert.ok(!hooksJson.hooks);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(proj, { recursive: true, force: true });
+  }
+});
+
+test('install --target hermes aliases agents target and --skills story-workflow expands transitive dependencies', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-hermes-'));
+  try {
+    const res = runCli(['install', '--skills', 'story-workflow', '--target', 'hermes'], home);
+    assert.equal(res.status, 0, res.stderr);
+    for (const expected of ['story-workflow', 'jvm-implement', 'pr-publish', 'jvm-gates', 'jvm-spring-backend']) {
+      assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', expected, 'SKILL.md')), `missing ${expected}`);
+    }
+    const un = runCli(['uninstall', '--target', 'hermes'], home);
+    assert.equal(un.status, 0, un.stderr);
+    assert.ok(!fs.existsSync(path.join(home, '.agents', 'skills', 'story-workflow')));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('install --target antigravity protects unmanaged plugin.json without --force and omits hooks when jvm-gates is absent', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-agy-guard-'));
+  try {
+    const pluginDir = path.join(home, '.gemini', 'config', 'plugins', 'glow');
+    fs.mkdirSync(pluginDir, { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'plugin.json'), '{"name":"custom-unmanaged"}\n');
+
+    const res = runCli(['install', '--skills', 'pr-publish', '--target', 'antigravity'], home);
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /SKIPPED: .*plugin\.json/);
+    assert.equal(fs.readFileSync(path.join(pluginDir, 'plugin.json'), 'utf8'), '{"name":"custom-unmanaged"}\n');
+    // pr-publish does not require jvm-gates, so hooks should not be installed
+    assert.ok(!fs.existsSync(path.join(pluginDir, 'hooks.json')));
+    assert.ok(!fs.existsSync(path.join(pluginDir, 'hooks', 'gate_hook.py')));
+
+    const forced = runCli(['install', '--skills', 'pr-publish', '--target', 'antigravity', '--force'], home);
+    assert.equal(forced.status, 0, forced.stderr);
+    assert.match(fs.readFileSync(path.join(pluginDir, 'plugin.json'), 'utf8'), /"name": "glow"/);
+    const backups = fs.readdirSync(pluginDir).filter((f) => f.startsWith('plugin.json.bak-'));
+    assert.equal(backups.length, 1);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });

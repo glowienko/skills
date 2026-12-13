@@ -75,6 +75,18 @@ def _subprocess_timeout(default_s: float) -> float:
 
 
 def _extract_tool_input(payload: dict[str, Any]) -> dict[str, Any]:
+    tool_call = payload.get("toolCall")
+    if isinstance(tool_call, dict):
+        args = tool_call.get("args")
+        if isinstance(args, dict):
+            return args
+        if isinstance(args, str) and args.strip():
+            try:
+                parsed = json.loads(args)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
     for key in ("tool_input", "toolArgs", "arguments", "input"):
         val = payload.get(key)
         if isinstance(val, dict):
@@ -140,8 +152,8 @@ def _emit_post_edit(fmt: str, message: str) -> int:
     if fmt == "copilot":
         print(json.dumps({"additionalContext": message}))
         return 0
-    # antigravity: always exit 0 with JSON on stdout
-    print(json.dumps({"systemMessage": message}))
+    # antigravity: PostToolUse protojson only accepts `{}` or `{"overwriteResult": ...}`.
+    print(json.dumps({}))
     return 0
 
 
@@ -165,6 +177,9 @@ def _handle_post_edit(payload: dict[str, Any], fmt: str) -> int:
         return 0
 
     scripts_dir = _plugin_scripts_dir()
+    gate_script = scripts_dir / ("jvm-invariant-gate.py" if is_jvm else "spring-props-gate.py")
+    if not gate_script.is_file():
+        return 0
     resolved = target.resolve()
     try:
         repo_root, has_head = _git_context(resolved.parent)
@@ -172,13 +187,13 @@ def _handle_post_edit(payload: dict[str, Any], fmt: str) -> int:
         return _emit_post_edit(fmt, "BLOCKER [hook]: git rev-parse timed out")
 
     if is_jvm:
-        cmd = [sys.executable, str(scripts_dir / "jvm-invariant-gate.py"), "--file", str(resolved)]
+        cmd = [sys.executable, str(gate_script), "--file", str(resolved)]
         if has_head:
             cmd.extend(["--base", "HEAD"])
     else:
         cmd = [
             sys.executable,
-            str(scripts_dir / "spring-props-gate.py"),
+            str(gate_script),
             "--repo-root",
             str(repo_root),
             "--file",
@@ -466,7 +481,8 @@ def _emit_pre_push_failure(fmt: str, detail: str, strict: bool) -> int:
     if fmt == "copilot":
         print(json.dumps({"systemMessage": warning}))
         return 0
-    print(json.dumps({"decision": "allow", "systemMessage": warning}))
+    # antigravity: PreToolUse strict protojson accepts decision, reason, permissionOverrides, overwrite.
+    print(json.dumps({"decision": "allow", "reason": warning}))
     return 0
 
 
@@ -516,10 +532,11 @@ def _handle_pre_push(payload: dict[str, Any], fmt: str) -> int:
             failures.append("git diff check timed out")
             has_jvm = False
 
-        if has_jvm:
+        test_proof_script = scripts_dir / "test-proof.py"
+        if has_jvm and test_proof_script.is_file():
             try:
                 tp = subprocess.run(
-                    [sys.executable, str(scripts_dir / "test-proof.py"), "--root", str(repo_root)],
+                    [sys.executable, str(test_proof_script), "--root", str(repo_root)],
                     cwd=str(repo_root),
                     capture_output=True,
                     text=True,
@@ -530,18 +547,20 @@ def _handle_pre_push(payload: dict[str, Any], fmt: str) -> int:
             except subprocess.TimeoutExpired:
                 failures.append(f"test-proof: timed out after {timeout_s:g}s")
 
-        try:
-            vd = subprocess.run(
-                ["bash", str(scripts_dir / "verify-drift.sh"), "--all", "--repo", str(repo_root)],
-                cwd=str(repo_root),
-                capture_output=True,
-                text=True,
-                timeout=timeout_s,
-            )
-            if vd.returncode != 0:
-                failures.append(f"verify-drift: {_first_detail(vd, 'DRIFT:')}")
-        except subprocess.TimeoutExpired:
-            failures.append(f"verify-drift: timed out after {timeout_s:g}s")
+        verify_drift_script = scripts_dir / "verify-drift.sh"
+        if verify_drift_script.is_file():
+            try:
+                vd = subprocess.run(
+                    ["bash", str(verify_drift_script), "--all", "--repo", str(repo_root)],
+                    cwd=str(repo_root),
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_s,
+                )
+                if vd.returncode != 0:
+                    failures.append(f"verify-drift: {_first_detail(vd, 'DRIFT:')}")
+            except subprocess.TimeoutExpired:
+                failures.append(f"verify-drift: timed out after {timeout_s:g}s")
 
     if failures:
         return _emit_pre_push_failure(fmt, "; ".join(failures), _is_strict_mode())

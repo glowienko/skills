@@ -4,6 +4,27 @@ All notable changes to `glowienko/skills` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.8] - 2026-12-13
+
+### Added
+- `skills/setup-glow/scripts/glow-doctor.py --fix` interactive Context7 MCP installer (prompts per missing agent before running official commands or updating Antigravity `mcp_config.json`).
+- `--target hermes` CLI alias for `--target agents` in `bin/cli.mjs`.
+- Mechanical lint gates in `tests/lint-skills.py` requiring `metadata.glow-requires` for any sibling `../<skill>/scripts/*` reference and `Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)` in `allowed-tools` when invoking `jvm-gates` scripts.
+- Fresh 20-skill live eval scorecards (`evals/results/v098-*.json`), regenerated `eval-assessment.svg`, and updated eval tables in `README.md` and `evals/README.md`.
+
+### Fixed
+- **Antigravity hook protocol & strict protojson:** `hooks-src/gate_hook.py` now parses Antigravity's nested `toolCall.args.CommandLine` stdin payload, emits strict protojson (`{"decision": "allow", "reason": ...}` on `PreToolUse` warn mode and `{}` on `PostToolUse`), and degrades cleanly on partial installs without `jvm-gates`.
+- **Antigravity plugin safety & packaging:** renamed `hooks.json` top-level hook group to `glow-pre-push` (`scripts/build-packages.py` + `bin/cli.mjs`), guarded `plugin.json`/`hooks.json`/`hooks/gate_hook.py` with `claimDest` (`--force` backups), and omitted hooks when `jvm-gates` is not installed.
+- **`pr-publish.sh` on Antigravity bundles:** added `hooks/gate_hook.py --event pre-push --format claude` fallback when `hooks/pre-push-gate.py` is absent.
+- **`glow-requires` & `allowed-tools` parity:** added transitive `glow-requires` declarations (`story-workflow`, `jvm-implement`, `jvm-review`, `spring-boot-upgrade`, `upgrade-dependencies`, `fix-sonar`) and shared `allowed-tools` whitelists across all skills invoking `../jvm-gates/scripts/*`.
+- **`spring-boot-upgrade` diff base:** fixed Step 3 pre-commit gate invocation from `--base HEAD~1` to `--base HEAD`.
+- **Stale eval cases & repo hygiene:** updated stale `auto-invocation-guard` and `setup-glow` prompts in `evals/routing/{train,holdout}.jsonl`, fixed broken `evals/README.md` link and counts, removed dead `scripts/glow-catalog.py` + `bin/cli.mjs` `ask-glow` fallback, and updated `.github/workflows/version-bump.yml` message for 5 manifests.
+
+## [0.9.7] - 2026-12-13
+
+### Changed
+- Streamlined `README.md` for the 20-skill catalog, cross-agent installation matrix (Claude Code, GitHub Copilot CLI, Antigravity, Hermes Agent), and direct `AGENTS.md` bootstrap instructions.
+
 ## [0.9.6] - 2026-12-13
 
 ### Added

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic unit tests for skills/setup-agent-docs/scripts/init-agent-repo.py."""
+"""Deterministic unit tests for skills/agent-docs/scripts/init-agent-repo.py."""
 import os
 import shutil
 import subprocess

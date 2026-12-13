@@ -78,7 +78,7 @@ jobs:
           if head_tuple <= base_tuple:
               error(
                   f"plugin version was not bumped: {BASE} has {base}, HEAD has {head}. "
-                  "Run ./scripts/bump-version.sh patch (or minor/major), commit the four updated manifests, and push. "
+                  "Run ./scripts/bump-version.sh patch (or minor/major), commit the five updated manifests, and push. "
                   "Add the `no-version-bump` label only for a pure typo/eval-results PR."
               )
           print(f"ok - plugin version bumped {base} -> {head}")
