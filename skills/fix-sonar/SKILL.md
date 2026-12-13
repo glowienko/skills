@@ -24,13 +24,13 @@ Run `scripts/sonar-issues.sh --json` from the repo root (e.g. `--pr 14`, `--bran
 | Missing token, missing/wrong host, or auth error | Read [references/access-setup.md](references/access-setup.md), then retry. |
 | Project key rejected | Find the exact key in Sonar URL/CI config or ask; retry with `--project`. |
 | Malformed or failed API response | Stop and report the error; never treat as zero issues. |
-| Zero issues | Report the target as clean and edit nothing. |
+| Zero issues | Report the target as clean, state explicitly that no source edits were made, and skip build/test runs. |
 
 Done when one complete JSON snapshot exists, or zero issues are confirmed.
 
 ## 3. Ledger and fix
 
-Record every `key`, `rule`, `component:line`, and status before editing. In source order, read the enclosing symbol and its tests, then classify as **fixed** (behavior-safe change), **same-root** (linked to the already-fixed root issue), or **blocked** (generated/third-party code, conflicting requirements, product judgment). Group findings sharing a file or root cause, apply the smallest fix, preserve public behavior, and run focused tests per batch. Suppress only when a rule is demonstrably inapplicable and the user approves. Done when every key appears once and each changed batch passes focused tests.
+Record every `key`, `rule`, `component:line`, and status before editing. In source order, read the enclosing symbol and its tests, then classify as **fixed** (behavior-safe change), **same-root** (linked to the already-fixed root issue), or **blocked** (generated/third-party code, conflicting requirements, product judgment). Mark findings touching public/integration contracts (e.g. `Serializable` or wire/API compatibility without compatibility tests), ambiguous behavior, or unapproved suppressions as **blocked**—never mark them **fixed**, never remove the contract speculatively, and never add `@Suppress` without explicit user approval. Group findings sharing a file or root cause, apply the smallest fix, preserve public behavior, and run focused tests per batch. Suppress only when a rule is demonstrably inapplicable and the user approves. Done when every key appears once and each changed batch passes focused tests.
 
 ## 4. Verify and report
 

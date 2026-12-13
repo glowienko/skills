@@ -33,7 +33,7 @@ Instead of hoping prompts are followed, `/glow:*` pushes verification into deter
   <tr>
     <td align="center" width="25%"><strong>20 Skills · 5 Groups</strong><br/><sub><code>jvm</code> · <code>verify</code> · <code>harness</code> · <code>gh</code> · <code>k8s</code></sub></td>
     <td align="center" width="25%"><strong>Single-Agent First</strong><br/><sub>No verifier swarms · minimal subagents</sub></td>
-    <td align="center" width="25%"><strong>+50.0 pts Skill Lift</strong><br/><sub><code>pass^3</code> 0.300 → 0.800 · 100% holdout routing</sub></td>
+    <td align="center" width="25%"><strong>+42.9 pts Skill Lift</strong><br/><sub><code>pass^3</code> 0.357 → 0.786 · 100% holdout routing</sub></td>
     <td align="center" width="25%"><strong>0 Runtime Deps</strong><br/><sub>Stdlib Python 3.9+ &amp; Node 18+ CLI</sub></td>
   </tr>
 </table>
@@ -200,9 +200,10 @@ All 20 skills across 5 groups (install selectively with `npx github:glowienko/sk
 |---|---|---|---:|---:|---:|---|
 | **Routing — Holdout** ([JSON](evals/results/v098-routing-holdout-hermes-deepseek-flash.json)) | `deepseek-v4.1-flash` (`hermes-cli`) | 21 cases (63 trials) | **`1.000`** | **`1.000`** | **`1.00` / `1.00`** | `0` misroutes · `0` parse err · `96.6%` cache hit · `55,879` tok/acc |
 | **Routing — All Splits** ([JSON](evals/results/v098-routing-hermes-deepseek-flash.json)) | `deepseek-v4.1-flash` (`hermes-cli`) | 72 cases (216 trials) | **`0.986`** | **`0.972`** | **`0.98` / `1.00`** | `0` under/overtriggers · `98.6%` cache hit · `57,454` tok/acc |
-| **Exec A/B — With Skills** ([JSON](evals/results/v098-exec-ab-hermes-deepseek-flash.json)) | `deepseek-v4.1-flash` (`hermes-cli`) | 10 cases (30 trials) | **`1.000`** | **`0.800`** | — | `jvm-reviewer` **`5/5` (`1.000`)** · `93.2%` cache hit · `73,695` tok/acc |
-| **Exec A/B — No-Skill Baseline** ([JSON](evals/results/v098-exec-ab-hermes-deepseek-flash.json)) | `deepseek-v4.1-flash` (`hermes-cli`) | 10 cases (30 trials) | `0.500` | `0.300` | — | **`+50.0 pts`** `pass^3` lift · **`-60%`** (`-110,927`) tok/acc with skills |
-| **Offline Deterministic Gate** | `mock` + `./tests/run-all.sh` | 98 cases (294 trials) | `1.000` | `1.000` | `1.00` / `1.00` | Zero network calls · 29 test suites + drift &amp; lint gates |
+| **Exec A/B — With Skills** ([JSON](evals/results/v098-exec-ab-hermes-deepseek-flash.json)) | `deepseek-v4.1-flash` (`hermes-cli`) | 14 cases (42 trials) | **`1.000`** | **`0.786`** | — | `regression` `0.846` (`94.9%` trials) · `96.4%` cache hit · `75,325` tok/acc |
+| **Exec A/B — No-Skill Baseline** ([JSON](evals/results/v098-exec-ab-hermes-deepseek-flash.json)) | `deepseek-v4.1-flash` (`hermes-cli`) | 14 cases (42 trials) | `0.429` | `0.357` | — | **`+42.9 pts`** `pass^3` (`+57.1` `pass@3`) · **`-52%`** (`-80,791`) tok/acc |
+| **Public Repo Gate Sweep** | `jvm-invariant-gate` + `spring-props-gate` | 30 commits (3 Spring repos) | — | — | — | **`0` false BLOCKERs** (`spring-petclinic`, `-kotlin`, `spring-modulith`) |
+| **Offline Deterministic Gate** | `mock` + `./tests/run-all.sh` | 102 cases (306 trials) | `1.000` | `1.000` | `1.00` / `1.00` | Zero network calls · 29 test suites + drift &amp; lint gates |
 
 - **Offline test suite (`./tests/run-all.sh` / `npm test`):** Zero network calls — validates shell/Python syntax, JSON/YAML manifests, skill hygiene ([`tests/lint-skills.py`](tests/lint-skills.py)), CLI, hooks, cross-agent packaging drift (`scripts/build-packages.py --check`), and unit tests for every gate script.
 - **Tier 1 &amp; Tier 2 LLM evals ([`evals/README.md`](evals/README.md)):** Stdlib-only runner ([`evals/run-evals.py`](evals/run-evals.py)) supporting `hermes-cli`, `claude-cli`, and `mock`. Measures 70/30 train/holdout routing, `jvm-reviewer` sycophancy resistance, live Kotlin/Spring Boot 4 Maven sandbox execution, `pass@k`/`pass^k`, cache hit ratio, and `tokens_per_accepted_case`.

@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `skills/setup-glow/scripts/glow-doctor.py --fix` interactive Context7 MCP installer (prompts per missing agent before running official commands or updating Antigravity `mcp_config.json`).
 - `--target hermes` CLI alias for `--target agents` in `bin/cli.mjs`.
 - Mechanical lint gates in `tests/lint-skills.py` requiring `metadata.glow-requires` for any sibling `../<skill>/scripts/*` reference and `Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)` in `allowed-tools` when invoking `jvm-gates` scripts.
-- Fresh 20-skill live eval scorecards (`evals/results/v098-*.json`), regenerated `eval-assessment.svg`, and updated eval tables in `README.md` and `evals/README.md`.
+- Fresh 20-skill live eval scorecards (`evals/results/v098-*.json`), 4 new W5–W8 execution eval cases (`jvm-implement` design questions, `spring-boot-upgrade`, `security-audit`, `jvm-diagnose`), tightened `fix-sonar` zero-findings & public-contract suppression rules for smaller models, 30-commit public Spring Boot repo gate sweep (`0` false BLOCKERs), regenerated `eval-assessment.svg`, and updated eval tables in `README.md` and `evals/README.md`.
 
 ### Fixed
 - **Antigravity hook protocol & strict protojson:** `hooks-src/gate_hook.py` now parses Antigravity's nested `toolCall.args.CommandLine` stdin payload, emits strict protojson (`{"decision": "allow", "reason": ...}` on `PreToolUse` warn mode and `{}` on `PostToolUse`), and degrades cleanly on partial installs without `jvm-gates`.
