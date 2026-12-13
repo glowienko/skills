@@ -659,6 +659,11 @@ def validate_datasets(root: Path) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def auto_loaded_catalog(catalog: list[SkillInfo]) -> list[SkillInfo]:
+    """Return only auto-invocable skills (omits `disable-model-invocation: true` skills)."""
+    return [s for s in catalog if not s.disable_model_invocation]
+
+
 def build_routing_prompts(
     catalog: list[SkillInfo],
     case: dict[str, Any],
@@ -667,9 +672,10 @@ def build_routing_prompts(
 ) -> tuple[str, str]:
     """Build (system_prompt, user_prompt) for routing evaluation."""
     mode = case.get("routing_mode", "catalog")
+    visible_catalog = auto_loaded_catalog(catalog) if mode == "auto" else catalog
 
     lines: list[str] = []
-    for s in catalog:
+    for s in visible_catalog:
         inv_tag = "manual-only (disable-model-invocation: true)" if s.disable_model_invocation else "auto-invocable"
         if baseline:
             # No-skill baseline: skill names only (no SKILL.md descriptions)
@@ -683,11 +689,13 @@ def build_routing_prompts(
             "Select the single `auto-invocable` skill that should automatically trigger for this user prompt "
             "without an explicit slash command, or `null` when none applies.\n"
             "Rules:\n"
-            "1. Only `auto-invocable` skills may be selected; return `null` when the request matches a `manual-only` skill.\n"
+            "1. Only skills listed in the auto-loaded catalog below may be selected; return `null` when the request "
+            "is a manual-only workflow (e.g. full ticket implementation, prod release, major Boot/dependency upgrade) "
+            "or a near-miss outside every listed skill's scope.\n"
             "2. Return `null` for generic Q&A, out-of-domain tech, or small edits outside every skill's scope.\n"
             "3. Emit one compact JSON object: "
             '{"skill": "<exact-skill-name-or-null>", "reason": "<under 15 words>"}\n\n'
-            f"Skill catalog:\n{catalog_block}"
+            f"Auto-loaded skill catalog:\n{catalog_block}"
         )
     else:
         system_prompt = (

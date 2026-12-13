@@ -1,6 +1,6 @@
 {
   "name": "@glowienko/skills",
-  "version": "0.9.5",
+  "version": "0.9.6",
   "description": "Deterministic agent skills, fresh-context subagents, and static/test gates for Kotlin/Spring Boot, GitHub workflows, SonarQube, and Kubernetes/Argo CD.",
   "license": "MIT",
   "type": "module",
@@ -11,11 +11,16 @@
     "bin/",
     "skills/",
     "agents/",
+    "agents-src/",
     "scripts/",
     "hooks/",
+    "hooks-src/",
+    "com.github.copilot/",
+    ".antigravity-plugin/",
     "plugin.json",
     ".claude-plugin/",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "engines": {
@@ -29,6 +34,8 @@
     "ai-agents",
     "agent-skills",
     "claude-code",
+    "antigravity",
+    "copilot-cli",
     "hermes-agent",
     "codex",
     "harness-engineering",

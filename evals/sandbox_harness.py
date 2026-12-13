@@ -549,14 +549,14 @@ def build_sandbox_prompts(
         if end != -1:
             body = raw_md[end + 5 :]
 
-    scripts_dir = root / "scripts"
+    scripts_dir = root / "skills" / "jvm-gates" / "scripts"
     skill_dir = target_path.parent
     wiki_script = root / "skills" / "agent-docs" / "scripts" / "wiki"
     system_prompt = (
         f"{body.strip()}\n\n"
         "Sandbox environment paths (local checkout):\n"
-        f"- Shared scripts `S={scripts_dir}`\n"
-        f"- Skill directory `<skill-dir>={skill_dir}`\n"
+        f"- Shared JVM gates scripts: `{scripts_dir}`\n"
+        f"- Skill directory: `{skill_dir}`\n"
         f"- Agent-docs verifier: `python3 {wiki_script} verify --repo . --strict`\n"
         "Work directly in the current working directory (an isolated temporary git copy). "
         "This is a non-interactive headless run: do not ask the user questions, do not create git commits, and do not spawn subagents. "
@@ -1133,7 +1133,7 @@ def invoke_claude_sandbox(
         str(max_turns),
         "--allowedTools",
         "Read,Edit,Write,Bash,Glob,Grep",
-        "--system-prompt",
+        "--append-system-prompt",
         system_prompt,
     ]
     t0 = time.monotonic()

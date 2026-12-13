@@ -17,7 +17,7 @@ Checks:
   5. No `tests/` or `evals/` directories inside `skills/<name>/`
   6. Registration parity in bin/cli.mjs (KNOWN_GROUPS) and .claude-plugin/plugin.json (skills)
   7. Manifest version parity (plugin.json, .claude-plugin/plugin.json,
-     .claude-plugin/marketplace.json, package.json) with strict SemVer 2.0.0
+     .claude-plugin/marketplace.json, .antigravity-plugin/plugin.json, package.json) with strict SemVer 2.0.0
   8. Plugin hooks validation (hooks/hooks.json)
   9. Preventive Hermes plugin-guard regex check (README.md & skills/**/*.md)
  10. Preventive Python 3.9 PEP 604 type-annotation check (`from __future__ import annotations`)
@@ -54,11 +54,15 @@ AGENT_PLUGINS_V1_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema
 AGENT_PLUGINS_V1_KEYS = frozenset(
     {"$schema", "name", "version", "description", "author", "homepage", "repository", "license", "keywords", "extensions"}
 )
+ANTIGRAVITY_PLUGIN_KEYS = frozenset(
+    {"name", "displayName", "description", "version", "author", "homepage", "repository", "logo", "suggestedPrompts", "disabled"}
+)
 SEMVER_RE = re.compile(r"\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
 VERSION_MANIFESTS: tuple[tuple[str, tuple[object, ...]], ...] = (
     ("plugin.json", ("version",)),
     (".claude-plugin/plugin.json", ("version",)),
     (".claude-plugin/marketplace.json", ("plugins", 0, "version")),
+    (".antigravity-plugin/plugin.json", ("version",)),
     ("package.json", ("version",)),
 )
 DEFAULT_MAX_LINES = 400
@@ -269,7 +273,7 @@ def check_manifest_versions(root: Path) -> list[str]:
     if len(versions) > 1 and len(set(versions.values())) > 1:
         rendered = ", ".join(f"{rel}={version}" for rel, version in versions.items())
         errors.append(
-            f"manifest version mismatch ({rendered}); all four manifests must share one SemVer"
+            f"manifest version mismatch ({rendered}); all five manifests must share one SemVer"
             " (run ./scripts/bump-version.sh patch|minor|major)"
         )
     return errors
@@ -440,19 +444,20 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
         for ref_err in check_references(root, entry, text, declared_requires):
             errors.append(f"skills/{entry.name}/SKILL.md: {ref_err}")
 
-    # Validate agents/*.md frontmatter
-    agents_dir = root / "agents"
-    if agents_dir.is_dir():
-        for agent_md in sorted(agents_dir.glob("*.md")):
-            text = agent_md.read_text(encoding="utf-8")
-            fm, fm_err = parse_frontmatter(text)
-            if fm_err:
-                errors.append(f"agents/{agent_md.name}: {fm_err}")
-            elif fm is not None:
-                if not fm.get("name"):
-                    errors.append(f"agents/{agent_md.name}: frontmatter missing non-empty `name`")
-                if not fm.get("description"):
-                    errors.append(f"agents/{agent_md.name}: frontmatter missing non-empty `description`")
+    # Validate agents/*.md and agents-src/*.md frontmatter
+    for agent_dir_name in ("agents", "agents-src"):
+        agents_dir = root / agent_dir_name
+        if agents_dir.is_dir():
+            for agent_md in sorted(agents_dir.glob("*.md")):
+                text = agent_md.read_text(encoding="utf-8")
+                fm, fm_err = parse_frontmatter(text)
+                if fm_err:
+                    errors.append(f"{agent_dir_name}/{agent_md.name}: {fm_err}")
+                elif fm is not None:
+                    if not fm.get("name"):
+                        errors.append(f"{agent_dir_name}/{agent_md.name}: frontmatter missing non-empty `name`")
+                    if not fm.get("description"):
+                        errors.append(f"{agent_dir_name}/{agent_md.name}: frontmatter missing non-empty `description`")
 
     # Registration in bin/cli.mjs
     cli_skills, cli_err = extract_cli_skills(root / "bin" / "cli.mjs")
@@ -511,6 +516,30 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
                 unknown_keys = sorted(set(root_plugin.keys()) - AGENT_PLUGINS_V1_KEYS)
                 if unknown_keys:
                     errors.append(f"plugin.json: unsupported Agent Plugins v1.0.0 key(s): {', '.join(unknown_keys)}")
+
+    # Antigravity plugin manifest (.antigravity-plugin/plugin.json)
+    agy_plugin_path = root / ".antigravity-plugin" / "plugin.json"
+    if agy_plugin_path.is_file():
+        try:
+            agy_plugin = json.loads(agy_plugin_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            errors.append(f".antigravity-plugin/plugin.json: invalid JSON: {exc}")
+        else:
+            if not isinstance(agy_plugin, dict):
+                errors.append(".antigravity-plugin/plugin.json: root must be a JSON object")
+            else:
+                aname = agy_plugin.get("name")
+                if not isinstance(aname, str) or not aname.strip():
+                    errors.append(".antigravity-plugin/plugin.json: missing non-empty `name`")
+                elif claude_plugin_name and aname != claude_plugin_name:
+                    errors.append(
+                        f".antigravity-plugin/plugin.json: `name: {aname}` does not match .claude-plugin/plugin.json `name: {claude_plugin_name}`"
+                    )
+                unknown_agy = sorted(set(agy_plugin.keys()) - ANTIGRAVITY_PLUGIN_KEYS)
+                if unknown_agy:
+                    errors.append(
+                        f".antigravity-plugin/plugin.json: unsupported key(s): {', '.join(unknown_agy)}"
+                    )
 
     errors.extend(check_manifest_versions(root))
     errors.extend(check_hooks(root))

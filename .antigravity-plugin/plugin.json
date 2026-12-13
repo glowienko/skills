@@ -1,0 +1,17 @@
+{
+  "name": "glow",
+  "displayName": "Glow JVM Harness",
+  "description": "Deterministic agent skills, fresh-context adversarial subagents, and static/test gates for Kotlin/Spring Boot, GitHub workflows, SonarQube, and Kubernetes/Argo CD.",
+  "version": "0.9.6",
+  "author": {
+    "name": "Patryk Głowienko",
+    "url": "https://glowienko.com"
+  },
+  "homepage": "https://glowienko.com",
+  "repository": "https://github.com/glowienko/skills",
+  "suggestedPrompts": [
+    "Verify my JVM repo readiness and tools with setup-glow",
+    "Run JVM verification gates on my current diff",
+    "Review my Spring Boot diff against house rules"
+  ]
+}

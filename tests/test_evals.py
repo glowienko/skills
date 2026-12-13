@@ -55,8 +55,8 @@ class DatasetSchemaTests(unittest.TestCase):
     def test_routing_train_holdout_split_is_disjoint_70_30_and_covers_siblings(self):
         train = run_evals.load_routing_cases(REPO_ROOT, "train")
         holdout = run_evals.load_routing_cases(REPO_ROOT, "holdout")
-        self.assertEqual(len(train), 44)
-        self.assertEqual(len(holdout), 19)
+        self.assertEqual(len(train), 47)
+        self.assertEqual(len(holdout), 21)
         self.assertAlmostEqual(len(train) / (len(train) + len(holdout)), 0.70, delta=0.02)
 
         train_ids = {c["id"] for c in train}
@@ -73,6 +73,34 @@ class DatasetSchemaTests(unittest.TestCase):
         holdout_groups = {c.get("sibling_group") for c in holdout}
         self.assertTrue(required_groups.issubset(train_groups))
         self.assertTrue(required_groups.issubset(holdout_groups))
+
+    def test_auto_routing_prompt_includes_auto_loaded_skills_only(self):
+        catalog = run_evals.load_skill_catalog(REPO_ROOT)
+        auto_case = {"id": "rt-auto-test", "routing_mode": "auto", "prompt": "Release v2.0 to prod"}
+        sys_prompt, _ = run_evals.build_routing_prompts(catalog, auto_case)
+        self.assertIn("- jvm-gates [auto-invocable]:", sys_prompt)
+        self.assertIn("- jvm-review [auto-invocable]:", sys_prompt)
+        self.assertNotIn("[manual-only", sys_prompt)
+        self.assertNotIn("- jvm-implement [", sys_prompt)
+        self.assertNotIn("- gh-release-workflow [", sys_prompt)
+
+    def test_claude_sandbox_uses_append_system_prompt(self):
+        fake_stdout = json.dumps({"result": "done", "is_error": False, "usage": {"input_tokens": 10, "output_tokens": 5}})
+        fake_proc = subprocess.CompletedProcess(args=["claude"], returncode=0, stdout=fake_stdout, stderr="")
+        with mock.patch("subprocess.run", return_value=fake_proc) as mocked_run:
+            res = run_evals.sandbox_harness.invoke_claude_sandbox(
+                cwd=REPO_ROOT,
+                system_prompt="extra instructions",
+                user_prompt="do task",
+                model="haiku",
+                max_turns=3,
+                timeout=30,
+                redact_fn=lambda s: s,
+            )
+            called_cmd = mocked_run.call_args[0][0]
+            self.assertIn("--append-system-prompt", called_cmd)
+            self.assertNotIn("--system-prompt", called_cmd)
+        self.assertIsNone(res["error"])
 
     def test_fix_sonar_compat_loads_routing_and_execution_cases(self):
         cases = run_evals.load_fix_sonar_cases(REPO_ROOT, include_routing=True, include_execution=True)
@@ -493,6 +521,8 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
                     {
                         "rt-hold-neg-01": "I am not sure what you mean.",
                         "rt-hold-neg-02": '{"skill": ""}',
+                        "rt-hold-nearmiss-01": "not json",
+                        "rt-hold-nearmiss-02": '{"skill": "/"}',
                     }
                 ),
                 encoding="utf-8",
@@ -516,7 +546,7 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             ov = data["summary"]["overall"]
             self.assertEqual(rt["tn"], 0)
             self.assertEqual(rt["tnr"], 0.0)
-            self.assertEqual(rt["parse_errors"], 2)
+            self.assertEqual(rt["parse_errors"], 4)
             self.assertAlmostEqual(rt["exact_accuracy"], ov["trial_pass_rate"], places=6)
             self.assertLess(rt["exact_accuracy"], 1.0)
             by_id = {c["id"]: c for c in data["cases"]}

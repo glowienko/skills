@@ -4,8 +4,9 @@
 # Usage: ./scripts/bump-version.sh <patch|minor|major|X.Y.Z> [--dry-run]
 #
 # Validates that plugin.json, .claude-plugin/plugin.json,
-# .claude-plugin/marketplace.json (plugins[0].version) and package.json all exist
-# and currently share one valid SemVer, then rewrites all four together. The
+# .claude-plugin/marketplace.json (plugins[0].version),
+# .antigravity-plugin/plugin.json, and package.json all exist
+# and currently share one valid SemVer, then rewrites all five together. The
 # marketplace version is initialized on first run when absent. An explicit X.Y.Z
 # must be strictly greater than the current version.
 #
@@ -34,6 +35,7 @@ MANIFESTS: tuple[tuple[str, tuple[object, ...]], ...] = (
     ("plugin.json", ("version",)),
     (".claude-plugin/plugin.json", ("version",)),
     (".claude-plugin/marketplace.json", ("plugins", 0, "version")),
+    (".antigravity-plugin/plugin.json", ("version",)),
     ("package.json", ("version",)),
 )
 MARKETPLACE_REL = ".claude-plugin/marketplace.json"
@@ -42,7 +44,8 @@ USAGE = """\
 Usage: ./scripts/bump-version.sh <patch|minor|major|X.Y.Z> [--dry-run]
 
 Bumps the SemVer shared by plugin.json, .claude-plugin/plugin.json,
-.claude-plugin/marketplace.json (plugins[0].version) and package.json.
+.claude-plugin/marketplace.json (plugins[0].version),
+.antigravity-plugin/plugin.json, and package.json.
 An explicit X.Y.Z must be strictly greater than the current version.
 
 Options:
@@ -139,7 +142,7 @@ def main(argv: list[str]) -> int:
         fail("no manifest carries a usable version; cannot determine the current SemVer")
     if len(set(versions.values())) > 1:
         rendered = ", ".join(f"{rel}={ver}" for rel, ver in versions.items())
-        fail(f"manifest version mismatch ({rendered}); fix it manually so all four manifests agree")
+        fail(f"manifest version mismatch ({rendered}); fix it manually so all five manifests agree")
 
     old = next(iter(versions.values()))
     major, minor, patch = (int(part) for part in old.split("."))
