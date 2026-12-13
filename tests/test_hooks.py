@@ -350,7 +350,7 @@ class ReusableActionTests(unittest.TestCase):
             script = "\n".join(ln[8:] if ln.startswith("        ") else ln for ln in raw[idx:].splitlines())
             env = {
                 **os.environ,
-                "ACTION_SCRIPTS": str(REPO_ROOT / "scripts"),
+                "ACTION_SCRIPTS": str(REPO_ROOT / "skills" / "jvm-gates" / "scripts"),
                 "INPUT_BASE_REF": "HEAD~1",
                 "GH_BASE_REF": "",
                 "GH_BASE_SHA": "",
@@ -411,7 +411,7 @@ class ReusableActionTests(unittest.TestCase):
             _git(repo, "checkout", pr_sha)
             env = {
                 **os.environ,
-                "ACTION_SCRIPTS": str(REPO_ROOT / "scripts"),
+                "ACTION_SCRIPTS": str(REPO_ROOT / "skills" / "jvm-gates" / "scripts"),
                 "INPUT_BASE_REF": "",
                 "GH_BASE_REF": "main",
                 "GH_BASE_SHA": main_sha,
@@ -446,7 +446,7 @@ class ReusableActionTests(unittest.TestCase):
 
             env = {
                 **os.environ,
-                "ACTION_SCRIPTS": str(REPO_ROOT / "scripts"),
+                "ACTION_SCRIPTS": str(REPO_ROOT / "skills" / "jvm-gates" / "scripts"),
                 "INPUT_BASE_REF": "",
                 "GH_BASE_REF": "",
                 "GH_BASE_SHA": "",
@@ -499,7 +499,7 @@ class ReusableActionTests(unittest.TestCase):
 
             env = {
                 **os.environ,
-                "ACTION_SCRIPTS": str(REPO_ROOT / "scripts"),
+                "ACTION_SCRIPTS": str(REPO_ROOT / "skills" / "jvm-gates" / "scripts"),
                 "INPUT_BASE_REF": "",
                 "GH_BASE_REF": "",
                 "GH_BASE_SHA": "",

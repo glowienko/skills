@@ -41,9 +41,12 @@ class DatasetSchemaTests(unittest.TestCase):
         self.assertFalse(by_name["k8s-kubectl"].disable_model_invocation)
         self.assertFalse(by_name["fix-sonar"].disable_model_invocation)
         self.assertFalse(by_name["pr-publish"].disable_model_invocation)
-        self.assertTrue(by_name["setup-agent-docs"].disable_model_invocation)
-        self.assertTrue(by_name["jvm-review"].disable_model_invocation)
-        self.assertTrue(by_name["ask-glow"].disable_model_invocation)
+        self.assertFalse(by_name["agent-docs"].disable_model_invocation)
+        self.assertFalse(by_name["jvm-review"].disable_model_invocation)
+        self.assertFalse(by_name["jvm-gates"].disable_model_invocation)
+        self.assertTrue(by_name["gh-release-workflow"].disable_model_invocation)
+        self.assertTrue(by_name["jvm-implement"].disable_model_invocation)
+        self.assertTrue(by_name["setup-glow"].disable_model_invocation)
 
     def test_routing_train_holdout_split_is_disjoint_70_30_and_covers_siblings(self):
         train = run_evals.load_routing_cases(REPO_ROOT, "train")
@@ -660,7 +663,7 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
     def test_w1_unknown_fix_sonar_execution_case_fails_closed(self):
         tmp = Path(tempfile.mkdtemp(prefix="test-evals-w1-"))
         try:
-            fs_dir = tmp / "skills" / "fix-sonar" / "evals"
+            fs_dir = tmp / "evals" / "fix-sonar"
             fs_dir.mkdir(parents=True)
             (fs_dir / "cases.jsonl").write_text(
                 json.dumps({"id": "execute-unknown-id", "kind": "execution", "prompt": "Test"}) + "\n",

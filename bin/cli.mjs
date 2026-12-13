@@ -13,17 +13,17 @@ const PKG = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'ut
 const KNOWN_GROUPS = {
   jvm: [
     'jvm-spring-backend',
+    'jvm-gates',
     'jvm-implement',
     'jvm-review',
     'story-workflow',
   ],
-  verify: ['formal-verify', 'create-service-verifier'],
+  verify: ['formal-verify', 'scaffold-architecture-tests'],
   harness: [
     'refine-plan',
     'harden-harness',
-    'setup-agent-docs',
-    'maintain-agent-docs',
-    'ask-glow',
+    'agent-docs',
+    'setup-glow',
   ],
   gh: ['pr-publish', 'gh-release-workflow', 'fix-sonar'],
   k8s: ['k8s-kubectl', 'argocd-inspect'],
@@ -33,16 +33,37 @@ const GROUP_ALIASES = {
   think: 'harness',
 };
 
-const SKILLS_NEEDING_SCRIPTS = new Set([
-  'jvm-implement',
-  'jvm-review',
-  'formal-verify',
-  'create-service-verifier',
-  'harden-harness',
-  'setup-agent-docs',
-  'story-workflow',
-]);
 const SKILLS_NEEDING_AGENTS = new Set(['jvm-implement', 'jvm-review', 'refine-plan', 'story-workflow']);
+
+function readGlowRequires(skillName) {
+  const skillMd = path.join(REPO_ROOT, 'skills', skillName, 'SKILL.md');
+  if (!fs.existsSync(skillMd)) return [];
+  const raw = fs.readFileSync(skillMd, 'utf8');
+  const m = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!m) return [];
+  const reqMatch = m[1].match(/^\s*glow-requires\s*:\s*(.+)$/m);
+  if (!reqMatch) return [];
+  return reqMatch[1]
+    .replace(/[\[\]"']/g, '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function expandSkillDependencies(selected) {
+  const result = new Set(selected);
+  const queue = [...selected];
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    for (const dep of readGlowRequires(cur)) {
+      if (!result.has(dep) && fs.existsSync(path.join(REPO_ROOT, 'skills', dep, 'SKILL.md'))) {
+        result.add(dep);
+        queue.push(dep);
+      }
+    }
+  }
+  return [...result];
+}
 
 const MANIFEST_NAME = '.skills-manifest.json';
 
@@ -336,15 +357,13 @@ function cmdInstall(opts) {
     );
     process.exit(2);
   }
-  const selected = resolveSelection(opts);
+  const selected = expandSkillDependencies(resolveSelection(opts));
   const targets = resolveTargets(opts.target);
-  const includeScripts = selected.some((s) => SKILLS_NEEDING_SCRIPTS.has(s));
   const includeAgents = selected.some((s) => SKILLS_NEEDING_AGENTS.has(s));
   const agents = includeAgents ? discoverAgents() : [];
 
   console.log(
     `Installing ${selected.length} skill(s)` +
-      (includeScripts ? ' + shared scripts/' : '') +
       (agents.length > 0 ? ` + ${agents.length} subagent(s)` : '') +
       ` (${opts.symlink ? 'symlink' : 'copy'})${opts.dryRun ? ' [DRY RUN]' : ''}:\n`,
   );
@@ -353,7 +372,7 @@ function cmdInstall(opts) {
     console.log(`Target: ${target.name} (${target.skillsDir})`);
     const manifestPath = path.join(target.skillsDir, MANIFEST_NAME);
     const previous = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : {};
-    const ownedSkills = new Set([...(previous.skills || []), ...(previous.scripts ? ['scripts'] : [])]);
+    const ownedSkills = new Set(previous.skills || []);
     const ownedAgents = new Set(previous.agents || []);
 
     const installedSkills = [];
@@ -362,9 +381,6 @@ function cmdInstall(opts) {
         installedSkills.push(skill);
       }
     }
-    const installedScripts =
-      includeScripts &&
-      installEntry(path.join(REPO_ROOT, 'scripts'), path.join(target.skillsDir, 'scripts'), opts, ownedSkills);
     const installedAgents = [];
     if (target.agentsDir && agents.length > 0) {
       for (const agent of agents) {
@@ -394,7 +410,6 @@ function cmdInstall(opts) {
         version: PKG.version,
         mode: opts.symlink ? 'symlink' : 'copy',
         skills: [...new Set([...(previous.skills || []), ...installedSkills])],
-        scripts: Boolean(previous.scripts || installedScripts),
         agents: [...new Set([...(previous.agents || []), ...installedAgents])],
       };
       fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');

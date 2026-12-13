@@ -91,14 +91,14 @@ class LintSkillsTests(unittest.TestCase):
         self.assertIn("does not match folder", res.stdout)
 
     def test_exceeds_line_budget_fails(self):
-        body = "\n".join(f"line {i}" for i in range(130))
+        body = "\n".join(f"line {i}" for i in range(410))
         self._write(
             "skills/demo-skill/SKILL.md",
-            f"---\nname: demo-skill\ndescription: Desc\n---\n{body}\n",
+            f"---\nname: demo-skill\ndescription: Runs demo checks. Use when testing.\n---\n{body}\n",
         )
         res = self._run()
         self.assertEqual(res.returncode, 1)
-        self.assertIn("exceeds budget of 120", res.stdout)
+        self.assertIn("exceeds budget of 400", res.stdout)
 
     def test_missing_referenced_script_or_doc_fails(self):
         self._write(
@@ -152,11 +152,11 @@ class LintSkillsTests(unittest.TestCase):
     def test_cross_skill_relative_path_fails(self):
         self._write(
             "skills/demo-skill/SKILL.md",
-            "---\nname: demo-skill\ndescription: Desc.\n---\nSee [x](../other-skill/references/doc.md).\n",
+            "---\nname: demo-skill\ndescription: Runs checks. Use when testing.\n---\nSee [x](../other-skill/references/doc.md).\n",
         )
         res = self._run()
         self.assertEqual(res.returncode, 1)
-        self.assertIn("cross-skill relative path", res.stdout)
+        self.assertIn("missing sibling path", res.stdout)
 
     def test_hardcoded_home_install_path_fails(self):
         self._write(
@@ -224,7 +224,7 @@ class LintSkillsTests(unittest.TestCase):
             "---\n"
             "name: demo-skill\n"
             "description: >-\n"
-            "  Maintains memory: enforces write-back contract.\n"
+            "  Maintains memory: enforces write-back contract. Use when auditing docs.\n"
             "---\nBody\n",
         )
         res = self._run()
@@ -278,12 +278,18 @@ class LintSkillsTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("agents/reviewer.md", res.stdout)
 
-    def test_plugin_checkout_double_dot_scripts_path_passes(self):
-        self._write("scripts/helper.sh", "#!/usr/bin/env bash\n")
+    def test_sibling_jvm_gates_script_path_passes_with_glow_requires(self):
+        self._write("skills/jvm-gates/SKILL.md", "---\nname: jvm-gates\ndescription: Runs gates. Use when verifying.\n---\nBody\n")
+        self._write("skills/jvm-gates/scripts/helper.sh", "#!/usr/bin/env bash\n")
+        self._write("bin/cli.mjs", "const KNOWN_GROUPS = {\n  demo: ['demo-skill', 'jvm-gates'],\n};\n")
+        self._write(
+            ".claude-plugin/plugin.json",
+            json.dumps({"name": "test", "version": "0.1.0", "skills": ["./skills/demo-skill", "./skills/jvm-gates"]}),
+        )
         self._write(
             "skills/demo-skill/SKILL.md",
-            "---\nname: demo-skill\ndescription: Desc.\n---\n"
-            "Set `S=<skill-dir>/../scripts` or `<skill-dir>/../../scripts` and run `$S/helper.sh`.\n",
+            "---\nname: demo-skill\ndescription: Runs checks. Use when testing.\nmetadata:\n  glow-requires: jvm-gates\n---\n"
+            "Run `../jvm-gates/scripts/helper.sh`.\n",
         )
         res = self._run()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -398,85 +404,85 @@ class LintSkillsTests(unittest.TestCase):
         res = self._run()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
-    def _skill_with_body(self, body: str, description: str = "Desc.", extra: str = ""):
+    def _skill_with_body(self, body: str, description: str = "Runs demo checks. Use when testing.", extra: str = ""):
         self._write(
             "skills/demo-skill/SKILL.md",
             f"---\nname: demo-skill\ndescription: {description}\n{extra}---\n{body}",
         )
 
-    def test_skill_over_byte_budget_under_line_budget_fails(self):
-        # 10 lines of 600 ASCII chars: ~6000 bytes, well under 120 lines.
+    def test_skill_over_400_line_budget_fails_and_no_byte_cap(self):
+        # 10 long lines (~6000 bytes, under 400 lines) now PASS (no byte cap)
         body = "\n".join("x" * 600 for _ in range(10)) + "\n"
         self._skill_with_body(body)
-        res = self._run()
-        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-        self.assertIn("bytes exceeds budget of 5500", res.stdout)
-        self.assertNotIn("lines exceeds budget", res.stdout)
+        ok = self._run()
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
 
-    def test_skill_bytes_counted_as_utf8_not_characters_fails(self):
-        # 3000 two-byte characters: 3000 chars but 6000 UTF-8 bytes.
-        body = "é" * 3000 + "\n"
-        self._skill_with_body(body)
-        res = self._run()
-        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-        self.assertIn("bytes exceeds budget of 5500", res.stdout)
+        # 401 lines fails default 400-line ceiling
+        self._skill_with_body("line\n" * 400)
+        bad = self._run()
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("exceeds budget of 400", bad.stdout)
 
-    def test_skill_at_byte_budget_passes(self):
-        header = "---\nname: demo-skill\ndescription: Desc.\n---\n"
-        body = "x" * (5500 - len(header.encode("utf-8")) - 1) + "\n"
-        self._skill_with_body(body)
-        self.assertEqual(len((self.repo / "skills/demo-skill/SKILL.md").read_text(encoding="utf-8").encode("utf-8")), 5500)
-        res = self._run()
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+    def test_reference_line_budget_150_and_toc_required_over_100(self):
+        self._write("skills/demo-skill/references/long.md", "".join(f"line {i}\n" for i in range(151)))
+        bad_len = self._run()
+        self.assertEqual(bad_len.returncode, 1)
+        self.assertIn("references/long.md: 151 lines exceeds budget of 150", bad_len.stdout)
 
-    def test_skill_one_byte_over_budget_fails(self):
-        header = "---\nname: demo-skill\ndescription: Desc.\n---\n"
-        body = "x" * (5500 - len(header.encode("utf-8"))) + "\n"
-        self._skill_with_body(body)
-        res = self._run()
-        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-        self.assertIn("bytes exceeds budget of 5500", res.stdout)
+        self._write("skills/demo-skill/references/long.md", "".join(f"line {i}\n" for i in range(105)))
+        bad_toc = self._run()
+        self.assertEqual(bad_toc.returncode, 1)
+        self.assertIn("requires a `## Contents`", bad_toc.stdout)
 
-    def test_reference_over_line_budget_fails(self):
-        self._write("skills/demo-skill/references/long.md", "".join(f"line {i}\n" for i in range(111)))
-        res = self._run()
-        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-        self.assertIn("references/long.md: 111 lines exceeds budget of 110", res.stdout)
-
-    def test_reference_at_line_budget_passes(self):
-        self._write("skills/demo-skill/references/limit.md", "".join(f"line {i}\n" for i in range(110)))
-        res = self._run()
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-
-    def test_auto_invocable_description_over_220_chars_fails(self):
-        self._skill_with_body("Body\n", description="a" * 221)
-        res = self._run()
-        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-        self.assertIn("auto-invocable `description` is 221 chars (max 220", res.stdout)
-
-    def test_auto_invocable_description_at_220_chars_passes(self):
-        self._skill_with_body("Body\n", description="a" * 220)
-        res = self._run()
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-
-    def test_manual_only_skill_exempt_from_220_description_check(self):
-        self._skill_with_body(
-            "Body\n",
-            description="a" * 300,
-            extra="disable-model-invocation: true\n",
+        self._write(
+            "skills/demo-skill/references/long.md",
+            "# Guide\n\n## Contents\n\n" + "".join(f"line {i}\n" for i in range(105)),
         )
-        res = self._run()
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        ok = self._run()
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
 
-    def test_manual_only_skill_still_capped_at_1024_chars(self):
-        self._skill_with_body(
-            "Body\n",
-            description="a" * 1025,
-            extra="disable-model-invocation: true\n",
+    def test_auto_description_requires_use_when_and_allows_over_220_up_to_1024(self):
+        self._skill_with_body("Body\n", description="Runs demo checks without trigger clause.")
+        bad_trigger = self._run()
+        self.assertEqual(bad_trigger.returncode, 1)
+        self.assertIn("must include a `Use when` trigger clause", bad_trigger.stdout)
+
+        self._skill_with_body("Body\n", description="Runs checks. Use when " + "a" * 300)
+        ok = self._run()
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
+        self._skill_with_body("Body\n", description="Runs checks. Use when " + "a" * 1020)
+        bad_len = self._run()
+        self.assertEqual(bad_len.returncode, 1)
+        self.assertIn("max 1024", bad_len.stdout)
+
+    def test_skill_dir_placeholder_and_undeclared_glow_requires_fail(self):
+        self._skill_with_body("Run `<skill-dir>/scripts/check.sh`.\n")
+        bad_ph = self._run()
+        self.assertEqual(bad_ph.returncode, 1)
+        self.assertIn("deprecated `<skill-dir>` placeholder", bad_ph.stdout)
+
+        self._write("skills/jvm-gates/SKILL.md", "---\nname: jvm-gates\ndescription: Runs gates. Use when checking.\n---\nBody\n")
+        self._write("skills/jvm-gates/scripts/jvm-gates.sh", "#!/bin/sh\n")
+        self._write("bin/cli.mjs", "const KNOWN_GROUPS = { jvm: ['demo-skill', 'jvm-gates'] };\n")
+        self._write(
+            ".claude-plugin/plugin.json",
+            json.dumps({"name": "test", "version": "0.1.0", "skills": ["./skills/demo-skill", "./skills/jvm-gates"]}),
         )
-        res = self._run()
-        self.assertEqual(res.returncode, 1)
-        self.assertIn("is 1025 chars (max 1024)", res.stdout)
+        self._skill_with_body("Run `../jvm-gates/scripts/jvm-gates.sh`.\n")
+        bad_req = self._run()
+        self.assertEqual(bad_req.returncode, 1)
+        self.assertIn("without declaring `metadata.glow-requires: jvm-gates`", bad_req.stdout)
+
+        self._skill_with_body("Run `../jvm-gates/scripts/jvm-gates.sh`.\n", extra="metadata:\n  glow-requires: jvm-gates\n")
+        ok_req = self._run()
+        self.assertEqual(ok_req.returncode, 0, ok_req.stdout + ok_req.stderr)
+
+    def test_tests_or_evals_dir_inside_skill_folder_fails(self):
+        self._write("skills/demo-skill/tests/t.sh", "#!/bin/sh\n")
+        bad = self._run()
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("skills/demo-skill/tests: move tests/ to repo-root tests/", bad.stdout)
 
     def test_hooks_validation_passes_and_catches_missing_script(self):
         self._write(

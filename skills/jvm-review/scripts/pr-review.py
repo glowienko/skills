@@ -21,10 +21,11 @@ import sys
 import tempfile
 
 def resolve_shared_scripts() -> str:
+    here = os.path.dirname(os.path.realpath(__file__))
     candidates = [
-        os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "scripts"),
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"),
-        os.path.expanduser("~/.agents/skills/scripts"),
+        os.path.join(here, "..", "..", "jvm-gates", "scripts"),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "jvm-gates", "scripts"),
+        os.path.expanduser("~/.agents/skills/jvm-gates/scripts"),
     ]
     for path in candidates:
         if os.path.isfile(os.path.join(path, "static-gate.py")):

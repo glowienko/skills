@@ -13,9 +13,9 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-INVARIANT_GATE = REPO_ROOT / "scripts" / "jvm-invariant-gate.py"
-PROPS_GATE = REPO_ROOT / "scripts" / "spring-props-gate.py"
-TEST_PROOF = REPO_ROOT / "scripts" / "test-proof.py"
+INVARIANT_GATE = REPO_ROOT / "skills" / "jvm-gates" / "scripts" / "jvm-invariant-gate.py"
+PROPS_GATE = REPO_ROOT / "skills" / "jvm-gates" / "scripts" / "spring-props-gate.py"
+TEST_PROOF = REPO_ROOT / "skills" / "jvm-gates" / "scripts" / "test-proof.py"
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:

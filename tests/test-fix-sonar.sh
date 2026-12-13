@@ -2,7 +2,9 @@
 
 set -euo pipefail
 
-SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SKILL_DIR="${REPO_ROOT}/skills/fix-sonar"
+EVAL_DIR="${REPO_ROOT}/evals/fix-sonar"
 SCRIPT="${SKILL_DIR}/scripts/sonar-issues.sh"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
@@ -205,7 +207,7 @@ jq -s -e '
     and (.kind == "routing" or .kind == "execution")
     and (.prompt | type == "string" and length > 0)
   )
-' "${SKILL_DIR}/evals/cases.jsonl" >/dev/null \
+' "${EVAL_DIR}/cases.jsonl" >/dev/null \
   || fail "validates eval cases"
 
 jq -e '
@@ -216,12 +218,12 @@ jq -e '
     (.id | type == "string" and length > 0)
     and (.expected.trigger | type == "boolean")
   )
-' "${SKILL_DIR}/evals/expected-results.json" >/dev/null \
+' "${EVAL_DIR}/expected-results.json" >/dev/null \
   || fail "validates expected eval results"
 
-case_ids="$(jq -sr 'map(.id) | sort | join("\n")' "${SKILL_DIR}/evals/cases.jsonl")"
+case_ids="$(jq -sr 'map(.id) | sort | join("\n")' "${EVAL_DIR}/cases.jsonl")"
 expected_ids="$(jq -r '.cases | map(.id) | sort | join("\n")' \
-  "${SKILL_DIR}/evals/expected-results.json")"
+  "${EVAL_DIR}/expected-results.json")"
 [[ "$case_ids" == "$expected_ids" ]] || fail "matches eval case and expected-result IDs"
 pass "validates the eval contract"
 

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = REPO_ROOT / "skills" / "create-service-verifier" / "scripts" / "scaffold-arch-test.py"
+SCRIPT = REPO_ROOT / "skills" / "scaffold-architecture-tests" / "scripts" / "scaffold-arch-test.py"
 
 
 class ScaffoldArchTestTests(unittest.TestCase):

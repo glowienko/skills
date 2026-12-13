@@ -44,7 +44,7 @@ DEFAULT_SUBPROCESS_TIMEOUT = 12
 
 def _plugin_scripts_dir() -> Path:
     root = Path(os.environ.get("CLAUDE_PLUGIN_ROOT") or Path(__file__).resolve().parent.parent)
-    return root / "scripts"
+    return root / "skills" / "jvm-gates" / "scripts"
 
 
 def _is_strict_mode() -> bool:

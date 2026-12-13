@@ -1,47 +1,39 @@
 ---
 name: argocd-inspect
-description: Render, diff, sync, and conflict-check Argo CD apps via kubectl. Use when a deploy is OutOfSync or Degraded, or two apps fight over one Deployment. Not for pod logs (k8s-kubectl).
+description: Renders, diffs, conflict-checks, and manually syncs Argo CD Applications directly via kubectl without Argo CLI login. Use when a deploy is OutOfSync or Degraded, or two Argo apps fight over one Deployment. Not for pod logs or Cilium diagnostics (k8s-kubectl).
 compatibility: Requires kubectl, helm, jq, and yq (Go v4).
+allowed-tools: Bash("${CLAUDE_SKILL_DIR}/scripts/*" *)
 ---
 
-# Argo CD inspection and manual sync
+# Argo CD Inspection and Manual Sync
 
-Reads Argo CD `Application` CRDs directly from the `argocd` namespace of the active `kubectl` context — no Argo CD CLI or UI login required. Switch to the target cluster first (`kubectl config use-context <context>`), or pin a single invocation without mutating the global context via `K8S_CTX=<context> scripts/argo-apps.sh ...`.
-
-Useful in environments where developers have read-only RBAC on `applications.argoproj.io` (so `argocd app sync` / `kubectl patch app` are denied) while workload namespaces remain writable. Use the `k8s-kubectl` skill to check namespace RBAC permissions.
+Reads Argo CD `Application` CRDs directly from the `argocd` namespace of the active `kubectl` context (pin with `K8S_CTX=<context>`). Script paths below are relative to this skill's directory.
 
 ## Diagnose an app
 
-1. **List**: `scripts/argo-apps.sh <substring>` (matches app name, repo URL, or destination namespace). Done when you have, per app: sync status, health, revision and chart, owning ApplicationSet, finalizers, `syncPolicy`, the last operation message (where the real sync error lives), `conditions`, and `drift` (objects OutOfSync or not Healthy).
-   - `SharedResourceWarning`: another app claims the same object, and the message names both apps. Go to step 2.
-   - `ComparisonError`: Argo cannot build the target state, so nothing syncs. The message explains why: `repository not found` (source repo deleted or inaccessible), a missing revision, or a Helm render error.
-   - `InvalidSpecError`: the destination namespace is not allowed by the app's `AppProject`.
-   - `SyncError`: the last sync failed; `lastOp` and the `drift` objects show which part failed.
-   - `RepeatedResourceWarning`: the rendered manifests contain the same object multiple times (often colliding ExternalSecret names), so only one copy wins.
-2. **Conflicts**: `scripts/argo-conflicts.sh <namespace>`. Done when it prints either no shared objects or the exact objects and every Application claiming them.
+1. **List:** `scripts/argo-apps.sh <substring>` (matches app name, repo URL, or destination namespace). Done when sync status, health, revision/chart, ApplicationSet owner, finalizers, `syncPolicy`, last operation message, `conditions`, and `drift` are known:
+   - `SharedResourceWarning`: another app claims the same object → go to step 2.
+   - `ComparisonError`: missing repo/revision or Helm render failure.
+   - `InvalidSpecError`: destination namespace blocked by `AppProject`.
+   - `SyncError`: inspect `lastOp` and `drift` objects.
+   - `RepeatedResourceWarning`: duplicate rendered manifests (often colliding ExternalSecret names).
+2. **Conflicts:** `scripts/argo-conflicts.sh <namespace>`. Done when shared objects and every claiming Application are listed (or none found).
 
 ## Force a manual sync
 
-When Argo is stuck on a revision (for example, `lastOp=Failed ... retried 5 times`, the underlying cause like a missing secret is now fixed, and `automated` without `selfHeal` will not retry the same revision):
+When Argo will not retry a failed revision (`automated` without `selfHeal`) and `applications.argoproj.io` patch RBAC is read-only:
 
-1. **Prefer git when possible.** A new commit + redeploy gives Argo a new revision and triggers normal auto-sync. Otherwise the user can sync in the Argo UI (normal sync with prune, not Replace), or you can sync manually below.
-2. **Render and diff (read-only)**: `scripts/argo-manual-sync.sh <app>`.
-   - Renders the app's exact multi-source Helm inputs (git `ref: values` revision, value files in Argo's order, OCI chart version, live cluster API versions).
-   - Preserves Argo's tracking metadata (`argocd.argoproj.io/tracking-id` annotation or `app.kubernetes.io/instance` label) so Argo keeps ownership.
-   - Verifies every Secret, ConfigMap, key, and ServiceAccount referenced by rendered Deployments.
-   - Runs `kubectl diff` against the live cluster.
-   - Done when `rendered` matches `owned`, zero references are `MISSING`, and you can explain each diff hunk.
-3. **Apply (with user approval)**: Show the diff summary and get explicit go-ahead, then run `scripts/argo-manual-sync.sh <app> --apply`. Done when every Deployment reports `successfully rolled out` and `argo-apps.sh <app>` shows `Synced`/`Healthy` with `drift=none`.
+1. **Prefer git** (a new commit triggers normal auto-sync) or an Argo UI normal sync with prune when available.
+2. **Render & diff (read-only):** `scripts/argo-manual-sync.sh <app>`. Renders multi-source Helm inputs with Argo's tracking metadata, checks every referenced Secret/ConfigMap/ServiceAccount, and runs `kubectl diff`. Done when `rendered` matches `owned`, zero references are `MISSING`, and every diff hunk is understood.
+3. **Apply (explicit user approval required):** show the diff summary and obtain explicit user approval (respecting workspace rules requiring the user to execute prod writes directly), then run `scripts/argo-manual-sync.sh <app> --apply --yes`. Done when every Deployment rolls out cleanly and `argo-apps.sh <app>` shows `Synced`/`Healthy` with `drift=none`.
 
-`prune candidate` lines are objects the app owns that the render no longer contains; the script leaves them in place — delete them only with the user's approval.
+Leave `prune candidate` objects untouched unless the user explicitly approves deleting them.
 
-## Repo rename: the orphaned-app pattern
+## Repo rename: orphaned-app pattern
 
-When a repository is renamed, GitOps pipelines often generate a new Argo CD Application while leaving the old definition file behind. Because GitHub redirects the old repo URL, both apps continue rendering and syncing the same Kubernetes objects with `automated.prune: true` — whichever syncs last wins (causing `ImagePullBackOff` on stale images, flip-flopping ReplicaSets, or vanishing Deployments).
-
-Fix it by removing the old Application definition file in your GitOps repo via PR. Confirm `finalizers=none` first so removing the stale Application leaves the live workloads intact for the successor app. Deleting only in the Argo UI is temporary if an ApplicationSet regenerates it; if a manual UI delete is needed temporarily, pick **Non-cascading**.
+After a repository rename, GitHub redirects keep an old Argo CD Application rendering the same workloads alongside the new one (`automated.prune: true` causes flip-flopping ReplicaSets or `ImagePullBackOff`). Remove the old Application manifest via GitOps PR after confirming `finalizers=none` (or use **Non-cascading** delete in the UI temporarily).
 
 ## Sync gotchas
 
-- `automated` without `selfHeal` does not retry a revision it already synced, so an orphaned app pinned to an old commit stays quiet until someone syncs it by hand.
-- **Replace** sync deletes and recreates objects. Explicit Helm `null` values (such as `resources.limits.cpu: null`) can render as `0` and fail validation. Prefer normal sync with prune and omit explicit `null` overrides in Helm values.
+- `automated` without `selfHeal` stays quiet on an already-synced revision until manually synced.
+- Avoid **Replace** sync and explicit Helm `null` overrides (e.g. `resources.limits.cpu: null`, which can render as `0`); prefer normal sync with prune.

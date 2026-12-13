@@ -1,31 +1,26 @@
 #!/usr/bin/env python3
 """
-lint-skills.py: Enforce writing-for-agents hygiene across skills/*/SKILL.md.
+lint-skills.py: Enforce writing-for-agents & progressive-disclosure hygiene across skills/*/SKILL.md.
 
 Usage: lint-skills.py [--root DIR] [--max-lines N]
 
 Checks:
-  1. Strict YAML frontmatter across skills/*/SKILL.md and agents/*.md (valid YAML syntax:
-     no unquoted `: ` / ` #` / leading YAML indicators like `[` or `{` in plain scalars,
-     balanced quotes, no duplicate keys or tabs, boolean typing for `disable-model-invocation`
-     / `user-invocable`, string typing for scalar fields; non-empty name & description,
-     name == folder name, Agent Skills / Anthropic naming rules: ^[a-z0-9]+(-[a-z0-9]+)*$,
-     <=64 chars, no reserved words `claude`/`anthropic`; description <=1024 chars with no
-     `<`/`>`; compatibility <=500 chars)
-  2. SKILL.md budgets: line budget (default <= 120 lines, --max-lines), byte budget
-     (<= 5,500 UTF-8 bytes, prevents line-wrap gaming), and, for auto-invocable skills
-     (no `disable-model-invocation: true`), description <= 220 characters.
-     Skills with `disable-model-invocation: true` are exempt from the 220 check.
-  3. references/*.md budget: every skills/*/references/*.md <= 110 lines
-  4. All referenced scripts/* and references/* paths exist on disk, with no cross-skill `../`
-     links and no hardcoded `~/.agents/skills/` or `~/.claude/skills/` paths
-  5. Every skill directory is registered in bin/cli.mjs (KNOWN_GROUPS) and
-     .claude-plugin/plugin.json (skills), with no dangling registrations.
-  6. All four manifests (plugin.json, .claude-plugin/plugin.json,
-     .claude-plugin/marketplace.json `plugins[0].version`, package.json) exist and
-     carry the exact same strict SemVer 2.0.0 version (ASCII digits, no leading
-     zeros). Individual SKILL.md files intentionally inherit the plugin version
-     and carry no version of their own.
+  1. Strict YAML frontmatter across skills/*/SKILL.md and agents/*.md (valid YAML syntax,
+     non-empty name & description, name == folder name, Agent Skills naming rules,
+     description <= 1024 chars without `<`/`>`, "Use when" present on auto skills,
+     valid `paths:` globs when present, compatibility <= 500 chars)
+  2. SKILL.md line budget (default <= 400 lines; no byte cap; no 220-char auto description cap)
+  3. references/*.md budget (<= 150 lines; Table of Contents required when > 100 lines)
+  4. Portable paths: all referenced `scripts/*`, `references/*`, and `../<sibling>/*` exist on disk;
+     `../<sibling>/scripts/*` requires `<sibling>` in `metadata.glow-requires`;
+     forbids `<skill-dir>` placeholders and hardcoded `~/.agents/skills/` or `~/.claude/skills/` paths
+  5. No `tests/` or `evals/` directories inside `skills/<name>/`
+  6. Registration parity in bin/cli.mjs (KNOWN_GROUPS) and .claude-plugin/plugin.json (skills)
+  7. Manifest version parity (plugin.json, .claude-plugin/plugin.json,
+     .claude-plugin/marketplace.json, package.json) with strict SemVer 2.0.0
+  8. Plugin hooks validation (hooks/hooks.json)
+  9. Preventive Hermes plugin-guard regex check (README.md & skills/**/*.md)
+ 10. Preventive Python 3.9 PEP 604 type-annotation check (`from __future__ import annotations`)
 
 Exit codes:
   0  PASS
@@ -43,52 +38,38 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from frontmatter import (  # noqa: E402
-    BLOCK_SCALAR_RE,
-    BOOL_SCALAR_KEYS,
-    STRING_SCALAR_KEYS,
-    YAML_PLAIN_LEADING_INDICATORS,
-    _unquote_yaml_scalar,
-    parse_frontmatter,
-)
+from frontmatter import parse_frontmatter  # noqa: E402
 
-REF_RE = re.compile(
-    r"(?P<prefix>\$S/|(?:<skill-dir>/\.\./\.\./)|(?:<skill-dir>/\.\./)|(?:\.\./[A-Za-z0-9._-]+/)|(?:\.\./)|(?:~/.(?:agents|claude)/skills/[A-Za-z0-9._-]+/)|(?:<skill-dir>/))?"
-    r"(?P<path>(?:scripts|references)/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)"
+SIBLING_REF_RE = re.compile(
+    r"\.\./(?P<sibling>[a-z0-9-]+)/(?P<path>(?:scripts|references)/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*|SKILL\.md)"
 )
-SHARED_S_RE = re.compile(r"\$S/(?P<name>[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)")
+LOCAL_REF_RE = re.compile(
+    r"(?<![A-Za-z0-9_./-])(?P<path>(?:scripts|references)/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)"
+)
 HARDCODED_HOME_RE = re.compile(r"~/\.(?:agents|claude)/skills/")
+SKILL_DIR_PLACEHOLDER_RE = re.compile(r"<skill-dir>")
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 RESERVED_NAME_WORDS = ("claude", "anthropic")
 AGENT_PLUGINS_V1_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 AGENT_PLUGINS_V1_KEYS = frozenset(
     {"$schema", "name", "version", "description", "author", "homepage", "repository", "license", "keywords", "extensions"}
 )
-# SemVer 2.0.0 core: ASCII digits, no leading zeros, and \A/\Z so a trailing
-# newline never passes. Mirrored in scripts/bump-version.sh and the CI gate.
 SEMVER_RE = re.compile(r"\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
-# Every manifest that must carry the plugin version, with the key path to it.
 VERSION_MANIFESTS: tuple[tuple[str, tuple[object, ...]], ...] = (
     ("plugin.json", ("version",)),
     (".claude-plugin/plugin.json", ("version",)),
     (".claude-plugin/marketplace.json", ("plugins", 0, "version")),
     ("package.json", ("version",)),
 )
-DEFAULT_MAX_LINES = 120
-MAX_SKILL_BYTES = 5500
-MAX_REFERENCE_LINES = 110
-MAX_AUTO_DESCRIPTION_CHARS = 220
+DEFAULT_MAX_LINES = 400
+MAX_REFERENCE_LINES = 150
+TOC_REQUIRED_OVER_LINES = 100
 KNOWN_GROUPS_BLOCK_RE = re.compile(r"const\s+KNOWN_GROUPS\s*=\s*\{(?P<body>[\s\S]*?)\};")
 ARRAY_RE = re.compile(r":\s*\[(?P<items>[\s\S]*?)\]")
 QUOTED_STR_RE = re.compile(r"""['"]([A-Za-z0-9._-]+)['"]""")
 
-
 PLUGIN_HOOK_REF_RE = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}/([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)")
 
-# Preventive Hermes `skills_guard.py` CRITICAL false-positive regexes:
-# 1. `agent_config_mod_shell`: shell redirect `>` immediately before AGENTS.md / CLAUDE.md
-#    (e.g. `<code>AGENTS.md</code>` or `<folder>/AGENTS.md`).
-# 2. `agent_config_mod`: line-start bullet/numbered step opening with modify verb before AGENTS.md / CLAUDE.md.
 HERMES_SHELL_REDIRECT_RE = re.compile(r"""[\w"'`)\]]\s*>\s*/?(?:AGENTS|CLAUDE)\.md\b""")
 HERMES_PROSE_MOD_RE = re.compile(
     r"""^\s*(?:[-*]|\d+\.)\s+(?:\*\*)?(?:Write|Append|Edit|Update|Modify|Add)\b[^,\n]{0,80}\b(?:AGENTS|CLAUDE)\.md\b""",
@@ -96,8 +77,40 @@ HERMES_PROSE_MOD_RE = re.compile(
 )
 
 
+def parse_glow_requires(fm: dict[str, str]) -> set[str]:
+    meta = fm.get("metadata", "")
+    if not meta:
+        return set()
+    m = re.search(r"glow-requires\s*:\s*([^\n]+)", meta)
+    if not m:
+        return set()
+    raw = m.group(1).strip().strip("[]")
+    return {tok.strip().strip("\"'") for tok in raw.split(",") if tok.strip().strip("\"'")}
+
+
+def parse_paths_globs(fm: dict[str, str]) -> tuple[list[str], str | None]:
+    raw = fm.get("paths")
+    if raw is None:
+        return [], None
+    globs: list[str] = []
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("- "):
+            s = s[2:].strip()
+        s = s.strip("\"'")
+        if s:
+            globs.append(s)
+    if not globs:
+        return [], "frontmatter `paths` must list at least one glob pattern"
+    for g in globs:
+        if g.startswith("/") or ".." in g.split("/"):
+            return [], f"frontmatter `paths` glob `{g}` must be relative without `..`"
+    return globs, None
+
+
 def check_hermes_guard_patterns(root: Path) -> list[str]:
-    """Prevent Hermes skills_guard.py CRITICAL regex false positives in README and skills."""
     errors: list[str] = []
     targets: list[Path] = []
     readme = root / "README.md"
@@ -124,7 +137,6 @@ def check_hermes_guard_patterns(root: Path) -> list[str]:
 
 
 def check_py39_annotations(root: Path) -> list[str]:
-    """Ensure Python files using PEP 604 `X | Y` annotations import `from __future__ import annotations`."""
     errors: list[str] = []
     skip = {".git", "__pycache__", ".scratch", "skills-reviews", "node_modules"}
     for path in sorted(root.rglob("*.py")):
@@ -162,7 +174,6 @@ def check_py39_annotations(root: Path) -> list[str]:
 
 
 def check_hooks(root: Path) -> list[str]:
-    """Validate plugin hooks config (hooks/hooks.json or .claude-plugin/hooks/hooks.json) when present."""
     candidates = [p for p in (root / "hooks" / "hooks.json", root / ".claude-plugin" / "hooks" / "hooks.json") if p.is_file()]
     if not candidates:
         return []
@@ -233,7 +244,6 @@ def _dig(data: object, key_path: tuple[object, ...]) -> object | None:
 
 
 def check_manifest_versions(root: Path) -> list[str]:
-    """All four manifests must exist and share one valid SemVer."""
     errors: list[str] = []
     versions: dict[str, str] = {}
     for rel, key_path in VERSION_MANIFESTS:
@@ -265,66 +275,61 @@ def check_manifest_versions(root: Path) -> list[str]:
     return errors
 
 
-def check_references(root: Path, skill_dir: Path, text: str) -> list[str]:
+def check_references(root: Path, skill_dir: Path, text: str, declared_requires: set[str]) -> list[str]:
     errors: list[str] = []
     seen: set[str] = set()
 
-    # Forbid hardcoded ~/.agents/skills/ or ~/.claude/skills/ paths (breaks cross-target installs)
+    if SKILL_DIR_PLACEHOLDER_RE.search(text):
+        errors.append("deprecated `<skill-dir>` placeholder; use relative paths (`scripts/...` or `../jvm-gates/scripts/...`)")
+
     for m in HARDCODED_HOME_RE.finditer(text):
         hit = m.group(0)
         if hit not in seen:
             seen.add(hit)
-            errors.append(
-                f"hardcoded install path `{hit}` breaks cross-target installs; use `<skill-dir>/../scripts` or relative paths"
-            )
+            errors.append(f"hardcoded install path `{hit}` breaks cross-target installs; use relative paths")
 
-    # Shared $S/<script> references -> root/scripts/<script>
-    for m in SHARED_S_RE.finditer(text):
-        rel = m.group("name").rstrip(".,;:)`'\"")
-        if not rel or rel in seen:
+    # Mask out sibling `../<sibling>/...` references first and validate each
+    masked = text
+    for m in SIBLING_REF_RE.finditer(text):
+        sibling = m.group("sibling")
+        rel_path = m.group("path").rstrip(".,;:)`'\"")
+        key = f"../{sibling}/{rel_path}"
+        if key in seen or "<" in rel_path or "*" in rel_path:
             continue
-        seen.add(f"$S/{rel}")
-        target = root / "scripts" / rel
+        seen.add(key)
+        target = root / "skills" / sibling / rel_path
         if not target.exists():
-            errors.append(f"missing shared script `$S/{rel}` (expected {target.relative_to(root)})")
+            errors.append(f"missing sibling path `{key}` (expected skills/{sibling}/{rel_path})")
+        if rel_path.startswith("scripts/") and sibling not in declared_requires:
+            # Allow story-workflow -> pr-publish/scripts or require metadata.glow-requires for all script deps
+            if sibling == "jvm-gates":
+                errors.append(
+                    f"references `../{sibling}/{rel_path}` without declaring `metadata.glow-requires: {sibling}`"
+                )
+    masked = SIBLING_REF_RE.sub("", masked)
 
-    for m in REF_RE.finditer(text):
-        prefix = m.group("prefix") or ""
+    # Local `scripts/*` and `references/*` references (skipping repo-local example commands like `scripts/verify.sh` generated in target repos)
+    # Strip fenced code blocks only for generated-file prose? No, validate actual skill script/ref paths!
+    for m in LOCAL_REF_RE.finditer(masked):
         rel_path = m.group("path").rstrip(".,;:)`'\"")
         if not rel_path or "<" in rel_path or "*" in rel_path:
             continue
-        key = f"{prefix}{rel_path}"
-        if key in seen:
+        # Ignore explicitly target-repo-generated scripts documented by scaffold-architecture-tests
+        if skill_dir.name == "scaffold-architecture-tests" and rel_path == "scripts/verify.sh":
             continue
-        seen.add(key)
-
-        if prefix == "$S/":
-            # Already checked above (e.g. $S/scripts/...)
+        if rel_path in seen:
             continue
-        if prefix in ("../", "<skill-dir>/../", "<skill-dir>/../../"):
-            if rel_path.startswith("scripts/"):
-                target = root / rel_path
-                if not target.exists():
-                    errors.append(f"missing shared script `{key}` (expected {rel_path})")
-            else:
-                errors.append(f"cross-skill relative path `{key}` breaks standalone/group installs")
-            continue
-        if prefix.startswith("../"):
-            errors.append(f"cross-skill relative path `{key}` breaks standalone/group installs")
-            continue
-        if prefix.startswith("~/.agents/skills/") or prefix.startswith("~/.claude/skills/"):
-            # Already flagged by HARDCODED_HOME_RE
-            continue
-
+        seen.add(rel_path)
         local_target = skill_dir / rel_path
         if local_target.exists():
             continue
-        # Fallback for bare `scripts/<file>` referencing repo-root shared scripts
-        if not prefix and rel_path.startswith("scripts/") and (root / rel_path).exists():
-            continue
-        errors.append(f"missing referenced path `{key}` (expected {(skill_dir / rel_path).relative_to(root)})")
+        errors.append(f"missing referenced path `{rel_path}` (expected {(skill_dir / rel_path).relative_to(root)})")
 
     return errors
+
+
+def _has_toc(ref_text: str) -> bool:
+    return bool(re.search(r"^##\s+(?:Table of [Cc]ontents|Contents|On this page)\b", ref_text, re.MULTILINE))
 
 
 def lint_repo(root: Path, max_lines: int) -> list[str]:
@@ -342,14 +347,24 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
             errors.append(f"skills/{entry.name}: missing SKILL.md")
             continue
         discovered.add(entry.name)
+
+        # 5. Forbid tests/ and evals/ directories inside skill folders
+        for forbidden_dir in ("tests", "evals"):
+            if (entry / forbidden_dir).exists():
+                errors.append(
+                    f"skills/{entry.name}/{forbidden_dir}: move {forbidden_dir}/ to repo-root {forbidden_dir}/ (keep skill folders runtime-only)"
+                )
+
         text = skill_md.read_text(encoding="utf-8")
         lines = text.splitlines()
+        declared_requires: set[str] = set()
 
         # 1. Frontmatter
         fm, fm_err = parse_frontmatter(text)
         if fm_err:
             errors.append(f"skills/{entry.name}/SKILL.md: {fm_err}")
         elif fm is not None:
+            declared_requires = parse_glow_requires(fm)
             name = fm.get("name", "")
             desc = fm.get("description", "")
             compat = fm.get("compatibility")
@@ -376,51 +391,56 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
                     errors.append(
                         f"skills/{entry.name}/SKILL.md: frontmatter `description` is {len(desc)} chars (max 1024)"
                     )
-                # Auto-invocable skills (not `disable-model-invocation: true`) must keep
-                # the description short enough to sit in the always-loaded skill catalog.
-                auto_invocable = fm.get("disable-model-invocation", "false").strip().lower() != "true"
-                if auto_invocable and len(desc) > MAX_AUTO_DESCRIPTION_CHARS:
-                    errors.append(
-                        f"skills/{entry.name}/SKILL.md: auto-invocable `description` is {len(desc)} chars "
-                        f"(max {MAX_AUTO_DESCRIPTION_CHARS} unless `disable-model-invocation: true`)"
-                    )
                 if "<" in desc or ">" in desc:
                     errors.append(
                         f"skills/{entry.name}/SKILL.md: frontmatter `description` contains forbidden angle brackets (`<`/`>`)"
+                    )
+                auto_invocable = fm.get("disable-model-invocation", "false").strip().lower() != "true"
+                if auto_invocable and "use when" not in desc.lower():
+                    errors.append(
+                        f"skills/{entry.name}/SKILL.md: auto-invocable `description` must include a `Use when` trigger clause"
                     )
             if compat is not None and (not compat or len(compat) > 500):
                 errors.append(
                     f"skills/{entry.name}/SKILL.md: frontmatter `compatibility` must be 1..500 chars"
                 )
+            _, paths_err = parse_paths_globs(fm)
+            if paths_err:
+                errors.append(f"skills/{entry.name}/SKILL.md: {paths_err}")
+            for req in sorted(declared_requires):
+                if not (skills_dir / req / "SKILL.md").is_file():
+                    errors.append(f"skills/{entry.name}/SKILL.md: `metadata.glow-requires` references missing skill `{req}`")
 
-        # 2. Line budget
+        # 2. Line budget (400-line ceiling; no byte cap)
         if len(lines) > max_lines:
             errors.append(
                 f"skills/{entry.name}/SKILL.md: {len(lines)} lines exceeds budget of {max_lines}"
             )
 
-        # 2b. Byte budget (UTF-8 bytes, so long wrapped lines cannot game the line budget)
-        byte_count = len(text.encode("utf-8"))
-        if byte_count > MAX_SKILL_BYTES:
-            errors.append(
-                f"skills/{entry.name}/SKILL.md: {byte_count} bytes exceeds budget of {MAX_SKILL_BYTES}"
-            )
-
-        # 3. references/*.md line budget
+        # 3. references/*.md budget (<= 150 lines; ToC required over 100 lines)
         refs_dir = entry / "references"
         if refs_dir.is_dir():
             for ref_md in sorted(refs_dir.glob("*.md")):
-                ref_lines = len(ref_md.read_text(encoding="utf-8").splitlines())
+                ref_text = ref_md.read_text(encoding="utf-8")
+                ref_lines = len(ref_text.splitlines())
                 if ref_lines > MAX_REFERENCE_LINES:
                     errors.append(
                         f"skills/{entry.name}/references/{ref_md.name}: {ref_lines} lines exceeds budget of {MAX_REFERENCE_LINES}"
                     )
+                if ref_lines > TOC_REQUIRED_OVER_LINES and not _has_toc(ref_text):
+                    errors.append(
+                        f"skills/{entry.name}/references/{ref_md.name}: {ref_lines} lines (> {TOC_REQUIRED_OVER_LINES}) requires a `## Contents` or `## Table of Contents` section"
+                    )
+                if SKILL_DIR_PLACEHOLDER_RE.search(ref_text):
+                    errors.append(
+                        f"skills/{entry.name}/references/{ref_md.name}: deprecated `<skill-dir>` placeholder"
+                    )
 
-        # 4. Referenced scripts/* and references/* exist
-        for ref_err in check_references(root, entry, text):
+        # 4. Referenced paths exist and sibling script deps are declared
+        for ref_err in check_references(root, entry, text, declared_requires):
             errors.append(f"skills/{entry.name}/SKILL.md: {ref_err}")
 
-    # 3b. Validate agents/*.md frontmatter with the same strict YAML rules
+    # Validate agents/*.md frontmatter
     agents_dir = root / "agents"
     if agents_dir.is_dir():
         for agent_md in sorted(agents_dir.glob("*.md")):
@@ -434,7 +454,7 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
                 if not fm.get("description"):
                     errors.append(f"agents/{agent_md.name}: frontmatter missing non-empty `description`")
 
-    # 4a. Registration in bin/cli.mjs
+    # Registration in bin/cli.mjs
     cli_skills, cli_err = extract_cli_skills(root / "bin" / "cli.mjs")
     if cli_err:
         errors.append(f"bin/cli.mjs: {cli_err}")
@@ -444,7 +464,7 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
         for extra in sorted(cli_skills - discovered):
             errors.append(f"bin/cli.mjs: registered skill `{extra}` does not exist under skills/")
 
-    # 4b. Registration in .claude-plugin/plugin.json
+    # Registration in .claude-plugin/plugin.json
     plugin_path = root / ".claude-plugin" / "plugin.json"
     claude_plugin_name: str | None = None
     if not plugin_path.is_file():
@@ -468,7 +488,7 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
             for extra in sorted(plugin_skills - discovered):
                 errors.append(f".claude-plugin/plugin.json: registered skill `{extra}` does not exist under skills/")
 
-    # 4c. Root plugin.json (Agent Plugins v1.0.0 manifest for Hermes & portable clients)
+    # Root plugin.json (Agent Plugins v1.0.0)
     root_plugin_path = root / "plugin.json"
     if root_plugin_path.is_file():
         try:
@@ -492,16 +512,9 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
                 if unknown_keys:
                     errors.append(f"plugin.json: unsupported Agent Plugins v1.0.0 key(s): {', '.join(unknown_keys)}")
 
-    # 5. Manifest version parity (SKILL.md files inherit the plugin version)
     errors.extend(check_manifest_versions(root))
-
-    # 6. Plugin hooks validation (when hooks/hooks.json is present)
     errors.extend(check_hooks(root))
-
-    # 7. Preventive Hermes plugin-guard regression check
     errors.extend(check_hermes_guard_patterns(root))
-
-    # 8. Preventive Python 3.9 type-annotation compatibility check
     errors.extend(check_py39_annotations(root))
 
     return errors

@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""
+glow-doctor.py: Report CLI prerequisites, Context7 MCP status, and repo readiness.
+
+Usage:
+  glow-doctor.py [--repo DIR] [--stack NAME]... [--platform darwin|linux]
+
+Stacks: core (always), kotlin, k8s, formal, sonar. With no --stack the stacks are
+detected from the repo (bounded walk, build/vendor directories skipped).
+
+Exit codes:
+  0  report printed (missing optional tools or readiness notes are results, not errors)
+  2  usage error: unknown stack, or the repo directory cannot be read
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+STACK_ORDER = ("core", "kotlin", "k8s", "formal", "sonar")
+SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        ".idea",
+        ".gradle",
+        ".venv",
+        "venv",
+        "__pycache__",
+        "node_modules",
+        "build",
+        "target",
+        "out",
+        "dist",
+        "vendor",
+        "skills-reviews",
+    }
+)
+K8S_FILES = frozenset({"Chart.yaml", "kustomization.yaml", "kustomization.yml", "values.yaml"})
+MAX_DEPTH = 12
+MAX_FILES = 20000
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    stack: str
+    required: bool
+    install_macos: str
+    install_linux: str
+    env: tuple[str, ...] = ()
+
+    def install_hint(self, platform: str) -> str:
+        if platform == "darwin":
+            return self.install_macos
+        return self.install_linux
+
+
+TOOLS: tuple[Tool, ...] = (
+    Tool("git", "core", True, "brew install git", "sudo apt-get install git (or distro pkg)"),
+    Tool("gh", "core", True, "brew install gh", "https://cli.github.com (or distro pkg)"),
+    Tool("jq", "core", True, "brew install jq", "sudo apt-get install jq (or distro pkg)"),
+    Tool("python3", "core", True, "brew install python", "sudo apt-get install python3 (or distro pkg)"),
+    Tool("detekt", "kotlin", False, "brew install detekt", "https://detekt.dev/docs/gettingstarted/cli (or sdk install detekt)"),
+    Tool("ktlint", "kotlin", False, "brew install ktlint", "https://pinterest.github.io/ktlint/latest/install/cli/"),
+    Tool("kubectl", "k8s", False, "brew install kubernetes-cli", "https://kubernetes.io/docs/tasks/tools/"),
+    Tool("helm", "k8s", False, "brew install helm", "https://helm.sh/docs/intro/install/"),
+    Tool("yq", "k8s", False, "brew install yq", "https://github.com/mikefarah/yq#install (Go yq v4)"),
+    Tool("curl", "sonar", False, "brew install curl", "sudo apt-get install curl"),
+    Tool(
+        "tlc",
+        "formal",
+        False,
+        "set TLC_CMD or TLA2TOOLS_JAR (TLA+ Toolbox)",
+        "set TLC_CMD or TLA2TOOLS_JAR (TLA+ Toolbox)",
+        env=("TLC_CMD", "TLA2TOOLS_JAR"),
+    ),
+)
+
+CONTEXT7_INSTALL_HINTS: dict[str, str] = {
+    "claude": "claude mcp add --scope user --transport http context7 https://mcp.context7.com/mcp",
+    "copilot": "copilot plugin marketplace add upstash/context7 && copilot plugin install context7@context7-marketplace",
+    "antigravity": 'add "context7": {"serverUrl": "https://mcp.context7.com/mcp"} to ~/.gemini/config/mcp_config.json',
+    "hermes": "add context7 MCP server (https://mcp.context7.com/mcp) to ~/.hermes/config.yaml",
+}
+
+
+def detect_stacks(repo: Path) -> set[str]:
+    """Stacks evidenced by files in the repo (bounded, deterministic walk; noisy directories skipped)."""
+    stacks = {"core"}
+    seen = 0
+    for root, dirs, files in os.walk(repo):
+        if len(Path(root).relative_to(repo).parts) >= MAX_DEPTH:
+            dirs[:] = []
+        else:
+            dirs[:] = sorted(name for name in dirs if name not in SKIP_DIRS)
+            if "kotlin" in dirs:
+                stacks.add("kotlin")
+        for name in sorted(files):
+            seen += 1
+            if seen > MAX_FILES:
+                return stacks
+            if name.endswith((".kt", ".kts")):
+                stacks.add("kotlin")
+            elif name in K8S_FILES:
+                stacks.add("k8s")
+            elif name.endswith(".tla"):
+                stacks.add("formal")
+            elif name == "sonar-project.properties":
+                stacks.add("sonar")
+    return stacks
+
+
+def available(tool: Tool) -> bool:
+    return bool(shutil.which(tool.name)) or any(os.environ.get(var, "").strip() for var in tool.env)
+
+
+def _json_has_context7(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    text = json.dumps(data).lower()
+    return "mcp.context7.com" in text or '"context7"' in text or "@upstash/context7-mcp" in text
+
+
+def detect_context7(home: Path) -> dict[str, bool]:
+    """Detect Context7 MCP configuration across Claude Code, Copilot CLI, Antigravity, and Hermes."""
+    status: dict[str, bool] = {}
+
+    # Claude Code
+    claude_found = any(
+        _json_has_context7(p)
+        for p in (home / ".claude.json", home / ".claude" / "settings.json", home / ".claude" / "mcp.json")
+    )
+    if (home / ".claude").exists() or (home / ".claude.json").exists() or claude_found:
+        status["claude"] = claude_found
+
+    # Copilot CLI
+    copilot_found = _json_has_context7(home / ".copilot" / "mcp-config.json")
+    if not copilot_found and (home / ".copilot" / "installed-plugins").is_dir():
+        copilot_found = any("context7" in p.name.lower() for p in (home / ".copilot" / "installed-plugins").rglob("*"))
+    if (home / ".copilot").exists() or copilot_found:
+        status["copilot"] = copilot_found
+
+    # Antigravity
+    agy_found = any(
+        _json_has_context7(p)
+        for p in (
+            home / ".gemini" / "config" / "mcp_config.json",
+            home / ".gemini" / "antigravity" / "mcp_config.json",
+        )
+    )
+    if not agy_found and (home / ".gemini" / "config" / "plugins").is_dir():
+        agy_found = any("context7" in p.name.lower() for p in (home / ".gemini" / "config" / "plugins").iterdir())
+    if (home / ".gemini").exists() or agy_found:
+        status["antigravity"] = agy_found
+
+    # Hermes
+    hermes_cfg = home / ".hermes" / "config.yaml"
+    hermes_found = False
+    if hermes_cfg.is_file():
+        try:
+            raw = hermes_cfg.read_text(encoding="utf-8", errors="ignore")
+            hermes_found = bool(re.search(r"context7|mcp\.context7\.com", raw, re.IGNORECASE))
+        except OSError:
+            pass
+    if (home / ".hermes").exists() or hermes_found:
+        status["hermes"] = hermes_found
+
+    return status
+
+
+def check_repo_readiness(repo: Path) -> list[tuple[str, str, str]]:
+    """Return list of (symbol, label, hint) readiness checks for `repo`."""
+    checks: list[tuple[str, str, str]] = []
+    has_agents_md = (repo / "AGENTS.md").is_file()
+    if has_agents_md:
+        checks.append(("✓", "AGENTS.md", "present"))
+    else:
+        checks.append(("!", "AGENTS.md", "missing — run /glow:agent-docs init"))
+
+    has_jvm = any((repo / f).is_file() for f in ("pom.xml", "build.gradle", "build.gradle.kts"))
+    if has_jvm:
+        checks.append(("✓", "JVM build", "Maven/Gradle detected"))
+        wf_dir = repo / ".github" / "workflows"
+        has_action = False
+        if wf_dir.is_dir():
+            for wf in wf_dir.glob("*.y*ml"):
+                try:
+                    if "actions/jvm-gates" in wf.read_text(encoding="utf-8", errors="ignore"):
+                        has_action = True
+                        break
+                except OSError:
+                    pass
+        if has_action:
+            checks.append(("✓", "CI jvm-gates action", "configured"))
+        else:
+            checks.append(("!", "CI jvm-gates action", "not found in .github/workflows/ (optional)"))
+    return checks
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--repo", default=".", help="repository to inspect (default: current directory)")
+    ap.add_argument(
+        "--stack",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help=f"stack to check, repeatable (default: detect from the repo); one of: {', '.join(STACK_ORDER)}",
+    )
+    ap.add_argument(
+        "--platform",
+        default=None,
+        choices=("darwin", "linux"),
+        help="override detected OS for install hints (default: current platform)",
+    )
+    args = ap.parse_args(argv)
+
+    unknown = [stack for stack in args.stack if stack not in STACK_ORDER]
+    if unknown:
+        print(f"ERROR: unknown stack(s) {', '.join(unknown)} (valid: {', '.join(STACK_ORDER)})", file=sys.stderr)
+        return 2
+
+    repo = Path(args.repo).expanduser()
+    if not repo.is_dir():
+        print(f"ERROR: repo directory not found: {repo}", file=sys.stderr)
+        return 2
+
+    resolved_repo = repo.resolve()
+    if args.stack:
+        selected = {"core", *args.stack}
+        source = "requested"
+    else:
+        selected = detect_stacks(resolved_repo)
+        source = "detected"
+
+    platform = args.platform or ("darwin" if sys.platform == "darwin" else "linux")
+    print(f"stacks: {', '.join(stack for stack in STACK_ORDER if stack in selected)} ({source})")
+
+    missing = [tool for tool in TOOLS if tool.stack in selected and not available(tool)]
+    if not missing:
+        print("missing: none")
+    else:
+        for tool in missing:
+            kind = "required" if tool.required else "optional"
+            print(f"missing: {tool.name} ({tool.stack}, {kind}) -> {tool.install_hint(platform)}")
+
+    # Context7 MCP detection per installed agent
+    c7 = detect_context7(Path.home())
+    if c7:
+        for agent, ok in sorted(c7.items()):
+            if ok:
+                print(f"[✓] context7 ({agent})")
+            else:
+                print(f"[!] context7 ({agent}) — not configured -> {CONTEXT7_INSTALL_HINTS[agent]}")
+    else:
+        print(f"[!] context7 — not detected -> {CONTEXT7_INSTALL_HINTS['claude']}")
+
+    # Repo readiness summary
+    readiness = check_repo_readiness(resolved_repo)
+    for sym, label, detail in readiness:
+        print(f"[{sym}] {label} — {detail}")
+
+    if not (resolved_repo / "AGENTS.md").is_file():
+        print("Next: /glow:agent-docs init")
+    else:
+        print("Next: /glow:jvm-implement <ticket>")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

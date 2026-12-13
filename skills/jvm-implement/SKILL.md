@@ -1,44 +1,69 @@
 ---
 name: jvm-implement
-description: Implements a plan, ADR, spec, or ticket in a Java, Kotlin, or mixed Maven/Gradle repo behind deterministic proof gates, self-audit, and a bounded fresh-context review loop (max 2 rounds).
-compatibility: Requires git, python3, and Maven or Gradle (optional detekt and ktlint when Kotlin files change).
+description: Implements a ticket, plan, ADR, or feature that changes code and tests in a Java, Kotlin, or mixed Spring Boot repo behind deterministic gates, Context7 API verification, and a fresh-context review loop. Use when implementing a real feature or ticket; not for one-line edits or questions.
+compatibility: Requires git, python3, and Maven or Gradle (optional detekt and ktlint for Kotlin).
 disable-model-invocation: true
 argument-hint: <plan, ADR, spec, or ticket>
+allowed-tools: Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)
+metadata:
+  glow-requires: jvm-gates
 ---
 
 # JVM Implement
 
-Implement the plan, spec, or ticket in a Java, Kotlin, or mixed JVM repo. Set `S=<skill-dir>/../scripts` (flat install) or `<skill-dir>/../../scripts` (plugin / repo checkout).
+Delivers a ticket, spec, or plan in a Java, Kotlin, or mixed Maven/Gradle repo with verified rules, APIs, and proof gates. Script paths below are relative to this skill's directory.
 
-1. **Pin baseline.** Run `$S/pin-diff.sh HEAD` to record `FIXED_POINT` and restate scope and out-of-scope. Confirm with the user only when scope is ambiguous (skip when invoked from `story-workflow`). On a stacked PR, check parent PR state (`gh pr list`) first. Done when `FIXED_POINT` is pinned and scope is stated.
-2. **Discover build & code map.** Run `$S/build-commands.sh` for the targeted and full-suite commands, `LANGUAGES`, and pinned `JAVA_VERSION` / `KOTLIN_VERSION` / `SPRING_BOOT_VERSION` (document custom flags per [references/build-setup.md](references/build-setup.md)). For a large unfamiliar package, `python3 $S/jvm-outline.py <dir> --max-lines 120` maps it; small known files can be read directly. Done when commands, versions, and entry points are known.
-3. **Outside-in Red → Green.** Start each slice with a failing test at the entry point and confirm the non-zero exit before production code. Follow `jvm-spring-backend` and its language references. Cover each slice at the level it needs:
-   - Domain unit tests with in-memory fakes; property tests (`jqwik` / `kotest-property`) for parsers, codecs, math, and state transitions; an integration or E2E test (Testcontainers + WireMock) per new or changed entry point (a narrow delta may use a slice test).
+## Checklist
 
-   Pick edit tools pragmatically (native edits, or a rerunnable script or OpenRewrite for mechanical multi-file changes that fails on zero matches). Compile after each batch. Done when every slice is green.
-4. **Deterministic proof gates.** Iterate with the repo's fast check, then run its full suite once, serially, then `$S/jvm-gates.sh --base $FIXED_POINT --fix` (runs `test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, `verify-drift.sh --all`, and `static-gate.py` when Kotlin changed; stops at the first failure). Done when it exits `0` with `fresh: yes`.
-5. **Self-audit & behavioral E2E.** Audit the diff; add missing tests or ADR amendments, then rerun Step 4 if anything changed. Check:
-   - **Terminal error paths:** retries and fallbacks land on the intended outcome at the final failure.
-   - **Loop & pagination bounds:** each drain, poll, or paging loop has a test proving it terminates with more items than one batch.
-   - **Behavioral assertions & ADR sync:** tests assert HTTP status, `Content-Type`, persisted state, and recovery; behaviour matches `docs/adr/` and `AGENTS.md`, amended in this change when intentionally departed from.
+```markdown
+- [ ] 1. Pin baseline & Goal checkpoint (auto `refine-plan` on risky changes)
+- [ ] 2. Discover build & load `jvm-spring-backend` rules (`rules-loaded`)
+- [ ] 2b. Verify version-sensitive APIs via Context7 (`docs-verified`)
+- [ ] 3. Resolve open design questions & implement outside-in Red -> Green (Contract checkpoint if triggered)
+- [ ] 4. Run full suite + `../jvm-gates/scripts/jvm-gates.sh` (`fresh: yes`)
+- [ ] 5. Self-audit error paths, loop bounds, and ADR sync
+- [ ] 6. Backfill non-derivable decisions via `agent-docs`
+- [ ] 7. Fresh `jvm-reviewer` pass (Round 2 only if behavior changed)
+```
 
-   Done when each check is proven by green tests or marked N/A, and Step 4 exits `0`.
-6. **Knowledge backfill.** Apply `maintain-agent-docs` to record any non-derivable decision in `AGENTS.md`.
-7. **Fresh-context review loop (max 2 rounds).** Read-only, local, via `jvm-reviewer`. Leave PR posting, approval, and merging to the human.
-   - **Round 1.** Commit, then refresh Step 4 (`$S/jvm-gates.sh`) so `test-proof.py`'s `sha:` matches `HEAD`. Dispatch a fresh read-only `jvm-reviewer` (never forked) with `FIXED_POINT..HEAD` (diff inline when ≤300 lines), the spec, out-of-scope list, and verbatim Step 4 outputs. On `Verdict: BLOCKED` for stale proof, rerun Step 4 and re-dispatch once.
-   - **Triage.** Accept a finding only if it is **(a)** a reproducible defect (+ regression test), **(b)** a real hazard (duplication, dead code, hidden coupling, misleading name, missing non-derivable `AGENTS.md` fact), or **(c)** a provably more concise equivalent. Decline nits, speculation, out-of-scope items, `NOTE`-only polish. Apply every accepted finding (BLOCKER fixes regardless of size); move product or architecture choices to `Open decisions`.
-   - **Stop at Round 1** when no fixes are applied. Unresolved BLOCKERs block PR readiness.
-   - **Round 2 (hard stop).** Commit Round 1's fixes and rerun the full suite plus Step 4. Dispatch Round 2 seeded with Round 1's accepted findings, the `<r1_sha>..<r2_sha>` diff, and refreshed Step 4 outputs. Triage the same way, commit accepted fixes, verify Step 4 exits `0` (`fresh: yes`), and stop. Remaining BLOCKERs go to `Open decisions`.
+## Steps
 
-   Done when the loop stops, Step 4 exits `0` at `HEAD`, and every finding is accepted, declined, or open.
+1. **Pin baseline & Goal checkpoint.** Run `../jvm-gates/scripts/pin-diff.sh HEAD` to record `FIXED_POINT`. Check parent PR state (`gh pr list`) on stacked PRs. Classify risk triggers: new entry point (endpoint/consumer/scheduled job), schema migration, new external integration, public API/OpenAPI/event contract change, multi-module scope, or acceptance criteria lacking a machine-checkable oracle.
+   - **No trigger:** restate goal, scope, out-of-scope, and acceptance oracle in ≤ 3 lines and proceed.
+   - **Trigger + plan/ADR file given:** if the file lacks a `plan-review:` line matching its current SHA-256 (first 8 hex chars), run `refine-plan` (fresh read-only `plan-refiner` subagent). Route verdict: `APPROVED` → proceed; `APPROVED WITH NOTES` → append `Open questions` and proceed; `NEEDS REVISION` → pause and ask the user whether to (a) apply edits, (b) resolve interactively, or (c) log gaps and proceed. Record `plan-review: <verdict> <yyyy-mm-dd> <sha256-8>` in the plan frontmatter.
+   - **Trigger + no plan file:** draft `.scratch/plan-<KEY>.md` (goal, scope/out-of-scope, acceptance oracles, touched contracts, open design questions), run the `plan-refiner` pass above, show a ≤ 5-line summary, and wait for user go-ahead. (Skip user wait when invoked from `story-workflow` with an already-approved plan.)
+   Done when `FIXED_POINT` is pinned, scope/oracles are locked, and any triggered plan checkpoint passed.
+
+2. **Discover build & load rules.** Run `../jvm-gates/scripts/build-commands.sh` to capture `BUILD_TOOL`, `SPRING_BOOT`, `LANGUAGES`, `JAVA_VERSION`, `KOTLIN_VERSION`, `SPRING_BOOT_VERSION`, `STACK_HINTS`, and verified build/test commands (document custom flags per [references/build-setup.md](references/build-setup.md)).
+   - When `BUILD_TOOL != none`, load `jvm-spring-backend` now (invoke via Skill tool or read `../jvm-spring-backend/SKILL.md`), plus the language references matching `LANGUAGES` (`kotlin.md` / `java.md`).
+   - When `SPRING_BOOT=yes`, also read `spring-boot.md` and every `jvm-spring-backend` reference matching `STACK_HINTS` (`kafka`, `jpa`/`flyway`/`liquibase`, `security`, `resilience4j`, `modulith`/`db-scheduler`, `testcontainers`).
+   - For unfamiliar packages, map them with `python3 ../jvm-gates/scripts/jvm-outline.py <dir> --max-lines 120`.
+   Done when `rules-loaded: jvm-spring-backend + <refs>` is stated.
+
+2b. **Verify APIs (Context7).** Before editing a slice, list every version-sensitive dependency, annotation, config property, or test infrastructure pattern it touches (cross-check edits later with `python3 ../jvm-gates/scripts/api-surface.py --base $FIXED_POINT`).
+   - When Context7 tools (`resolve-library-id`, `query-docs`) are available, query each item with `version` set to the pinned version from Step 2. Record `context7: available` and `docs-verified: <library@version: topic ...>`.
+   - When Context7 is unavailable, record `context7: unavailable` (suggest `/glow:setup-glow`), verify via JAR metadata or official docs, and list any `unverified:` items with reasons.
+   Done when the slice's verification list is recorded.
+
+3. **Design questions & Outside-in Red → Green.**
+   - Before coding, ask **only the still-open** design questions relevant to this slice (and not already locked in `AGENTS.md`/ADRs): failed-event handling (DLT vs DB table), outbox choice (db-scheduler vs custom outbox table vs Spring Modulith), auth model (user token vs service-to-service), or pagination contract.
+   - Start each slice with a failing test at the entry point, confirm non-zero exit, then implement production code. Compile and run targeted slice tests after each batch.
+   - **Deterministic-only during coding:** run compile, slice tests, and edit hooks between slices without scheduled mid-way LLM reviews.
+   - **Contract checkpoint (triggered exception, max once per contract):** when a slice introduces or alters a schema migration, public API/OpenAPI spec, or event/message schema, dispatch a fresh `jvm-reviewer` on only those contract files + spec before building dependent slices; fix BLOCKERs first.
+   Done when all slices are green.
+
+4. **Proof gates.** Run the repository's full test command once serially, then run `../jvm-gates/scripts/jvm-gates.sh --base $FIXED_POINT --fix` and `python3 ../jvm-gates/scripts/api-surface.py --base $FIXED_POINT`. Done when `jvm-gates.sh` exits `0` with `fresh: yes`.
+
+5. **Self-audit.** Verify terminal error paths (final retry/fallback outcome), bounded drain/poll/paging loops (tested beyond one batch), behavioral assertions (HTTP status, `Content-Type`, persisted state, recovery), and ADR/`AGENTS.md` sync. Rerun Step 4 if anything changed. Done when each item is proven or marked N/A and Step 4 exits `0`.
+
+6. **Knowledge backfill.** Invoke `agent-docs` (`write-back` mode) to record any non-derivable decision (including Step 3 design choices) in `AGENTS.md` in the same change. Done when `agent-docs` verification exits `0`.
+
+7. **Final review loop.** Follow [references/review-loop.md](references/review-loop.md): commit, refresh Step 4, dispatch one fresh read-only `jvm-reviewer` with `FIXED_POINT..HEAD`, `rules-loaded`, `docs-verified`, `api-surface.py`, and verbatim Step 4 outputs. Run Round 2 **only** if Round 1's accepted fixes changed production behavior (skip when only renames, tests, or docs changed). Done when the loop terminates with `jvm-gates.sh` exiting `0` at `HEAD`.
 
 ## Hand-off
 
-Hand off only when Step 4 exits `0` (`fresh: yes`), Step 5 passes, and Step 7 is complete. Otherwise emit the failing gate output verbatim.
-
-Emit the machine blocks, plus brief context where it helps:
+Emit hand-off only when Step 4 exits `0` (`fresh: yes`), Step 5 passes, and Step 7 is complete:
 - `git diff --stat` and `git log --oneline` for `$FIXED_POINT..HEAD`
-- Verbatim `jvm-gates.sh` output (`TESTS: ... | fresh: yes | sha: ...`, `JVM-INVARIANTS`, `SPRING-PROPS`, `DRIFT`, `STATIC` when Kotlin changed)
-- Review triage: `rounds: 1|2`; `accepted:` / `declined:` with reasons; `Open decisions:` (flag unresolved BLOCKERs as blocking PR)
-
-Ready for `pr-publish` when `Open decisions` has no unresolved BLOCKERs. Run `/glow:jvm-review` only for a requested separate-session audit or inline GitHub PR review.
+- `rules-loaded: ...`, `context7: available|unavailable`, `docs-verified: ...`, `unverified: none|<items>`
+- Verbatim `jvm-gates.sh` output (`TESTS:`, `JVM-INVARIANTS:`, `SPRING-PROPS:`, `DRIFT:`, `STATIC:`)
+- Review triage: `rounds: 1|2`, `round-2: needed|skipped (<reason>)`, `accepted:`, `declined:`, `Open decisions:` (flag unresolved BLOCKERs as blocking PR)

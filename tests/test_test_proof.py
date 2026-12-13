@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-TEST_PROOF = REPO_ROOT / "scripts" / "test-proof.py"
+TEST_PROOF = REPO_ROOT / "skills" / "jvm-gates" / "scripts" / "test-proof.py"
 
 
 def write_xml(path: Path, tests: int, failures: int = 0, errors: int = 0, skipped: int = 0, body: str = "") -> None:

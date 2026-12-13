@@ -3,7 +3,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SCRIPT="$REPO_ROOT/scripts/verify-drift.sh"
+SCRIPT="$REPO_ROOT/skills/jvm-gates/scripts/verify-drift.sh"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/test-verify-drift.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT

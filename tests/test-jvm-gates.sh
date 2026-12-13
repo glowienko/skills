@@ -4,7 +4,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SCRIPT="$REPO_ROOT/scripts/jvm-gates.sh"
+SCRIPT="$REPO_ROOT/skills/jvm-gates/scripts/jvm-gates.sh"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/test-jvm-gates.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT

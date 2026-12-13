@@ -1,17 +1,37 @@
 #!/usr/bin/env bash
-# build-commands.sh — discover build commands, languages, and pinned JVM/Spring versions for a Maven or Gradle repo.
+# build-commands.sh — discover build commands, languages, stack hints, and pinned JVM/Spring versions for a Maven or Gradle repo.
+# Usage: build-commands.sh [--summary] [REPO_DIR]
 # 1. Discovers Maven (mvnw, pom.xml) or Gradle (gradlew, build.gradle[.kts]) at repo root or nested monorepo dirs.
 # 2. Checks AGENTS.md then CLAUDE.md for documented build/test commands (source of truth).
-# 3. Emits BUILD_TOOL, optional BUILD_DIR (monorepos), LANGUAGES, and JAVA_VERSION / KOTLIN_VERSION / SPRING_BOOT_VERSION.
+# 3. Emits BUILD_TOOL, optional BUILD_DIR, SPRING_BOOT, LANGUAGES, JAVA/KOTLIN/SPRING_BOOT_VERSION, and STACK_HINTS.
 # Exit 0 on discovery, exit 3 when neither documented commands nor a known build file exist.
 set -euo pipefail
 
-if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-  sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'
-  exit 0
-fi
+SUMMARY=0
+POS_ROOT=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help)
+      sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    --summary)
+      SUMMARY=1
+      shift
+      ;;
+    --repo)
+      POS_ROOT="${2:?--repo requires a path}"
+      shift 2
+      ;;
+    *)
+      POS_ROOT="$1"
+      shift
+      ;;
+  esac
+done
 
-root="${1:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="${POS_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 [[ -d "$root" ]] || { echo "ERROR: directory not found: $root" >&2; exit 2; }
 
 build_dir="$root"
@@ -206,10 +226,52 @@ detect_versions() {
     java_ver=$(sed -nE 's/^java=([0-9]+(\.[0-9]+)*).*/\1/p' "$root/.sdkmanrc" | awk 'NR==1 { print }')
   fi
 
+  if [[ -z "$boot_ver" ]] && command -v python3 >/dev/null 2>&1 && [[ -f "$SCRIPT_DIR/glow_boot.py" ]]; then
+    boot_ver="$(python3 -c 'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import glow_boot; print(glow_boot.detect_spring_boot_version(Path(sys.argv[2])) or "")' "$SCRIPT_DIR" "$build_dir" 2>/dev/null || true)"
+  fi
+
   [[ -n "$java_ver" ]] && echo "JAVA_VERSION=$java_ver"
   [[ -n "$kotlin_ver" ]] && echo "KOTLIN_VERSION=$kotlin_ver"
   [[ -n "$boot_ver" ]] && echo "SPRING_BOOT_VERSION=$boot_ver"
   return 0
+}
+
+detect_spring_and_hints() {
+  local build_files=()
+  while IFS= read -r bf; do
+    [[ -n "$bf" ]] && build_files+=("$bf")
+  done < <(
+    find "$build_dir" -maxdepth 3 \
+      \( -name .git -o -name build -o -name target -o -name node_modules -o -name .gradle \) -prune \
+      -o -type f \( -name pom.xml -o -name 'build.gradle*' -o -name 'settings.gradle*' -o -name '*.versions.toml' \) -print 2>/dev/null | LC_ALL=C sort
+  )
+
+  local spring_boot="no"
+  local hints=()
+  if [[ ${#build_files[@]} -gt 0 ]]; then
+    if grep -qE 'org\.springframework\.boot|spring-boot-starter' "${build_files[@]}" 2>/dev/null; then
+      spring_boot="yes"
+    fi
+    grep -qE 'spring-kafka|kafka-clients|spring-cloud-stream-binder-kafka' "${build_files[@]}" 2>/dev/null && hints+=("kafka")
+    grep -qE 'spring-boot-starter-data-jpa|hibernate-core|jakarta\.persistence' "${build_files[@]}" 2>/dev/null && hints+=("jpa")
+    grep -qE 'flyway-core|org\.flywaydb' "${build_files[@]}" 2>/dev/null && hints+=("flyway")
+    grep -qE 'liquibase-core|org\.liquibase' "${build_files[@]}" 2>/dev/null && hints+=("liquibase")
+    grep -qE 'spring-boot-starter-security|spring-security|oauth2-resource-server' "${build_files[@]}" 2>/dev/null && hints+=("security")
+    grep -qE 'resilience4j' "${build_files[@]}" 2>/dev/null && hints+=("resilience4j")
+    grep -qE 'spring-modulith' "${build_files[@]}" 2>/dev/null && hints+=("modulith")
+    grep -qE 'db-scheduler|kagkarlsson' "${build_files[@]}" 2>/dev/null && hints+=("db-scheduler")
+    grep -qE 'testcontainers' "${build_files[@]}" 2>/dev/null && hints+=("testcontainers")
+    grep -qE 'spring-boot-starter-webflux|reactor-core' "${build_files[@]}" 2>/dev/null && hints+=("webflux")
+  fi
+
+  echo "SPRING_BOOT=$spring_boot"
+  if [[ ${#hints[@]} -gt 0 ]]; then
+    local joined
+    joined="$(IFS=,; echo "${hints[*]}")"
+    echo "STACK_HINTS=$joined"
+  else
+    echo "STACK_HINTS=none"
+  fi
 }
 
 emit_auto_commands() {
@@ -252,6 +314,22 @@ tool=""
 discover_build_root
 langs="$(detect_languages)"
 
+if [[ "$SUMMARY" -eq 1 ]]; then
+  if [[ "$tool" == "unknown" ]]; then
+    echo "BUILD_TOOL=none"
+    echo "SPRING_BOOT=no"
+    echo "LANGUAGES=$langs"
+    echo "STACK_HINTS=none"
+    exit 0
+  fi
+  echo "BUILD_TOOL=$tool"
+  [[ -n "$rel_build_dir" ]] && echo "BUILD_DIR=$rel_build_dir"
+  echo "LANGUAGES=$langs"
+  detect_versions
+  detect_spring_and_hints
+  exit 0
+fi
+
 for doc in AGENTS.md CLAUDE.md; do
   f="$root/$doc"
   [[ -f "$f" ]] || continue
@@ -268,6 +346,7 @@ for doc in AGENTS.md CLAUDE.md; do
   [[ -n "$rel_build_dir" ]] && echo "BUILD_DIR=$rel_build_dir"
   echo "LANGUAGES=$langs"
   detect_versions
+  detect_spring_and_hints
   echo "SOURCE=$doc"
   echo "$out"
   if [[ "$tool" != "unknown" ]] && ! printf '%s\n' "$out" | grep -qE '(mvnw?|gradlew?)[[:space:]][^`]*\b(test|verify|check)\b'; then
@@ -282,6 +361,7 @@ case "$tool" in
     [[ -n "$rel_build_dir" ]] && echo "BUILD_DIR=$rel_build_dir"
     echo "LANGUAGES=$langs"
     detect_versions
+    detect_spring_and_hints
     echo "SOURCE=auto-detected"
     emit_auto_commands
     exit 0
