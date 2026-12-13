@@ -508,6 +508,28 @@ class LintSkillsTests(unittest.TestCase):
         self.assertEqual(bad.returncode, 1)
         self.assertIn("missing referenced hook script `${CLAUDE_PLUGIN_ROOT}/hooks/post.py`", bad.stdout)
 
+    def test_hermes_guard_patterns_fail(self):
+        self._write("README.md", "<summary>No <code>AGENTS.md</code> yet</summary>\n")
+        res1 = self._run()
+        self.assertEqual(res1.returncode, 1)
+        self.assertIn("agent_config_mod_shell", res1.stdout)
+
+        self._write("README.md", "<summary>No AGENTS.md yet</summary>\n")
+        self._skill_with_body("- Append a table to `AGENTS.md`.\n")
+        res2 = self._run()
+        self.assertEqual(res2.returncode, 1)
+        self.assertIn("agent_config_mod", res2.stdout)
+
+    def test_py39_pep604_annotation_without_future_fails(self):
+        self._write("scripts/bad.py", "def f(x: int | None = None) -> int:\n    return x or 0\n")
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("PEP 604", res.stdout)
+
+        self._write("scripts/bad.py", "from __future__ import annotations\ndef f(x: int | None = None) -> int:\n    return x or 0\n")
+        ok = self._run()
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

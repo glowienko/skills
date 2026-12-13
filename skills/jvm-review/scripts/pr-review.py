@@ -10,6 +10,7 @@ FINDINGS.json: {"body": "summary", "comments": [{"path","line","side"?, "start_l
 `post` rejects APPROVE, rejects any comment outside a diff hunk (GitHub would 422), then posts one
 review and prints its html_url. Run from inside a clone of the PR's repository.
 """
+from __future__ import annotations
 
 import argparse
 import json
@@ -51,19 +52,35 @@ def pr_files(repo: str, number: int) -> list[dict]:
     return [json.loads(l) for l in out.splitlines() if l.strip()]
 
 
-def commentable(patch: str) -> dict[str, set[int]]:
-    """Lines GitHub accepts for inline comments: RIGHT = added/context (new numbering), LEFT = deleted/context (old)."""
-    right, left, old, new = set(), set(), 0, 0
+def commentable_hunks(patch: str) -> list[dict[str, set[int]]]:
+    """Return per-hunk commentable line sets so multi-line comments can be verified in one hunk."""
+    hunks: list[dict[str, set[int]]] = []
+    cur: dict[str, set[int]] | None = None
+    old, new = 0, 0
     for line in (patch or "").splitlines():
         m = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)", line)
         if m:
             old, new = int(m.group(1)), int(m.group(2))
+            cur = {"RIGHT": set(), "LEFT": set()}
+            hunks.append(cur)
+        elif cur is None:
+            continue
         elif line.startswith("+"):
-            right.add(new); new += 1
+            cur["RIGHT"].add(new); new += 1
         elif line.startswith("-"):
-            left.add(old); old += 1
+            cur["LEFT"].add(old); old += 1
         elif not line.startswith("\\"):
-            right.add(new); left.add(old); old += 1; new += 1
+            cur["RIGHT"].add(new); cur["LEFT"].add(old); old += 1; new += 1
+    return hunks
+
+
+def commentable(patch: str) -> dict[str, set[int]]:
+    """Lines GitHub accepts for inline comments: RIGHT = added/context (new numbering), LEFT = deleted/context (old)."""
+    right: set[int] = set()
+    left: set[int] = set()
+    for h in commentable_hunks(patch):
+        right |= h["RIGHT"]
+        left |= h["LEFT"]
     return {"RIGHT": right, "LEFT": left}
 
 
@@ -132,19 +149,48 @@ def cmd_post(args) -> int:
         return 2
     repo = repo_of(args)
     meta = pr_meta(repo, args.pr)
-    valid = {f["filename"]: commentable(f.get("patch")) for f in pr_files(repo, meta["number"])}
+    files = pr_files(repo, meta["number"])
+    valid = {f["filename"]: commentable(f.get("patch")) for f in files}
+    hunks_by_file = {f["filename"]: commentable_hunks(f.get("patch")) for f in files}
     errors = []
     for i, c in enumerate(comments, 1):
-        c.setdefault("side", "RIGHT")
-        lines = valid.get(c["path"], {}).get(c["side"])
-        if lines is None:
-            errors.append(f"#{i} {c['path']}: file not in PR")
+        path = c.get("path")
+        if not path or path not in valid:
+            errors.append(f"#{i} {path or '<missing>'}: file not in PR")
             continue
-        for key in ("line", "start_line"):
-            if key in c and c[key] not in lines:
-                errors.append(f"#{i} {c['path']}:{c[key]} ({c['side']}) outside hunks; valid: {ranges(lines)}")
+        side = c.setdefault("side", "RIGHT")
+        if side not in ("RIGHT", "LEFT"):
+            errors.append(f"#{i} {path}: invalid side {side!r} (expected RIGHT or LEFT)")
+            continue
+        if "line" not in c or not isinstance(c["line"], int):
+            errors.append(f"#{i} {path}: missing integer `line`")
+            continue
+        lines = valid[path][side]
+        if c["line"] not in lines:
+            errors.append(f"#{i} {path}:{c['line']} ({side}) outside hunks; valid: {ranges(lines)}")
+            continue
         if "start_line" in c:
-            c.setdefault("start_side", c["side"])
+            start_side = c.setdefault("start_side", side)
+            if start_side not in ("RIGHT", "LEFT"):
+                errors.append(f"#{i} {path}: invalid start_side {start_side!r} (expected RIGHT or LEFT)")
+                continue
+            start_line = c["start_line"]
+            if not isinstance(start_line, int):
+                errors.append(f"#{i} {path}: start_line must be an integer")
+                continue
+            start_lines = valid[path][start_side]
+            if start_line not in start_lines:
+                errors.append(f"#{i} {path}:{start_line} ({start_side}) outside hunks; valid: {ranges(start_lines)}")
+                continue
+            if start_side == side and start_line >= c["line"]:
+                errors.append(f"#{i} {path}: start_line ({start_line}) must be strictly less than line ({c['line']})")
+                continue
+            same_hunk = any(
+                start_line in h[start_side] and c["line"] in h[side]
+                for h in hunks_by_file[path]
+            )
+            if not same_hunk:
+                errors.append(f"#{i} {path}: start_line ({start_line}) and line ({c['line']}) must be in the same diff hunk")
     if errors:
         print("ERROR: fix these before posting (or move them to the review body):\n  " + "\n  ".join(errors), file=sys.stderr)
         return 1

@@ -202,4 +202,26 @@ grep -qx "DRIFT: DETECTED" "$TMP/out" || fail "missing DRIFT: DETECTED status li
 grep -q "DRIFT: src/RetryPolicy.kt" "$TMP/err" || fail "drifted file should appear in stderr tail"
 pass "verify-drift failure exits 1 with DRIFT: DETECTED and stderr tail"
 
+# --- negative: invalid --base exits 2 ---
+new_case badbase
+run_jvm --base nonexistent-ref-xyz
+[ "$RC" -eq 2 ] || fail "invalid --base should exit 2, got $RC"
+grep -q "invalid --base" "$TMP/err" || fail "invalid --base should explain on stderr"
+pass "invalid --base exits 2 with a message on stderr"
+
+# --- positive: stale --base resolves via merge-base ---
+new_case mergebase
+base_sha="$(git -C "$REPO" rev-parse HEAD)"
+git -C "$REPO" checkout -q -b other-branch
+echo "other" > "$REPO/other.txt"
+git -C "$REPO" add other.txt
+git -C "$REPO" commit -q -m "diverge"
+git -C "$REPO" checkout -q -
+run_jvm --base other-branch
+[ "$RC" -eq 0 ] || fail "stale --base via merge-base should exit 0, got $RC"
+[ "$(cat "$STUB_DIR/ran-jvm-invariant-gate")" = "--base $base_sha" ] \
+  || fail "jvm-invariant-gate should receive merge-base ($base_sha), got $(cat "$STUB_DIR/ran-jvm-invariant-gate")"
+git -C "$REPO" branch -q -D other-branch
+pass "stale --base resolves to git merge-base before passing to gates"
+
 echo "ALL jvm-gates CHECKS PASSED"

@@ -13,7 +13,7 @@ for f in "${files[@]}"; do
   title=$(awk '/^# /{sub(/^# /,""); print; exit}' "$f")
   # Status appears as "Status: X", "## Status" followed by a line, or YAML "status: X".
   status=$(awk 'tolower($0) ~ /^([*-][[:space:]]+)?(\*\*)?status(\*\*)?:/ { sub(/^[^:]*:[[:space:]]*/, ""); print; exit }
-                tolower($0) ~ /^#+ status/ { getline; while ($0 ~ /^[[:space:]]*$/) getline; print; exit }' "$f")
+                tolower($0) ~ /^#+ status/ { while ((getline) > 0 && $0 ~ /^[[:space:]]*$/) ; if ($0 !~ /^[[:space:]]*$/) print; exit }' "$f")
   printf '%s | %s | %s\n' "$(basename "$f")" "${title:-?}" "${status:-?}"
 done
 echo "TOTAL: ${#files[@]}"

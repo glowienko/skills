@@ -18,7 +18,7 @@ compatibility: Requires git, gh (authenticated), and jq.
    Done when the body file is written outside tracked paths with all headings filled.
 3. **Dry run**: `pr-publish.sh <repo-dir> --title "<title>" --body-file <file> [--base <parent-branch>] --dry-run`. Done when no `REFUSED:` line appears and the `pr:` line matches intent (the open PR URL for an update, or `new draft PR`). On `REFUSED:`, fix the named cause and rerun.
 4. **Publish**: run the same command without `--dry-run`. Pass `--ready` when the user asked for a review-ready PR rather than a draft. Done when the last line is the PR URL; report that URL to the user.
-5. **Watch CI (when asked to verify/make CI green)**: run `<skill-dir>/scripts/pr-ci-watch.sh <pr-url>` (keeps macOS awake via `caffeinate`, aligned with `release-watch.sh`).
+5. **Watch CI (when asked to verify/make CI green)**: run `<skill-dir>/scripts/pr-ci-watch.sh <pr-url>` in the background and act when it exits: it waits up to `--timeout` (default 1800 s), longer than a foreground shell call may run. Pass `--caffeinate` only if the user asks to keep macOS awake.
    - Exit `0` (`CI: PASS`): report the verbatim `CI: PASS` line and PR URL.
    - Exit `1` (`CI: FAIL`): inspect the verbatim `CI FAILED:` lines. Route Sonar failures (`SONAR FAILED:`) to `fix-sonar`; for other check failures, fetch logs (`gh run view <run-id> --log-failed`), fix, commit, re-run `pr-publish.sh`, and re-run `pr-ci-watch.sh` until exit `0`.
    - Exit `2` (`CI: TIMEOUT` / `CI: NO CHECKS` / API error): report verbatim; never treat as green.

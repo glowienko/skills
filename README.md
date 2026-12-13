@@ -114,12 +114,12 @@ node ~/Projects/skills/bin/cli.mjs install --symlink
 > [!NOTE]
 > **GitHub Copilot CLI &amp; IntelliJ IDEA:** After running `npx github:glowienko/skills install --target copilot`, enable Agent Skills in IntelliJ under **Settings → GitHub Copilot → Chat → Agent** (for Copilot Business/Enterprise, your org admin may need to enable preview features). Invoke skills without the `/glow:` prefix (e.g. `/jvm-implement`, `/ask-glow`) or via natural language; verify discovery in Copilot CLI with `/skills list`. Claude Code plugin hooks (`hooks/hooks.json`) do not fire in Copilot — use `/jvm-implement`, `/jvm-review`, and `actions/jvm-gates` in CI for the same deterministic gates.
 >
-> **Plugin hooks &amp; team customization:** Installing via Claude Code plugin automatically activates silent-on-pass hooks ([`hooks/hooks.json`](hooks/hooks.json)): `PostToolUse` checks edited `.kt`/`.java`/Spring config files, and `PreToolUse` warns on `git push` if JVM test proof or formal-model drift fails (docs/deletions/tags are skipped; set `GLOW_STRICT_PRE_PUSH=1` to hard-block pushes). To adapt build flags, PR templates, Sonar keys, or K8s/Argo conventions to your team, document them in your repo's `AGENTS.md` — scripts read it first.
+> **Plugin hooks &amp; team customization:** Installing via Claude Code plugin automatically activates silent-on-pass hooks ([`hooks/hooks.json`](hooks/hooks.json)): `PostToolUse` checks edited `.kt`/`.java`/Spring config files and hands a failing gate's BLOCKER line to the agent as `additionalContext`, and `PreToolUse` shows you and the agent a warning on `git push` if JVM test proof or formal-model drift fails, without blocking the push (docs/deletions/tags are skipped; set `GLOW_STRICT_PRE_PUSH=1` to hard-block pushes). To adapt build flags, PR templates, Sonar keys, or K8s/Argo conventions to your team, document them in your repo's `AGENTS.md` — scripts read it first.
 >
 > Vercel's generic Skills CLI (`npx skills add glowienko/skills`) also discovers all 16 `SKILL.md` folders, though it installs skills only (without shared root `scripts/`, `agents/`, or `hooks/`).
 
 <details>
-<summary><strong>Starting in a new repo (no <code>AGENTS.md</code> yet)?</strong> Bootstrap in 30 seconds</summary>
+<summary><strong>Starting in a new repo (no AGENTS.md yet)?</strong> Bootstrap in 30 seconds</summary>
 
 Invoke `/glow:setup-agent-docs` inside your agent session (Mode A: root bootstrap; Mode B: subsystem-scoped folder `AGENTS.md` + `CLAUDE.md` symlink), or run the underlying deterministic scripts directly:
 
@@ -225,7 +225,7 @@ All 16 skills can be invoked via `/glow:<skill>` in Claude Code, discovered auto
 | [`/glow:jvm-spring-backend`](skills/jvm-spring-backend/SKILL.md) | House rules for Java, Kotlin &amp; Spring Boot (hexagonal/DDD, rich domain model, deep modules, FP/immutability, testing, Context7 doc/property verification) + on-demand `kotlin.md`, `java.md`, `spring-boot.md`, `ddd.md` references. |
 | [`/glow:jvm-implement`](skills/jvm-implement/SKILL.md) | Java, Kotlin, or mixed Maven/Gradle outside-in Red → Green workflow with eager verification ladder, deterministic proof gates (`test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, `static-gate.py`), adversarial self-audit, and bounded fresh-context `jvm-reviewer` loop (max 2 rounds). |
 | [`/glow:jvm-review`](skills/jvm-review/SKILL.md) | Local diff or remote GitHub PR review for JVM repos with invariant/static/test gates, executable-proof checks, and hunk-validated inline PR comments (`pr-review.py`). |
-| [`/glow:story-workflow`](skills/story-workflow/SKILL.md) | End-to-end conductor chaining intake, planning, implementation, review, PR publish, CI watch, and deploy verification with explicit human gates. |
+| [`/glow:story-workflow`](skills/story-workflow/SKILL.md) | End-to-end conductor chaining intake, branch, implementation, review, PR publish, CI watch, and deploy verification with explicit human gates. |
 
 ### Formal &amp; Empirical Verification · `--group verify`
 

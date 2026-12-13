@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic unit tests for skills/ask-glow/scripts/glow-catalog.py (stdlib only)."""
+from __future__ import annotations
+
 import re
 import shutil
 import subprocess

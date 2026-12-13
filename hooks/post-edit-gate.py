@@ -4,8 +4,9 @@
 Reads Claude Code hook JSON from stdin (`tool_input.file_path`).
 Runs `jvm-invariant-gate.py` on `.kt`/`.java` files or `spring-props-gate.py` on
 `application*.yml`/`.yaml`, `bootstrap*.yml`/`.yaml`, and `*.properties` files.
-Emits 0 bytes on stdout/stderr on pass; emits a single-line BLOCKER on stdout
-when a gate fails.
+Emits 0 bytes on stdout/stderr on pass. When a gate fails, prints one JSON object
+whose `hookSpecificOutput.additionalContext` carries the first BLOCKER line: plain
+stdout from a PostToolUse hook that exits 0 never reaches Claude's context.
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from pathlib import Path
 
 JVM_EXTS = {".kt", ".java"}
 YAML_EXTS = {".yml", ".yaml"}
+DEFAULT_SUBPROCESS_TIMEOUT = 8
 
 
 def _plugin_scripts_dir() -> Path:
@@ -24,11 +26,24 @@ def _plugin_scripts_dir() -> Path:
     return root / "scripts"
 
 
+def _subprocess_timeout() -> float:
+    raw = os.environ.get("GLOW_HOOK_SUBPROCESS_TIMEOUT", "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return DEFAULT_SUBPROCESS_TIMEOUT
+
+
 def _git_context(start_dir: Path) -> tuple[Path, bool]:
     r = subprocess.run(
         ["git", "-C", str(start_dir), "rev-parse", "--show-toplevel"],
         capture_output=True,
         text=True,
+        timeout=5,
     )
     if r.returncode == 0 and r.stdout.strip():
         repo_root = Path(r.stdout.strip()).resolve()
@@ -37,6 +52,7 @@ def _git_context(start_dir: Path) -> tuple[Path, bool]:
                 ["git", "-C", str(repo_root), "rev-parse", "--verify", "HEAD"],
                 capture_output=True,
                 text=True,
+                timeout=5,
             ).returncode
             == 0
         )
@@ -57,6 +73,19 @@ def _first_blocker_line(proc: subprocess.CompletedProcess[str]) -> str:
     return f"BLOCKER [hook]: gate exited with code {proc.returncode}"
 
 
+def _emit_context(message: str) -> None:
+    print(
+        json.dumps(
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "PostToolUse",
+                    "additionalContext": message,
+                }
+            }
+        )
+    )
+
+
 def main() -> int:
     raw = sys.stdin.read()
     if not raw.strip():
@@ -71,7 +100,7 @@ def main() -> int:
     if not isinstance(file_path, str) or not file_path.strip():
         return 0
 
-    target = Path(file_path)
+    target = Path(file_path).expanduser()
     if not target.is_file():
         return 0
 
@@ -86,7 +115,11 @@ def main() -> int:
 
     scripts_dir = _plugin_scripts_dir()
     resolved = target.resolve()
-    repo_root, has_head = _git_context(resolved.parent)
+    try:
+        repo_root, has_head = _git_context(resolved.parent)
+    except subprocess.TimeoutExpired:
+        _emit_context("BLOCKER [hook]: git rev-parse timed out")
+        return 0
 
     if is_jvm:
         cmd = [sys.executable, str(scripts_dir / "jvm-invariant-gate.py"), "--file", str(resolved)]
@@ -104,11 +137,17 @@ def main() -> int:
         if has_head:
             cmd.extend(["--base", "HEAD"])
 
-    proc = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True)
+    timeout_s = _subprocess_timeout()
+    try:
+        proc = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        _emit_context(f"BLOCKER [hook]: {Path(cmd[1]).name} timed out after {timeout_s:g}s")
+        return 0
+
     if proc.returncode == 0:
         return 0
 
-    print(_first_blocker_line(proc))
+    _emit_context(_first_blocker_line(proc))
     return 0
 
 

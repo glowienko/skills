@@ -126,11 +126,32 @@ fi
 
 # -- API helpers ----------------------------------------------------
 
+CURL_CFG="$(mktemp "${TMPDIR:-/tmp}/sonar-curl.XXXXXX")"
+chmod 600 "$CURL_CFG"
+trap 'rm -f "$CURL_CFG"' EXIT
+# Escape backslashes and double quotes for curl config file syntax; keeps token off argv/ps.
+ESCAPED_TOKEN="${TOKEN//\\/\\\\}"
+ESCAPED_TOKEN="${ESCAPED_TOKEN//\"/\\\"}"
+printf 'user = "%s:"\n' "$ESCAPED_TOKEN" > "$CURL_CFG"
+
 api_get() {
   local endpoint="$1"
   shift
   curl -sS --connect-timeout 10 --max-time 60 \
-    -u "${TOKEN}:" --get "${SONAR_HOST}${endpoint}" "$@"
+    --config "$CURL_CFG" --get "${SONAR_HOST}${endpoint}" "$@"
+}
+
+STATUS_PARAM="issueStatuses"
+detect_status_param() {
+  local ver major minor
+  ver="$(api_get "/api/server/version" 2>/dev/null || true)"
+  if [[ "$ver" =~ ^([0-9]+)\.([0-9]+) ]]; then
+    major="${BASH_REMATCH[1]}"
+    minor="${BASH_REMATCH[2]}"
+    if (( major < 10 || (major == 10 && minor < 4) )); then
+      STATUS_PARAM="statuses"
+    fi
+  fi
 }
 
 response_error() {
@@ -171,11 +192,12 @@ verify_project() {
 }
 
 verify_project
+detect_status_param
 
 # -- fetch helper ---------------------------------------------------
 
 fetch_issues() {
-  local selector="$1" target="$2"
+  local selector="$1" target="$2" allow_not_found="${3:-false}"
   local selector_name="${selector%%=*}" selector_value="${selector#*=}"
   local page=1 response merged="" api_error page_count fetched total
 
@@ -183,7 +205,7 @@ fetch_issues() {
     if ! response="$(api_get "/api/issues/search" \
       --data-urlencode "componentKeys=${PROJECT_KEY}" \
       --data-urlencode "${selector_name}=${selector_value}" \
-      --data-urlencode "issueStatuses=${STATUSES}" \
+      --data-urlencode "${STATUS_PARAM}=${STATUSES}" \
       --data-urlencode "ps=500" \
       --data-urlencode "p=${page}")"; then
       die "request to SonarQube failed for ${target}"
@@ -192,7 +214,13 @@ fetch_issues() {
       || die "SonarQube returned malformed JSON for ${target}"
 
     api_error="$(echo "$response" | response_error)"
-    [[ -z "$api_error" ]] || die "SonarQube returned an error for ${target}: ${api_error}"
+    if [[ -n "$api_error" ]]; then
+      if [[ "$allow_not_found" == "true" ]] && echo "$api_error" | grep -Eiq 'not found|does not exist|unknown branch|404'; then
+        printf '%s' '{"total":0,"effortTotal":0,"issues":[]}'
+        return 0
+      fi
+      die "SonarQube returned an error for ${target}: ${api_error}"
+    fi
     echo "$response" | jq -e '.issues | type == "array"' >/dev/null 2>&1 \
       || die "SonarQube returned malformed issue JSON for ${target}"
 
@@ -245,7 +273,7 @@ fi
 
 if $EXPLICIT_BRANCH; then
   # Explicit branch — query directly, skip PR fallback.
-  RESPONSE="$(fetch_issues "branch=${BRANCH}" "branch ${BRANCH}")"
+  RESPONSE="$(fetch_issues "branch=${BRANCH}" "branch ${BRANCH}" "true")"
   emit_output "$RESPONSE" "branch ${BRANCH}"
   exit 0
 fi
@@ -255,7 +283,7 @@ fi
 BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
 [[ -n "$BRANCH" ]] || die "could not determine current branch; pass --pr or --branch"
 
-RESPONSE="$(fetch_issues "branch=${BRANCH}" "branch ${BRANCH}")"
+RESPONSE="$(fetch_issues "branch=${BRANCH}" "branch ${BRANCH}" "true")"
 TOTAL="$(echo "$RESPONSE" | jq '.total // 0')"
 
 if [[ "$TOTAL" -gt 0 ]]; then

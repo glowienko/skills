@@ -36,6 +36,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import sys
@@ -83,6 +84,81 @@ QUOTED_STR_RE = re.compile(r"""['"]([A-Za-z0-9._-]+)['"]""")
 
 
 PLUGIN_HOOK_REF_RE = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}/([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)")
+
+# Preventive Hermes `skills_guard.py` CRITICAL false-positive regexes:
+# 1. `agent_config_mod_shell`: shell redirect `>` immediately before AGENTS.md / CLAUDE.md
+#    (e.g. `<code>AGENTS.md</code>` or `<folder>/AGENTS.md`).
+# 2. `agent_config_mod`: line-start bullet/numbered step opening with modify verb before AGENTS.md / CLAUDE.md.
+HERMES_SHELL_REDIRECT_RE = re.compile(r"""[\w"'`)\]]\s*>\s*/?(?:AGENTS|CLAUDE)\.md\b""")
+HERMES_PROSE_MOD_RE = re.compile(
+    r"""^\s*(?:[-*]|\d+\.)\s+(?:\*\*)?(?:Write|Append|Edit|Update|Modify|Add)\b[^,\n]{0,80}\b(?:AGENTS|CLAUDE)\.md\b""",
+    re.MULTILINE | re.IGNORECASE,
+)
+
+
+def check_hermes_guard_patterns(root: Path) -> list[str]:
+    """Prevent Hermes skills_guard.py CRITICAL regex false positives in README and skills."""
+    errors: list[str] = []
+    targets: list[Path] = []
+    readme = root / "README.md"
+    if readme.is_file():
+        targets.append(readme)
+    skills_dir = root / "skills"
+    if skills_dir.is_dir():
+        targets.extend(sorted(skills_dir.rglob("*.md")))
+    for path in targets:
+        rel = path.relative_to(root).as_posix()
+        text = path.read_text(encoding="utf-8")
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if HERMES_SHELL_REDIRECT_RE.search(line):
+                errors.append(
+                    f"{rel}:{lineno}: matches Hermes CRITICAL `agent_config_mod_shell` pattern "
+                    "(avoid `<code>AGENTS.md</code>` or `<placeholder>/AGENTS.md`; use `{placeholder}/AGENTS.md`)"
+                )
+            if HERMES_PROSE_MOD_RE.search(line):
+                errors.append(
+                    f"{rel}:{lineno}: matches Hermes CRITICAL `agent_config_mod` pattern "
+                    "(avoid opening a bullet/step with Write/Append/Edit/Update/Modify/Add directly before AGENTS.md/CLAUDE.md)"
+                )
+    return errors
+
+
+def check_py39_annotations(root: Path) -> list[str]:
+    """Ensure Python files using PEP 604 `X | Y` annotations import `from __future__ import annotations`."""
+    errors: list[str] = []
+    skip = {".git", "__pycache__", ".scratch", "skills-reviews", "node_modules"}
+    for path in sorted(root.rglob("*.py")):
+        if any(part in skip for part in path.parts):
+            continue
+        try:
+            src = path.read_text(encoding="utf-8")
+            tree = ast.parse(src, filename=str(path))
+        except (OSError, SyntaxError):
+            continue
+        has_future = any(
+            isinstance(n, ast.ImportFrom)
+            and n.module == "__future__"
+            and any(a.name == "annotations" for a in n.names)
+            for n in tree.body
+        )
+        if has_future:
+            continue
+        bad_lines: set[int] = set()
+        for node in ast.walk(tree):
+            for attr in ("annotation", "returns"):
+                ann = getattr(node, attr, None)
+                if ann is not None:
+                    for sub in ast.walk(ann):
+                        if isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.BitOr):
+                            bad_lines.add(getattr(sub, "lineno", 0))
+        if bad_lines:
+            rel = path.relative_to(root).as_posix()
+            lines_str = ", ".join(str(x) for x in sorted(bad_lines))
+            errors.append(
+                f"{rel}: PEP 604 `X | Y` type annotation at line(s) {lines_str} without "
+                "`from __future__ import annotations` (breaks Python 3.9)"
+            )
+    return errors
 
 
 def check_hooks(root: Path) -> list[str]:
@@ -421,6 +497,12 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
 
     # 6. Plugin hooks validation (when hooks/hooks.json is present)
     errors.extend(check_hooks(root))
+
+    # 7. Preventive Hermes plugin-guard regression check
+    errors.extend(check_hermes_guard_patterns(root))
+
+    # 8. Preventive Python 3.9 type-annotation compatibility check
+    errors.extend(check_py39_annotations(root))
 
     return errors
 

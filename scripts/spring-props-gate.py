@@ -626,19 +626,83 @@ def _load_boot_jars_cached(ver: str, jars: list[str], idx: MetadataIndex) -> Non
         pass
 
 
-def _find_boot_jars(ver: str) -> tuple[str, list[str]]:
-    home = Path.home()
-    m2_boot = home / ".m2" / "repository" / "org" / "springframework" / "boot"
-    gradle_boot = home / ".gradle" / "caches" / "modules-2" / "files-2.1" / "org.springframework.boot"
+def _resolve_maven_repo(repo_root: Path | None = None) -> Path:
+    env_repo = os.environ.get("MAVEN_REPO_LOCAL", "").strip()
+    if env_repo:
+        return Path(env_repo).expanduser()
+    # Check .mvn/maven.config for -Dmaven.repo.local=...
+    if repo_root is not None:
+        mvn_cfg = repo_root / ".mvn" / "maven.config"
+        if mvn_cfg.is_file():
+            try:
+                cfg_text = mvn_cfg.read_text(encoding="utf-8", errors="ignore")
+                m = re.search(r"-Dmaven\.repo\.local=(\S+)", cfg_text)
+                if m:
+                    return Path(m.group(1).strip("\"'")).expanduser()
+            except OSError:
+                pass
+    # Check ~/.m2/settings.xml for <localRepository>...</localRepository>
+    settings = Path.home() / ".m2" / "settings.xml"
+    if settings.is_file():
+        try:
+            txt = settings.read_text(encoding="utf-8", errors="ignore")
+            m = re.search(r"<localRepository>\s*([^<]+?)\s*</localRepository>", txt)
+            if m:
+                return Path(m.group(1).strip()).expanduser()
+        except OSError:
+            pass
+    return Path.home() / ".m2" / "repository"
 
-    def _jars_for(v: str) -> list[str]:
-        m2_jars = sorted(glob.glob(str(m2_boot / "*" / v / f"*-{v}.jar")))
+
+def _resolve_gradle_cache() -> Path:
+    gradle_home = os.environ.get("GRADLE_USER_HOME", "").strip()
+    base = Path(gradle_home).expanduser() if gradle_home else (Path.home() / ".gradle")
+    return base / "caches" / "modules-2" / "files-2.1"
+
+
+def _eval_maven_local_repo(repo_root: Path) -> Path | None:
+    if not (repo_root / "pom.xml").is_file():
+        return None
+    mvn = str(repo_root / "mvnw") if (repo_root / "mvnw").is_file() else "mvn"
+    try:
+        proc = subprocess.run(
+            [mvn, "help:evaluate", "-Dexpression=settings.localRepository", "-q", "-DforceStdout"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if proc.returncode == 0:
+            val = proc.stdout.strip().splitlines()[-1].strip() if proc.stdout.strip() else ""
+            if val and Path(val).is_dir():
+                return Path(val)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def _find_boot_jars(ver: str, repo_root: Path | None = None) -> tuple[str, list[str]]:
+    m2_repo = _resolve_maven_repo(repo_root)
+    m2_boot = m2_repo / "org" / "springframework" / "boot"
+    gradle_boot = _resolve_gradle_cache() / "org.springframework.boot"
+
+    def _jars_for(v: str, m2_b: Path = m2_boot) -> list[str]:
+        m2_jars = sorted(glob.glob(str(m2_b / "*" / v / f"*-{v}.jar")))
         gr_jars = sorted(glob.glob(str(gradle_boot / "*" / v / "*" / "*.jar")))
         return m2_jars + gr_jars
 
     jars = _jars_for(ver)
     if jars:
         return ver, jars
+
+    # Fallback: ask Maven if a corporate settings/profile overrides localRepository
+    if repo_root is not None and not m2_boot.is_dir():
+        eval_repo = _eval_maven_local_repo(repo_root)
+        if eval_repo and eval_repo != m2_repo:
+            m2_boot = eval_repo / "org" / "springframework" / "boot"
+            jars = _jars_for(ver, m2_boot)
+            if jars:
+                return ver, jars
 
     # Fall back to highest cached same-major.minor Boot version (e.g. 4.0.6 -> 4.0.2)
     mm = re.match(r"^(\d+\.\d+)\.", ver)
@@ -652,7 +716,7 @@ def _find_boot_jars(ver: str) -> tuple[str, list[str]]:
                 if child.is_dir() and child.name.startswith(prefix):
                     cached_vers.add(child.name)
     for cand in sorted(cached_vers, key=_version_tuple, reverse=True):
-        cand_jars = _jars_for(cand)
+        cand_jars = _jars_for(cand, m2_boot)
         if cand_jars:
             return cand, cand_jars
     return ver, []
@@ -727,7 +791,7 @@ def discover_metadata(
         # 2. Resolved Spring Boot JARs for pinned version in ~/.m2 and ~/.gradle (disk-cached per Boot version)
         ver = boot_version or detect_spring_boot_version(repo_root, target_files=target_files)
         if ver:
-            meta_ver, jars = _find_boot_jars(ver)
+            meta_ver, jars = _find_boot_jars(ver, repo_root=repo_root)
             _load_boot_jars_cached(meta_ver, jars, idx)
 
     # 3. Lazy hook for repo's own @ConfigurationProperties / @ConditionalOnProperty declarations

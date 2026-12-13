@@ -167,5 +167,8 @@ if command -v ruby >/dev/null 2>&1; then
   echo "ok - actions/jvm-gates/action.yml YAML valid"
 fi
 
+echo "== 26. Unit tests: safety scripts (release-watch, monitor, pr-ci-watch, argo-manual-sync) =="
+./tests/test-safety-scripts.sh
+
 echo ""
 echo "ALL CHECKS PASSED"

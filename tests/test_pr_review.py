@@ -36,7 +36,7 @@ if args[:2] == ["api", "--paginate"]:
     print(json.dumps({
         "filename": "src/OrderService.kt",
         "status": "modified",
-        "patch": "@@ -10,3 +10,4 @@\\n context\\n-oldLine\\n+newLine1\\n+newLine2\\n contextEnd",
+        "patch": "@@ -10,3 +10,4 @@\\n context\\n-oldLine\\n+newLine1\\n+newLine2\\n contextEnd\\n@@ -40,2 +41,3 @@\\n ctx40\\n+added42\\n ctx41",
     }))
     sys.exit(0)
 print(f"unexpected gh args: {args}", file=sys.stderr)
@@ -107,7 +107,7 @@ class PrReviewTests(unittest.TestCase):
         )
         res = self._run_cli("post", "42", str(f), "--repo", "acme/demo", "--event", "COMMENT", "--dry-run")
         self.assertEqual(res.returncode, 1)
-        self.assertIn("outside hunks; valid: 10-13", res.stderr)
+        self.assertIn("outside hunks; valid: 10-13,41-43", res.stderr)
 
     def test_post_rejects_file_not_in_pr(self):
         f = self.tmp / "bad-file.json"
@@ -137,6 +137,55 @@ class PrReviewTests(unittest.TestCase):
         self.assertEqual(payload["commit_id"], "deadbeef1234567890")
         self.assertEqual(payload["event"], "REQUEST_CHANGES")
         self.assertEqual(payload["comments"][0]["side"], "RIGHT")
+
+    def test_post_rejects_missing_line_inverted_range_and_cross_hunk_range(self):
+        # Missing line
+        f1 = self.tmp / "missing-line.json"
+        f1.write_text(
+            json.dumps({"body": "Summary", "comments": [{"path": "src/OrderService.kt", "body": "no line"}]}),
+            encoding="utf-8",
+        )
+        r1 = self._run_cli("post", "42", str(f1), "--repo", "acme/demo", "--event", "COMMENT", "--dry-run")
+        self.assertEqual(r1.returncode, 1)
+        self.assertIn("missing integer `line`", r1.stderr)
+
+        # start_line >= line
+        f2 = self.tmp / "inverted.json"
+        f2.write_text(
+            json.dumps({
+                "body": "Summary",
+                "comments": [{"path": "src/OrderService.kt", "start_line": 12, "line": 11, "body": "bad order"}],
+            }),
+            encoding="utf-8",
+        )
+        r2 = self._run_cli("post", "42", str(f2), "--repo", "acme/demo", "--event", "COMMENT", "--dry-run")
+        self.assertEqual(r2.returncode, 1)
+        self.assertIn("must be strictly less than line", r2.stderr)
+
+        # start_line in hunk 1, line in hunk 2
+        f3 = self.tmp / "cross-hunk.json"
+        f3.write_text(
+            json.dumps({
+                "body": "Summary",
+                "comments": [{"path": "src/OrderService.kt", "start_line": 11, "line": 42, "body": "cross hunk"}],
+            }),
+            encoding="utf-8",
+        )
+        r3 = self._run_cli("post", "42", str(f3), "--repo", "acme/demo", "--event", "COMMENT", "--dry-run")
+        self.assertEqual(r3.returncode, 1)
+        self.assertIn("same diff hunk", r3.stderr)
+
+        # Valid multi-line range in one hunk succeeds
+        f4 = self.tmp / "ok-multi.json"
+        f4.write_text(
+            json.dumps({
+                "body": "Summary",
+                "comments": [{"path": "src/OrderService.kt", "start_line": 11, "line": 12, "body": "valid range"}],
+            }),
+            encoding="utf-8",
+        )
+        r4 = self._run_cli("post", "42", str(f4), "--repo", "acme/demo", "--event", "COMMENT", "--dry-run")
+        self.assertEqual(r4.returncode, 0, r4.stderr)
 
 
 if __name__ == "__main__":

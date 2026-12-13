@@ -40,7 +40,7 @@ Use when a specific evolving directory needs cross-session context not covered b
 
 1. **Confirm target folder** and read every markdown, config, and key source file in it in full.
 2. **Draft candidate bullets** grouped only by applicable sections (Purpose, Essential Files with `@relative/path.md` imports and `**Read when:**` triggers for heavy docs, Constraints, Conventions, Locked Decisions) and let the user react before writing.
-3. **Write `<folder>/AGENTS.md` and symlink `CLAUDE.md`:**
+3. **Folder docs (`{folder}/AGENTS.md` + `CLAUDE.md` symlink):**
    - Open with `Apply root AGENTS.md first, then this file.` when a parent `AGENTS.md` exists.
-   - Create symlink: `cd <folder> && ln -s AGENTS.md CLAUDE.md` and verify with `ls -la AGENTS.md CLAUDE.md`.
-4. **Verify & commit:** Run `maintain-agent-docs` (`wiki verify --repo <repo-root> --strict`, or audit manually if not installed). Ask before committing; stage only `<folder>/AGENTS.md` and `<folder>/CLAUDE.md`. Done when verification passes and symlink resolves cleanly.
+   - Create symlink: `cd {folder} && ln -s AGENTS.md CLAUDE.md` and verify with `ls -la AGENTS.md CLAUDE.md`.
+4. **Verify & commit:** Run `maintain-agent-docs` (`wiki verify --repo <repo-root> --strict`, or audit manually if not installed). Ask before committing; stage only `{folder}/AGENTS.md` and `{folder}/CLAUDE.md`. Done when verification passes and symlink resolves cleanly.
