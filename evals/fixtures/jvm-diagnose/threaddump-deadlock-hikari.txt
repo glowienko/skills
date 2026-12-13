@@ -1,0 +1,31 @@
+"http-nio-8080-exec-1" #31 daemon prio=5 tid=0x00007f01 nid=0x11 waiting for monitor entry
+   java.lang.Thread.State: BLOCKED (on object monitor)
+	at com.example.orders.InventoryLockService.reserve(InventoryLockService.java:42)
+	- waiting to lock <0x0000000712345678> (a java.lang.Object)
+	- locked <0x0000000787654321> (a java.lang.Object)
+	at com.example.orders.OrderController.checkout(OrderController.java:28)
+
+"http-nio-8080-exec-2" #32 daemon prio=5 tid=0x00007f02 nid=0x12 waiting for monitor entry
+   java.lang.Thread.State: BLOCKED (on object monitor)
+	at com.example.orders.PaymentLockService.charge(PaymentLockService.java:57)
+	- waiting to lock <0x0000000787654321> (a java.lang.Object)
+	- locked <0x0000000712345678> (a java.lang.Object)
+	at com.example.orders.PaymentController.pay(PaymentController.java:19)
+
+"http-nio-8080-exec-3" #33 daemon prio=5 tid=0x00007f03 nid=0x13 waiting on condition
+   java.lang.Thread.State: TIMED_WAITING (parking)
+	at jdk.internal.misc.Unsafe.park(Native Method)
+	- parking to wait for <0x0000000799999999> (a java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject)
+	at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:181)
+	at com.example.orders.OrderRepository.saveOrder(OrderRepository.java:74)
+
+"http-nio-8080-exec-4" #34 daemon prio=5 tid=0x00007f04 nid=0x14 waiting on condition
+   java.lang.Thread.State: TIMED_WAITING (parking)
+	at jdk.internal.misc.Unsafe.park(Native Method)
+	- parking to wait for <0x0000000799999999> (a java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject)
+	at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:181)
+	at com.example.orders.OrderRepository.saveOrder(OrderRepository.java:74)
+
+"main" #1 prio=5 tid=0x00007f00 nid=0x01 runnable
+   java.lang.Thread.State: RUNNABLE
+	at java.net.SocketInputStream.socketRead0(Native Method)

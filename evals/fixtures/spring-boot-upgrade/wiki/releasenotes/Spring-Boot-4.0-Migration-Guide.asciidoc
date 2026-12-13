@@ -1,0 +1,13 @@
+= Spring Boot 4.0 Migration Guide
+
+== Before You Start
+
+Before upgrading to Spring Boot 4.0, upgrade to the latest Spring Boot 3.5.z release first.
+
+== Features Removed
+
+Support for `spring-boot-starter-undertow` has been removed in Spring Boot 4.0; migrate to Tomcat or Jetty.
+
+== Module Dependencies
+
+Modular starters such as `spring-boot-starter-web` and `spring-boot-starter-data-jpa` were reorganized into dedicated modules.

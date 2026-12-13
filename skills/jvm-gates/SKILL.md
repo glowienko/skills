@@ -28,6 +28,8 @@ Run from the target repository root:
   - `scripts/verify-drift.sh --all` → `DRIFT: NONE|N/A|DETECTED`
   - `scripts/pin-diff.sh HEAD` → prints `FIXED_POINT=<sha>`
   - `python3 scripts/jvm-outline.py <dir> --max-lines 120` → compact class/annotation outline without loading full files
+  - `python3 scripts/security-scan.py [--deps] [--secrets] [--config] [--history] [--base REF]` → `SECURITY: <module> PASS|FAIL|SKIP (...)`
+  - `python3 scripts/dep-report.py [--root DIR] [--offline]` → `DEP-REPORT: <tool> | total: <N> | updates: <U> (...) | boot-crossing: yes|no`
 
 ## Exit codes
 

@@ -17,6 +17,10 @@ const KNOWN_GROUPS = {
     'jvm-implement',
     'jvm-review',
     'story-workflow',
+    'spring-boot-upgrade',
+    'upgrade-dependencies',
+    'security-audit',
+    'jvm-diagnose',
   ],
   verify: ['formal-verify', 'scaffold-architecture-tests'],
   harness: [

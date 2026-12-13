@@ -1,0 +1,21 @@
+{
+  "container_limit_mb": 512,
+  "max_ram_percentage": 85,
+  "metrics": {
+    "hikaricp.connections.active": { "measurements": [{ "statistic": "VALUE", "value": 10 }] },
+    "hikaricp.connections.max": { "measurements": [{ "statistic": "VALUE", "value": 10 }] },
+    "hikaricp.connections.pending": { "measurements": [{ "statistic": "VALUE", "value": 6 }] },
+    "jvm.gc.pause": {
+      "measurements": [
+        { "statistic": "COUNT", "value": 12 },
+        { "statistic": "MAX", "value": 0.72 }
+      ]
+    },
+    "jvm.memory.used": { "measurements": [{ "statistic": "VALUE", "value": 461373440 }] },
+    "jvm.memory.max": { "measurements": [{ "statistic": "VALUE", "value": 512000000 }] }
+  },
+  "http_uris": [
+    { "uri": "/api/orders/checkout", "count": 40, "max_ms": 4200.0, "total_time_ms": 84000.0 },
+    { "uri": "/api/health", "count": 200, "max_ms": 12.0, "total_time_ms": 800.0 }
+  ]
+}

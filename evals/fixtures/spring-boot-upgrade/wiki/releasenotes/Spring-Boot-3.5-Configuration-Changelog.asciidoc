@@ -1,0 +1,16 @@
+= Spring Boot 3.5 Configuration Changelog
+
+== Deprecated in 3.5.0
+
+[cols="1,1,1"]
+|===
+| Key | Replacement | Reason
+
+| `management.metrics.export.prometheus.enabled`
+| `management.prometheus.metrics.export.enabled`
+| Moved to dedicated prometheus namespace.
+
+| `spring.unused.legacy.flag`
+| `none`
+| No longer needed.
+|===

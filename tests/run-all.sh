@@ -19,6 +19,13 @@ python3 -B -m py_compile \
   skills/jvm-gates/scripts/jvm-invariant-gate.py \
   skills/jvm-gates/scripts/spring-props-gate.py \
   skills/jvm-gates/scripts/jvm-outline.py \
+  skills/jvm-gates/scripts/security-scan.py \
+  skills/jvm-gates/scripts/dep-report.py \
+  skills/spring-boot-upgrade/scripts/boot-upgrade-plan.py \
+  skills/jvm-diagnose/scripts/threads.py \
+  skills/jvm-diagnose/scripts/heap.py \
+  skills/jvm-diagnose/scripts/jfr.py \
+  skills/jvm-diagnose/scripts/metrics.py \
   skills/scaffold-architecture-tests/scripts/scaffold-arch-test.py \
   skills/jvm-review/scripts/pr-review.py \
   skills/agent-docs/scripts/wiki \
@@ -48,7 +55,10 @@ python3 -B -m py_compile \
   tests/test_pr_review.py \
   tests/test_wiki.py \
   tests/test_glow_catalog.py \
-  tests/test_glow_doctor.py
+  tests/test_glow_doctor.py \
+  tests/test_boot_upgrade_plan.py \
+  tests/test_security_scan.py \
+  tests/test_jvm_diagnose.py
 echo "ok - all Python scripts compile cleanly"
 
 echo "== 3. Node CLI syntax & JSON manifests =="
@@ -176,6 +186,9 @@ echo "== 26. Unit tests: safety scripts (release-watch, monitor, pr-ci-watch, ar
 
 echo "== 27. Unit tests: gate precision, api-surface & new mechanical checks =="
 python3 -B -m unittest -v tests/test_gate_precision.py tests/test_api_surface.py
+
+echo "== 28. Unit tests: boot-upgrade-plan, security-scan, dep-report & jvm-diagnose =="
+python3 -B -m unittest -v tests/test_boot_upgrade_plan.py tests/test_security_scan.py tests/test_jvm_diagnose.py
 
 echo ""
 echo "ALL CHECKS PASSED"
