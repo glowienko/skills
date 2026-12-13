@@ -1,0 +1,6 @@
+ num     #instances         #bytes  class name (module)
+-------------------------------------------------------
+   1:        12000        3145728  [B (java.base@21)
+   2:        51000       53477376  com.example.orders.OrderCacheEntry
+   3:         5000         524288  java.lang.String (java.base@21)
+Total        68000       57147392

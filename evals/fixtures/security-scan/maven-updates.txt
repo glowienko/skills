@@ -1,0 +1,4 @@
+[INFO] The following dependencies in Dependencies have newer versions:
+[INFO]   org.springframework.boot:spring-boot-starter-web ...... 3.5.0 -> 4.0.0
+[INFO]   com.fasterxml.jackson.core:jackson-databind ........... 2.17.1 -> 2.17.3
+[INFO]   io.github.resilience4j:resilience4j-spring-boot3 ...... 2.2.0 -> 2.3.0

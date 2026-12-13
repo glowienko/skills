@@ -1,6 +1,6 @@
 {
   "name": "glow",
-  "version": "0.9.4",
+  "version": "0.9.5",
   "description": "Deterministic agent skills, fresh-context adversarial subagents, and static/test gates for Kotlin/Spring Boot, GitHub workflows, SonarQube, and Kubernetes/Argo CD.",
   "author": {
     "name": "Patryk Głowienko",
@@ -28,6 +28,10 @@
     "./skills/jvm-gates",
     "./skills/jvm-implement",
     "./skills/jvm-review",
+    "./skills/spring-boot-upgrade",
+    "./skills/upgrade-dependencies",
+    "./skills/security-audit",
+    "./skills/jvm-diagnose",
     "./skills/formal-verify",
     "./skills/scaffold-architecture-tests",
     "./skills/harden-harness",

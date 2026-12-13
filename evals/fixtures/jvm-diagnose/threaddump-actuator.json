@@ -1,0 +1,24 @@
+{
+  "threads": [
+    {
+      "threadName": "worker-1",
+      "threadState": "BLOCKED",
+      "lockOwnerName": "worker-2",
+      "lockInfo": { "className": "java.lang.Object", "identityHashCode": 111 },
+      "lockedMonitors": [{ "className": "java.lang.Object", "identityHashCode": 222 }],
+      "stackTrace": [
+        { "className": "com.example.App", "methodName": "stepA", "fileName": "App.java", "lineNumber": 15 }
+      ]
+    },
+    {
+      "threadName": "worker-2",
+      "threadState": "BLOCKED",
+      "lockOwnerName": "worker-1",
+      "lockInfo": { "className": "java.lang.Object", "identityHashCode": 222 },
+      "lockedMonitors": [{ "className": "java.lang.Object", "identityHashCode": 111 }],
+      "stackTrace": [
+        { "className": "com.example.App", "methodName": "stepB", "fileName": "App.java", "lineNumber": 29 }
+      ]
+    }
+  ]
+}

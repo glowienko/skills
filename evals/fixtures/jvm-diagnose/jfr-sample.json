@@ -1,0 +1,62 @@
+{
+  "recording": {
+    "events": [
+      {
+        "type": "jdk.ExecutionSample",
+        "values": {
+          "stackTrace": {
+            "frames": [
+              {
+                "method": { "type": { "name": "com/example/orders/PricingEngine" }, "name": "recalculate" },
+                "lineNumber": 118
+              }
+            ]
+          }
+        }
+      },
+      {
+        "type": "jdk.ExecutionSample",
+        "values": {
+          "stackTrace": {
+            "frames": [
+              {
+                "method": { "type": { "name": "com/example/orders/PricingEngine" }, "name": "recalculate" },
+                "lineNumber": 118
+              }
+            ]
+          }
+        }
+      },
+      {
+        "type": "jdk.ObjectAllocationInNewTLAB",
+        "values": {
+          "allocationSize": 4194304,
+          "objectClass": { "name": "com/example/orders/OrderDto" },
+          "stackTrace": {
+            "frames": [
+              {
+                "method": { "type": { "name": "com/example/orders/OrderMapper" }, "name": "toDto" },
+                "lineNumber": 34
+              }
+            ]
+          }
+        }
+      },
+      {
+        "type": "jdk.JavaMonitorEnter",
+        "values": {
+          "duration": "PT0.450S",
+          "monitorClass": { "name": "com/example/orders/InventoryLock" },
+          "stackTrace": {
+            "frames": [
+              {
+                "method": { "type": { "name": "com/example/orders/InventoryLockService" }, "name": "reserve" },
+                "lineNumber": 42
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

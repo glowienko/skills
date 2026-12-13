@@ -1,0 +1,5 @@
+= Spring Boot 4.0 Release Notes
+
+== Upgrading from Spring Boot 3.5
+
+Review Jackson 3 defaults and `spring-boot-starter-web` module changes.

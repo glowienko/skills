@@ -1,0 +1,16 @@
+{
+  "Results": [
+    {
+      "Target": "pom.xml",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2025-12345",
+          "PkgName": "org.apache.tomcat.embed:tomcat-embed-core",
+          "InstalledVersion": "10.1.30",
+          "FixedVersion": "10.1.35",
+          "Severity": "HIGH"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+= Spring Boot 4.0 Configuration Changelog
+
+== Default Changed in 4.0.0
+
+[cols="1,1,1"]
+|===
+| Key | Default in 3.5 | Default in 4.0
+
+| `server.shutdown`
+| `immediate`
+| `graceful`
+
+| `spring.threads.virtual.enabled`
+| `false`
+| `false`
+|===
+
+== Deprecated in 4.0.0
+
+[cols="1,1,1"]
+|===
+| Key | Replacement | Reason
+
+| `spring.jackson.date-format`
+| `spring.jackson.datetime.format`
+| Jackson 3 namespace alignment.
+|===
+
+== Removed in 4.0.0
+
+[cols="1,1"]
+|===
+| Key | Reason
+
+| `spring.mvc.throw-exception-if-no-handler-found`
+| Removed in Spring Framework 7; use ProblemDetail / PathPattern.
+
+| `spring.unused.removed.key`
+| Obsolete.
+|===

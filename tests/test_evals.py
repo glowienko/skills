@@ -33,9 +33,9 @@ class DatasetSchemaTests(unittest.TestCase):
         errors = run_evals.validate_datasets(REPO_ROOT)
         self.assertEqual(errors, [], f"Unexpected dataset schema errors: {errors}")
 
-    def test_live_catalog_covers_all_16_skills_and_invocation_flags(self):
+    def test_live_catalog_covers_all_20_skills_and_invocation_flags(self):
         catalog = run_evals.load_skill_catalog(REPO_ROOT)
-        self.assertEqual(len(catalog), 16)
+        self.assertEqual(len(catalog), 20)
         by_name = {s.name: s for s in catalog}
         # Verify disable-model-invocation frontmatter is parsed accurately
         self.assertFalse(by_name["k8s-kubectl"].disable_model_invocation)
@@ -44,15 +44,19 @@ class DatasetSchemaTests(unittest.TestCase):
         self.assertFalse(by_name["agent-docs"].disable_model_invocation)
         self.assertFalse(by_name["jvm-review"].disable_model_invocation)
         self.assertFalse(by_name["jvm-gates"].disable_model_invocation)
+        self.assertFalse(by_name["security-audit"].disable_model_invocation)
+        self.assertFalse(by_name["jvm-diagnose"].disable_model_invocation)
         self.assertTrue(by_name["gh-release-workflow"].disable_model_invocation)
         self.assertTrue(by_name["jvm-implement"].disable_model_invocation)
         self.assertTrue(by_name["setup-glow"].disable_model_invocation)
+        self.assertTrue(by_name["spring-boot-upgrade"].disable_model_invocation)
+        self.assertTrue(by_name["upgrade-dependencies"].disable_model_invocation)
 
     def test_routing_train_holdout_split_is_disjoint_70_30_and_covers_siblings(self):
         train = run_evals.load_routing_cases(REPO_ROOT, "train")
         holdout = run_evals.load_routing_cases(REPO_ROOT, "holdout")
-        self.assertEqual(len(train), 36)
-        self.assertEqual(len(holdout), 15)
+        self.assertEqual(len(train), 44)
+        self.assertEqual(len(holdout), 19)
         self.assertAlmostEqual(len(train) / (len(train) + len(holdout)), 0.70, delta=0.02)
 
         train_ids = {c["id"] for c in train}
@@ -232,7 +236,7 @@ class CliEndToEndTests(unittest.TestCase):
             self.assertTrue(out_file.is_file())
             data = json.loads(out_file.read_text(encoding="utf-8"))
             self.assertEqual(data["schema_version"], 1)
-            self.assertEqual(data["catalog"]["skill_count"], 16)
+            self.assertEqual(data["catalog"]["skill_count"], 20)
             self.assertEqual(data["summary"]["overall"]["pass@k"], 1.0)
             self.assertEqual(data["summary"]["overall"]["pass^k"], 1.0)
             self.assertEqual(data["summary"]["routing"]["precision"], 1.0)
