@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-OUTLINE = REPO_ROOT / "scripts" / "jvm-outline.py"
+OUTLINE = REPO_ROOT / "skills" / "jvm-gates" / "scripts" / "jvm-outline.py"
 
 
 class JvmOutlineTests(unittest.TestCase):

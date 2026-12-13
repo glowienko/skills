@@ -1,28 +1,42 @@
 ---
 name: story-workflow
-description: Takes one issue or story in a Java/Kotlin Spring Boot repo from key to verified non-production deployment by chaining the implementation, review, PR, and Kubernetes verification skills. Use when the user says "implement story", "pick up ISSUE-KEY", or "build, commit and push". Not for pure Q&A or small one-off edits without a ticket.
+description: Drives one issue or story in a Java/Kotlin Spring Boot repo from key to verified non-production deployment by chaining implementation, review, PR publish, CI watch, and Kubernetes verification with explicit human gates. Use when the user says "implement story", "pick up ISSUE-KEY", or "build, commit and push". Not for pure Q&A or small one-off edits without a ticket.
 disable-model-invocation: true
+argument-hint: <ISSUE-KEY or story summary>
 ---
 
-# Story workflow
+# Story Workflow
 
-The conductor for delivering one issue end to end. Each stage hands off to the skill that owns it; this file holds only the order and the **gates** (points where the user decides).
+Conductor for delivering one issue end to end. Each stage hands off to the skill that owns it; this file holds the order and human gates.
 
-**Mode** is fixed in stage 1 and decides the push gate:
-- _review_ (default): the user reviews locally before anything leaves the machine.
-- _autopush_: the user's opening message said "build, commit and push" or asked to open a PR. The push gate passes automatically.
+## Checklist
+
+```markdown
+- [ ] 1. Intake (key, spec, repo, mode: review | autopush)
+- [ ] 2. Branch (`feature/<KEY>-<short-name>`)
+- [ ] 3. Implement (read `../jvm-implement/SKILL.md`)
+- [ ] 4. Review (`jvm-review` if commits changed after Step 7)
+- [ ] 5. Push gate (wait in review mode; proceed in autopush)
+- [ ] 6. PR (`pr-publish`)
+- [ ] 7. CI & Deploy (`pr-ci-watch.sh` + `argocd-inspect` if deployed)
+- [ ] 8. Verify (`k8s-kubectl` pod, logs, and behavior proof)
+```
+
+**Mode** is fixed in Stage 1 and governs the push gate:
+- *review* (default): the user reviews locally before anything leaves the machine.
+- *autopush*: the user's opening message explicitly asked to push or open a PR.
 
 ## Stages
 
-1. **Intake.** Confirm the issue key, story/spec summary, and target repository. Read the repository's `AGENTS.md`/`CLAUDE.md` for local conventions. Done when all three are known and the mode is stated back in one line.
-2. **Branch.** `git fetch origin`, then `git switch -c feature/<KEY>-<short-name> origin/<default>`. Done when `git status` shows the new branch, clean.
-3. **Implement.** Follow the `jvm-implement` skill (read its `SKILL.md` directly if model-invocation is disabled) with the story as its spec. Work test-first and collect real test result blocks. Commit each green slice as you go (`<KEY> <what>`). Done when its hand-off criteria hold and `git status` shows no tracked changes.
-4. **Review.** If Stage 3 (`jvm-implement` Step 7) left unresolved BLOCKERs in `Open decisions`, stop and surface them to the user before proceeding. If Step 7 completed on the final committed diff with zero unresolved BLOCKERs, carry its triage ledger forward and proceed. Otherwise (commits changed after Step 7, or the user requested a separate/PR review), run `jvm-review` against `origin/<default>`, fix BLOCKERs, and commit. Done when zero unresolved BLOCKERs remain.
-5. **Push gate.** _review_ mode: show `git log --oneline origin/<default>..HEAD` plus `git diff --stat origin/<default>...HEAD`, give the review command `git diff origin/<default>...HEAD`, and wait for "push" or a PR request. _autopush_: continue.
-6. **PR.** Run the `pr-publish` skill. Done when it prints the PR URL.
-7. **CI & Deploy (when requested or repo deploys PRs).** Watch CI deterministically with `pr-publish` (`pr-ci-watch.sh <pr-url>`) until `CI: PASS` (exit `0`). If the repo deploys PRs to a staging/non-prod cluster, trigger the deploy workflow and wait for Argo CD (`argocd-inspect`) to report Synced + Healthy.
-8. **Verify (when deployed).** Prove the behaviour on the target cluster with `k8s-kubectl`: pod running the expected image tag, startup logs free of errors, and the changed endpoint or consumer exercised with real output quoted. Done when the proof is shown.
+1. **Intake.** Confirm the issue key, story/spec summary, and target repository. Read the repo's `AGENTS.md`/`CLAUDE.md` for local conventions. Done when all three are known and the mode is stated in one line.
+2. **Branch.** Run `git fetch origin`, then `git switch -c feature/<KEY>-<short-name> origin/<default>`. Done when `git status` shows the clean feature branch.
+3. **Implement.** Read `../jvm-implement/SKILL.md` and follow it with the story as its spec (its Step 1 Goal Checkpoint handles plan refinement automatically). Commit each green slice as `<KEY> <what>`. Done when its hand-off criteria hold and `git status` shows no tracked changes.
+4. **Review.** If Stage 3 left unresolved BLOCKERs in `Open decisions`, stop and surface them to the user. If Step 7 completed on the final committed diff with zero unresolved BLOCKERs, carry its triage ledger forward and proceed. Otherwise (commits changed after Step 7, or the user requested a separate/PR review), invoke `jvm-review` against `origin/<default>`, fix BLOCKERs, and commit. Done when zero unresolved BLOCKERs remain.
+5. **Push gate.** *review* mode: show `git log --oneline origin/<default>..HEAD` plus `git diff --stat origin/<default>...HEAD`, print `git diff origin/<default>...HEAD`, and wait for explicit user approval to push. *autopush*: proceed.
+6. **PR.** Invoke `pr-publish`. Done when it prints the PR URL.
+7. **CI & Deploy (when requested or repo deploys PRs).** Watch CI in the background via `pr-publish` (`../pr-publish/scripts/pr-ci-watch.sh <pr-url>`) until `CI: PASS` (exit `0`). If the repo deploys PRs to a non-prod cluster, wait for `argocd-inspect` to report Synced + Healthy.
+8. **Verify (when deployed).** Prove live behavior with `k8s-kubectl`: pod running the release tag, startup logs free of unexplained `ERROR`s, and the changed endpoint or consumer exercised with verbatim output. Done when proof is shown.
 
 ## Hand-off
 
-Report the PR URL, deployed image tag (if applicable), and verbatim verification proof. If any stage cannot finish, stop there, report its output verbatim, and state the single action that unblocks it.
+Report the PR URL, deployed image tag (if applicable), and verbatim verification proof. If any stage fails, stop immediately, quote its output verbatim, and state the single unblocking action.

@@ -9,8 +9,8 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-INIT_SCRIPT = REPO_ROOT / "skills" / "setup-agent-docs" / "scripts" / "init-agent-repo.py"
-WIKI = REPO_ROOT / "skills" / "maintain-agent-docs" / "scripts" / "wiki"
+INIT_SCRIPT = REPO_ROOT / "skills" / "agent-docs" / "scripts" / "init-agent-repo.py"
+WIKI = REPO_ROOT / "skills" / "agent-docs" / "scripts" / "wiki"
 
 
 class InitAgentRepoTests(unittest.TestCase):

@@ -4,7 +4,7 @@ Use only when stateful MBT/DST cannot exhaustively cover interleavings (multi-no
 
 ## 1. TLC `-coverage 1` & Reachability Witnesses
 
-Run `<skill-dir>/scripts/tlc-to-mermaid.py <Spec.tla> [--cfg <Spec.cfg>] [--out <out.md>]`:
+Run `python3 scripts/tlc-to-mermaid.py <Spec.tla> [--cfg <Spec.cfg>] [--out <out.md>]`:
 - Passes `-coverage 1` by default and exits `1` with `TLC: VACUOUS (<action>: 0 hits)` if any declared action never fires (opt out only intentionally with `--allow-uncovered`).
 - **Prove happy-path reachability:** run a temporary negated witness invariant (e.g. `NotCommitted == state /= "COMMITTED"`) or `POSTCONDITION` so TLC proves terminal success states are reachable, not vacuously safe via deadlock.
 - **Keep state space small:** bound nodes/keys (`2..3`) and counters (`1..3`) in `.cfg` so checks finish in seconds.

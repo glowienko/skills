@@ -11,20 +11,21 @@ echo "ok - all shell scripts parse cleanly"
 
 echo "== 2. Python syntax (py_compile) =="
 python3 -B -m py_compile \
-  scripts/glow_boot.py \
-  scripts/glow_secrets.py \
-  scripts/static-gate.py \
-  scripts/test-proof.py \
-  scripts/jvm-invariant-gate.py \
-  scripts/spring-props-gate.py \
-  scripts/jvm-outline.py \
-  skills/create-service-verifier/scripts/scaffold-arch-test.py \
+  skills/jvm-gates/scripts/glow_boot.py \
+  skills/jvm-gates/scripts/glow_secrets.py \
+  skills/jvm-gates/scripts/api-surface.py \
+  skills/jvm-gates/scripts/static-gate.py \
+  skills/jvm-gates/scripts/test-proof.py \
+  skills/jvm-gates/scripts/jvm-invariant-gate.py \
+  skills/jvm-gates/scripts/spring-props-gate.py \
+  skills/jvm-gates/scripts/jvm-outline.py \
+  skills/scaffold-architecture-tests/scripts/scaffold-arch-test.py \
   skills/jvm-review/scripts/pr-review.py \
-  skills/maintain-agent-docs/scripts/wiki \
-  skills/setup-agent-docs/scripts/init-agent-repo.py \
+  skills/agent-docs/scripts/wiki \
+  skills/agent-docs/scripts/init-agent-repo.py \
   skills/formal-verify/scripts/tlc-to-mermaid.py \
-  skills/ask-glow/scripts/glow-catalog.py \
-  skills/ask-glow/scripts/glow-doctor.py \
+  skills/setup-glow/scripts/glow-doctor.py \
+  scripts/glow-catalog.py \
   hooks/post-edit-gate.py \
   hooks/pre-push-gate.py \
   evals/run-evals.py \
@@ -33,6 +34,7 @@ python3 -B -m py_compile \
   tests/lint-skills.py \
   tests/test_evals.py \
   tests/test_hooks.py \
+  tests/test_api_surface.py \
   tests/test_gate_precision.py \
   tests/test_static_gate.py \
   tests/test_test_proof.py \
@@ -52,7 +54,7 @@ echo "ok - all Python scripts compile cleanly"
 echo "== 3. Node CLI syntax & JSON manifests =="
 node --check bin/cli.mjs
 python3 - <<'PY'
-import json, pathlib, sys
+import json, pathlib
 
 root = pathlib.Path(".")
 for rel in ("package.json", "plugin.json", ".claude-plugin/marketplace.json", ".claude-plugin/plugin.json"):
@@ -63,7 +65,6 @@ root_plugin = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
 plugin = json.loads((root / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
 marketplace = json.loads((root / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
 assert root_plugin["name"] == plugin["name"] == marketplace["plugins"][0]["name"], "plugin names must match across manifests"
-# Manifest version parity is enforced once, by lint-skills.py (step 14).
 for s in plugin.get("skills", []):
     assert (root / s / "SKILL.md").is_file(), f"missing skill in plugin.json: {s}"
 for a in plugin.get("agents", []):
@@ -99,7 +100,7 @@ if command -v ruby >/dev/null 2>&1; then
 fi
 
 echo "== 4. Unit tests: fix-sonar =="
-./skills/fix-sonar/tests/test-skill.sh
+./tests/test-fix-sonar.sh
 
 echo "== 5. Unit tests: static-gate.py =="
 python3 -B -m unittest -v tests/test_static_gate.py
@@ -107,7 +108,7 @@ python3 -B -m unittest -v tests/test_static_gate.py
 echo "== 6. Unit tests: pr-review.py =="
 python3 -B -m unittest -v tests/test_pr_review.py
 
-echo "== 7. Unit tests: maintain-agent-docs (wiki) =="
+echo "== 7. Unit tests: agent-docs (wiki + list-adrs) =="
 python3 -B -m unittest -v tests/test_wiki.py
 
 echo "== 8. Unit tests: pr-publish.sh =="
@@ -160,7 +161,7 @@ echo "== 22. Unit tests: bump-version.sh =="
 echo "== 23. Unit tests: jvm-gates.sh =="
 ./tests/test-jvm-gates.sh
 
-echo "== 24. Unit tests: ask-glow (glow-catalog.py, glow-doctor.py) =="
+echo "== 24. Unit tests: setup-glow (glow-catalog.py, glow-doctor.py) =="
 python3 -B -m unittest -v tests/test_glow_catalog.py tests/test_glow_doctor.py
 
 echo "== 25. Unit tests: plugin hooks & reusable GitHub Action =="
@@ -173,8 +174,8 @@ fi
 echo "== 26. Unit tests: safety scripts (release-watch, monitor, pr-ci-watch, argo-manual-sync) =="
 ./tests/test-safety-scripts.sh
 
-echo "== 27. Unit tests: gate precision & new mechanical checks =="
-python3 -B -m unittest -v tests/test_gate_precision.py
+echo "== 27. Unit tests: gate precision, api-surface & new mechanical checks =="
+python3 -B -m unittest -v tests/test_gate_precision.py tests/test_api_surface.py
 
 echo ""
 echo "ALL CHECKS PASSED"

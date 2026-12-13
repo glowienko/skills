@@ -1,6 +1,6 @@
 ---
 name: plan-refiner
-description: Adversarial plan and ADR reviewer. Finds contract, migration, concurrency, and interface gaps against the actual repo before coding starts. Spawn after a grilling or planning session, or when asked to review a plan, check an ADR, or judge whether a design is complete.
+description: Adversarial plan and ADR reviewer that finds contract, migration, concurrency, and interface gaps against the actual repo before coding starts. Spawn from refine-plan or jvm-implement, or when the user asks for glow's plan review.
 disallowedTools: Edit, Write, NotebookEdit
 ---
 

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-GATE = REPO_ROOT / "scripts" / "jvm-invariant-gate.py"
+GATE = REPO_ROOT / "skills" / "jvm-gates" / "scripts" / "jvm-invariant-gate.py"
 
 
 class JvmInvariantGateTests(unittest.TestCase):

@@ -24,64 +24,65 @@ test('list prints all groups and subagents', () => {
     assert.equal(res.status, 0, res.stderr);
     assert.match(res.stdout, /\[jvm\]/);
     assert.match(res.stdout, /jvm-spring-backend/);
+    assert.match(res.stdout, /jvm-gates/);
     assert.match(res.stdout, /jvm-implement/);
     assert.match(res.stdout, /jvm-review/);
     assert.match(res.stdout, /jvm-reviewer\.md/);
     assert.match(res.stdout, /\[verify\]/);
     assert.match(res.stdout, /formal-verify/);
-    assert.match(res.stdout, /create-service-verifier/);
+    assert.match(res.stdout, /scaffold-architecture-tests/);
     assert.match(res.stdout, /\[harness\]/);
     assert.match(res.stdout, /refine-plan/);
-    assert.match(res.stdout, /ask-glow/);
+    assert.match(res.stdout, /setup-glow/);
     assert.match(res.stdout, /harden-harness/);
-    assert.match(res.stdout, /setup-agent-docs/);
-    assert.match(res.stdout, /maintain-agent-docs/);
+    assert.match(res.stdout, /agent-docs/);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
 
-test('install --group verify installs formal-verify (with tlc-to-mermaid), create-service-verifier, and shared scripts', () => {
+test('install --group verify installs formal-verify, scaffold-architecture-tests, and auto-includes jvm-gates', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-verify-'));
   try {
     const res = runCli(['install', '--group', 'verify', '--target', 'agents'], home);
     assert.equal(res.status, 0, res.stderr);
     assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'formal-verify', 'SKILL.md')));
     assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'formal-verify', 'scripts', 'tlc-to-mermaid.py')));
-    assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'create-service-verifier', 'SKILL.md')));
-    assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'create-service-verifier', 'scripts', 'scaffold-arch-test.py')));
-    assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'scripts', 'verify-drift.sh')));
+    assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'scaffold-architecture-tests', 'SKILL.md')));
+    assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'scaffold-architecture-tests', 'scripts', 'scaffold-arch-test.py')));
+    assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'jvm-gates', 'scripts', 'verify-drift.sh')));
+    assert.ok(!fs.existsSync(path.join(home, '.agents', 'skills', 'scripts')));
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
 
-test('install --group harness (and legacy alias --group think) installs harness skills and shared scripts', () => {
+test('install --group harness (and legacy alias --group think) installs harness skills and auto-includes jvm-gates', () => {
   for (const groupName of ['harness', 'think']) {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), `gs-cli-${groupName}-`));
     try {
       const res = runCli(['install', '--group', groupName, '--target', 'agents'], home);
       assert.equal(res.status, 0, res.stderr);
       assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'refine-plan', 'SKILL.md')));
-      assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'ask-glow', 'SKILL.md')));
+      assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'setup-glow', 'SKILL.md')));
       assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'harden-harness', 'SKILL.md')));
-      assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'setup-agent-docs', 'SKILL.md')));
-      assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'maintain-agent-docs', 'SKILL.md')));
+      assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'agent-docs', 'SKILL.md')));
+      assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'jvm-gates', 'SKILL.md')));
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
   }
 });
 
-test('install --group jvm installs jvm-implement, jvm-review, shared scripts, and jvm-reviewer', () => {
+test('install --group jvm installs jvm-implement, jvm-review, jvm-gates, and jvm-reviewer', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-jvm-'));
   try {
     const res = runCli(['install', '--group', 'jvm', '--target', 'agents,claude'], home);
     assert.equal(res.status, 0, res.stderr);
     assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'jvm-implement', 'SKILL.md')));
     assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'jvm-review', 'SKILL.md')));
-    assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'scripts', 'test-proof.py')));
-    assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'scripts', 'jvm-invariant-gate.py')));
+    assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'jvm-gates', 'scripts', 'test-proof.py')));
+    assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'jvm-gates', 'scripts', 'jvm-invariant-gate.py')));
     assert.ok(fs.existsSync(path.join(home, '.claude', 'agents', 'jvm-reviewer.md')));
     assert.ok(!fs.existsSync(path.join(home, '.agents', 'skills', 'k8s-kubectl')));
   } finally {
@@ -89,33 +90,33 @@ test('install --group jvm installs jvm-implement, jvm-review, shared scripts, an
   }
 });
 
-test('install --skills jvm-implement installs shared scripts and jvm-reviewer subagent', () => {
+test('install --skills jvm-implement auto-includes jvm-gates and installs jvm-reviewer subagent', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-impl-'));
   try {
     const res = runCli(['install', '--skills', 'jvm-implement', '--target', 'claude'], home);
     assert.equal(res.status, 0, res.stderr);
     assert.ok(fs.existsSync(path.join(home, '.claude', 'skills', 'jvm-implement', 'SKILL.md')));
-    assert.ok(fs.existsSync(path.join(home, '.claude', 'skills', 'scripts', 'test-proof.py')));
+    assert.ok(fs.existsSync(path.join(home, '.claude', 'skills', 'jvm-gates', 'scripts', 'test-proof.py')));
     assert.ok(fs.existsSync(path.join(home, '.claude', 'agents', 'jvm-reviewer.md')));
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
 
-test('install --skills formal-verify installs shared scripts without subagents', () => {
+test('install --skills formal-verify auto-includes jvm-gates without subagents', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-fv-'));
   try {
     const res = runCli(['install', '--skills', 'formal-verify', '--target', 'claude'], home);
     assert.equal(res.status, 0, res.stderr);
     assert.ok(fs.existsSync(path.join(home, '.claude', 'skills', 'formal-verify', 'SKILL.md')));
-    assert.ok(fs.existsSync(path.join(home, '.claude', 'skills', 'scripts', 'verify-drift.sh')));
+    assert.ok(fs.existsSync(path.join(home, '.claude', 'skills', 'jvm-gates', 'scripts', 'verify-drift.sh')));
     assert.ok(!fs.existsSync(path.join(home, '.claude', 'agents', 'jvm-reviewer.md')));
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
 
-test('install --all copies skills, shared scripts, and subagents, then uninstalls cleanly', () => {
+test('install --all copies skills and subagents, then uninstalls cleanly', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-install-'));
   try {
     const res = runCli(['install', '--all', '--target', 'agents,claude'], home);
@@ -124,7 +125,7 @@ test('install --all copies skills, shared scripts, and subagents, then uninstall
     assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'jvm-implement', 'SKILL.md')));
     assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'jvm-review', 'SKILL.md')));
     assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'jvm-spring-backend', 'SKILL.md')));
-    assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'scripts', 'static-gate.py')));
+    assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'jvm-gates', 'scripts', 'static-gate.py')));
     assert.ok(fs.existsSync(path.join(home, '.claude', 'skills', 'fix-sonar', 'SKILL.md')));
     assert.ok(fs.existsSync(path.join(home, '.claude', 'agents', 'jvm-reviewer.md')));
     assert.ok(fs.existsSync(path.join(home, '.claude', 'agents', 'plan-refiner.md')));
@@ -137,7 +138,7 @@ test('install --all copies skills, shared scripts, and subagents, then uninstall
     const un = runCli(['uninstall', '--target', 'agents,claude'], home);
     assert.equal(un.status, 0, un.stderr);
     assert.ok(!fs.existsSync(path.join(home, '.agents', 'skills', 'jvm-implement')));
-    assert.ok(!fs.existsSync(path.join(home, '.agents', 'skills', 'scripts')));
+    assert.ok(!fs.existsSync(path.join(home, '.agents', 'skills', 'jvm-gates')));
     assert.ok(!fs.existsSync(path.join(home, '.claude', 'agents', 'jvm-reviewer.md')));
     assert.ok(fs.existsSync(path.join(userSkill, 'SKILL.md')));
   } finally {
@@ -152,7 +153,7 @@ test('install --group jvm --symlink creates symlinks', () => {
     assert.equal(res.status, 0, res.stderr);
     const linkPath = path.join(home, '.agents', 'skills', 'jvm-implement');
     assert.ok(fs.lstatSync(linkPath).isSymbolicLink());
-    assert.ok(fs.lstatSync(path.join(home, '.agents', 'skills', 'scripts')).isSymbolicLink());
+    assert.ok(fs.lstatSync(path.join(home, '.agents', 'skills', 'jvm-gates')).isSymbolicLink());
     assert.ok(!fs.existsSync(path.join(home, '.agents', 'skills', 'k8s-kubectl')));
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
@@ -171,13 +172,13 @@ test('install --dry-run does not create files', () => {
   }
 });
 
-test('install --target copilot installs skills, shared scripts, and read-only .agent.md files, then uninstalls cleanly', () => {
+test('install --target copilot installs skills, jvm-gates, and read-only .agent.md files, then uninstalls cleanly', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-copilot-'));
   try {
     const res = runCli(['install', '--group', 'jvm,harness', '--target', 'copilot'], home);
     assert.equal(res.status, 0, res.stderr);
     assert.ok(fs.existsSync(path.join(home, '.copilot', 'skills', 'jvm-implement', 'SKILL.md')));
-    assert.ok(fs.existsSync(path.join(home, '.copilot', 'skills', 'scripts', 'jvm-gates.sh')));
+    assert.ok(fs.existsSync(path.join(home, '.copilot', 'skills', 'jvm-gates', 'scripts', 'jvm-gates.sh')));
 
     const reviewerPath = path.join(home, '.copilot', 'agents', 'jvm-reviewer.agent.md');
     const refinerPath = path.join(home, '.copilot', 'agents', 'plan-refiner.agent.md');

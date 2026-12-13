@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = REPO_ROOT / "skills" / "ask-glow" / "scripts" / "glow-catalog.py"
+SCRIPT = REPO_ROOT / "scripts" / "glow-catalog.py"
 INDEX_LINE_RE = re.compile(r"^[a-z0-9-]+ \[(?:manual|auto)\] \| .* \| .+$")
 
 
@@ -304,7 +304,7 @@ class GlowCatalogTests(unittest.TestCase):
         for line in lines:
             self.assertRegex(line, INDEX_LINE_RE)
         self.assertEqual(sorted(line.split(" ", 1)[0] for line in lines), expected)
-        self.assertTrue(any(line.startswith("ask-glow [manual]") for line in lines))
+        self.assertTrue(any(line.startswith("setup-glow [manual]") for line in lines))
 
         one = self._run("--skills-dir", str(live_skills), "--skill", "formal-verify")
         self.assertEqual(one.returncode, 0, one.stdout + one.stderr)

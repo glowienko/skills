@@ -394,7 +394,7 @@ def grade_sandbox_workspace(
             )
 
     if checks.get("run_jvm_invariant_gate"):
-        gate_script = root / "scripts" / "jvm-invariant-gate.py"
+        gate_script = root / "skills" / "jvm-gates" / "scripts" / "jvm-invariant-gate.py"
         proc = subprocess.run(
             [sys.executable, str(gate_script), "--base", base_sha],
             cwd=str(tmpdir),
@@ -412,7 +412,7 @@ def grade_sandbox_workspace(
         )
 
     if checks.get("run_spring_props_gate"):
-        gate_script = root / "scripts" / "spring-props-gate.py"
+        gate_script = root / "skills" / "jvm-gates" / "scripts" / "spring-props-gate.py"
         cmd = [sys.executable, str(gate_script), "--base", base_sha, "--strict"]
         meta_rel = checks.get("spring_props_metadata")
         if meta_rel:
@@ -434,7 +434,7 @@ def grade_sandbox_workspace(
         )
 
     if checks.get("run_wiki_verify"):
-        wiki_script = root / "skills" / "maintain-agent-docs" / "scripts" / "wiki"
+        wiki_script = root / "skills" / "agent-docs" / "scripts" / "wiki"
         proc = subprocess.run(
             [sys.executable, str(wiki_script), "verify", "--repo", str(tmpdir), "--strict"],
             cwd=str(tmpdir),
@@ -489,7 +489,7 @@ def grade_sandbox_workspace(
             mvn_out[-300:] if mvn_proc.returncode != 0 else None,
         )
         if mvn_proc.returncode == 0:
-            proof_script = root / "scripts" / "test-proof.py"
+            proof_script = root / "skills" / "jvm-gates" / "scripts" / "test-proof.py"
             proof_proc = subprocess.run(
                 [sys.executable, str(proof_script)],
                 cwd=str(tmpdir),
@@ -551,7 +551,7 @@ def build_sandbox_prompts(
 
     scripts_dir = root / "scripts"
     skill_dir = target_path.parent
-    wiki_script = root / "skills" / "maintain-agent-docs" / "scripts" / "wiki"
+    wiki_script = root / "skills" / "agent-docs" / "scripts" / "wiki"
     system_prompt = (
         f"{body.strip()}\n\n"
         "Sandbox environment paths (local checkout):\n"

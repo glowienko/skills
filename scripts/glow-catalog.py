@@ -174,7 +174,7 @@ def resolve_skills_dir(explicit: str | None) -> Path:
         return path.resolve()
 
     here = Path(__file__).resolve().parent
-    candidates = [here.parent.parent]  # <skills-root>/<skill>/scripts/glow-catalog.py
+    candidates = [here.parent / "skills", here.parent.parent]  # repo scripts/ or <skills-root>/<skill>/scripts/
     candidates.extend(here.parents)  # odd nestings: any ancestor holding sibling skills
     candidates.extend([Path.cwd() / "skills", Path.cwd()])
     for candidate in candidates:

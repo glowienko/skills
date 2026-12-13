@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic unit tests for skills/ask-glow/scripts/glow-doctor.py (fake PATH, no real tools)."""
+"""Deterministic unit tests for skills/setup-glow/scripts/glow-doctor.py (fake PATH, no real tools)."""
 from __future__ import annotations
 
 import os
@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = REPO_ROOT / "skills" / "ask-glow" / "scripts" / "glow-doctor.py"
+SCRIPT = REPO_ROOT / "skills" / "setup-glow" / "scripts" / "glow-doctor.py"
 CORE_TOOLS = ("git", "gh", "jq", "python3")
 
 
@@ -39,21 +39,25 @@ class GlowDoctorTests(unittest.TestCase):
             [sys.executable, str(SCRIPT), *args],
             capture_output=True,
             text=True,
-            env={"PATH": str(self.bin), **(env or {})},
+            env={"PATH": str(self.bin), "HOME": str(self.tmp), **(env or {})},
         )
+
+    @staticmethod
+    def _tool_lines(stdout: str) -> list[str]:
+        return [ln for ln in stdout.splitlines() if ln.startswith(("stacks:", "missing:"))]
 
     def test_all_core_tools_present_reports_nothing_missing(self):
         self._stub(*CORE_TOOLS)
         res = self._run("--repo", str(self.repo))
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertEqual(res.stdout.splitlines(), ["stacks: core (detected)", "missing: none"])
+        self.assertEqual(self._tool_lines(res.stdout), ["stacks: core (detected)", "missing: none"])
 
     def test_missing_required_tool_reports_only_that_tool(self):
         self._stub("git", "jq", "python3")
         res = self._run("--repo", str(self.repo), "--platform", "darwin")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(
-            res.stdout.splitlines(),
+            self._tool_lines(res.stdout),
             ["stacks: core (detected)", "missing: gh (core, required) -> brew install gh"],
         )
 
@@ -73,9 +77,10 @@ class GlowDoctorTests(unittest.TestCase):
 
         res = self._run("--repo", str(self.repo), "--platform", "darwin")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertEqual(res.stdout.splitlines()[0], "stacks: core, kotlin (detected)")
+        tool_lines = self._tool_lines(res.stdout)
+        self.assertEqual(tool_lines[0], "stacks: core, kotlin (detected)")
         self.assertEqual(
-            res.stdout.splitlines()[1:],
+            tool_lines[1:],
             [
                 "missing: detekt (kotlin, optional) -> brew install detekt",
                 "missing: ktlint (kotlin, optional) -> brew install ktlint",
@@ -90,7 +95,7 @@ class GlowDoctorTests(unittest.TestCase):
             (noisy_dir / "Generated.kt").write_text("class Generated\n", encoding="utf-8")
 
         res = self._run("--repo", str(self.repo))
-        self.assertEqual(res.stdout.splitlines(), ["stacks: core (detected)", "missing: none"])
+        self.assertEqual(self._tool_lines(res.stdout), ["stacks: core (detected)", "missing: none"])
 
     def test_sources_beyond_the_depth_cap_are_ignored(self):
         self._stub(*CORE_TOOLS)
@@ -99,7 +104,7 @@ class GlowDoctorTests(unittest.TestCase):
         (deep / "Deep.kt").write_text("class Deep\n", encoding="utf-8")
 
         res = self._run("--repo", str(self.repo))
-        self.assertEqual(res.stdout.splitlines(), ["stacks: core (detected)", "missing: none"])
+        self.assertEqual(self._tool_lines(res.stdout), ["stacks: core (detected)", "missing: none"])
 
     def test_requested_stack_overrides_detection(self):
         self._stub(*CORE_TOOLS)
@@ -107,7 +112,7 @@ class GlowDoctorTests(unittest.TestCase):
 
         res = self._run("--repo", str(self.repo), "--stack", "k8s", "--platform", "darwin")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        lines = res.stdout.splitlines()
+        lines = self._tool_lines(res.stdout)
         self.assertEqual(lines[0], "stacks: core, k8s (requested)")
         self.assertEqual(
             lines[1:],
@@ -136,7 +141,7 @@ class GlowDoctorTests(unittest.TestCase):
         self.assertIn("missing: tlc (formal, optional)", without.stdout)
 
         with_env = self._run("--repo", str(self.repo), env={"TLC_CMD": "/opt/tlc"})
-        self.assertEqual(with_env.stdout.splitlines(), ["stacks: core, formal (detected)", "missing: none"])
+        self.assertEqual(self._tool_lines(with_env.stdout), ["stacks: core, formal (detected)", "missing: none"])
 
         blank_env = self._run("--repo", str(self.repo), env={"TLC_CMD": "   "})
         self.assertIn("missing: tlc (formal, optional)", blank_env.stdout)
@@ -151,6 +156,33 @@ class GlowDoctorTests(unittest.TestCase):
         res = self._run("--repo", str(self.tmp / "nope"))
         self.assertEqual(res.returncode, 2)
         self.assertIn("repo directory not found", res.stderr)
+
+    def test_context7_detection_and_repo_readiness(self):
+        self._stub(*CORE_TOOLS)
+        empty = self._run("--repo", str(self.repo))
+        self.assertEqual(empty.returncode, 0, empty.stdout + empty.stderr)
+        self.assertIn("[!] context7 — not detected", empty.stdout)
+        self.assertIn("[!] AGENTS.md — missing — run /glow:agent-docs init", empty.stdout)
+        self.assertIn("Next: /glow:agent-docs init", empty.stdout)
+
+        # Configure Claude Context7 + AGENTS.md + JVM build + CI jvm-gates
+        (self.tmp / ".claude.json").write_text(
+            '{"mcpServers": {"context7": {"url": "https://mcp.context7.com/mcp"}}}',
+            encoding="utf-8",
+        )
+        (self.repo / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
+        (self.repo / "pom.xml").write_text("<project/>\n", encoding="utf-8")
+        wf_dir = self.repo / ".github" / "workflows"
+        wf_dir.mkdir(parents=True)
+        (wf_dir / "ci.yml").write_text("uses: glowienko/skills/actions/jvm-gates@v0.9.3\n", encoding="utf-8")
+
+        ready = self._run("--repo", str(self.repo))
+        self.assertEqual(ready.returncode, 0, ready.stdout + ready.stderr)
+        self.assertIn("[✓] context7 (claude)", ready.stdout)
+        self.assertIn("[✓] AGENTS.md — present", ready.stdout)
+        self.assertIn("[✓] JVM build — Maven/Gradle detected", ready.stdout)
+        self.assertIn("[✓] CI jvm-gates action — configured", ready.stdout)
+        self.assertIn("Next: /glow:jvm-implement <ticket>", ready.stdout)
 
     def test_script_is_stdlib_only(self):
         source = SCRIPT.read_text(encoding="utf-8")

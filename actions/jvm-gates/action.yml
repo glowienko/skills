@@ -39,7 +39,7 @@ runs:
     - name: Run JVM verification gates
       shell: bash
       env:
-        ACTION_SCRIPTS: ${{ github.action_path }}/../../scripts
+        ACTION_SCRIPTS: ${{ github.action_path }}/../../skills/jvm-gates/scripts
         INPUT_BASE_REF: ${{ inputs.base-ref }}
         GH_BASE_REF: ${{ github.base_ref }}
         GH_BASE_SHA: ${{ github.event.pull_request.base.sha }}

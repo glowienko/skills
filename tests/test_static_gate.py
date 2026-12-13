@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-STATIC_GATE = REPO_ROOT / "scripts" / "static-gate.py"
+STATIC_GATE = REPO_ROOT / "skills" / "jvm-gates" / "scripts" / "static-gate.py"
 
 
 def make_executable(path: Path, content: str) -> None:

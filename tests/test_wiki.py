@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-WIKI = REPO_ROOT / "skills" / "maintain-agent-docs" / "scripts" / "wiki"
+WIKI = REPO_ROOT / "skills" / "agent-docs" / "scripts" / "wiki"
 
 
 class WikiGapsTests(unittest.TestCase):
@@ -173,7 +173,7 @@ class WikiVerifyTests(unittest.TestCase):
         self.assertEqual(res.stdout.count("broken link 'docs/nope.md'"), 1)
 
     def test_list_adrs_does_not_hang_on_blank_status_to_eof(self):
-        list_adrs = REPO_ROOT / "skills" / "maintain-agent-docs" / "scripts" / "list-adrs.sh"
+        list_adrs = REPO_ROOT / "skills" / "agent-docs" / "scripts" / "list-adrs.sh"
         adr_dir = self.repo / "docs" / "adr"
         adr_dir.mkdir(parents=True, exist_ok=True)
         (adr_dir / "0001-template.md").write_text("# ADR Template\n\n## Status\n\n\n", encoding="utf-8")

@@ -9,7 +9,7 @@ import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = REPO_ROOT / "scripts" / "spring-props-gate.py"
+SCRIPT = REPO_ROOT / "skills" / "jvm-gates" / "scripts" / "spring-props-gate.py"
 
 SAMPLE_METADATA = {
     "groups": [

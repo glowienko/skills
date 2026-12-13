@@ -6,7 +6,7 @@ Evaluates LLM judgment across:
   1. Routing & disambiguation (evals/routing/train.jsonl, holdout.jsonl) using live
      skills/*/SKILL.md frontmatter (name, description, disable-model-invocation).
   2. Adversarial execution & sycophancy (evals/execution/cases.jsonl) for jvm-reviewer.
-  3. Existing skill-local contract compatibility (skills/fix-sonar/evals/cases.jsonl
+  3. Existing skill-local contract compatibility (evals/fix-sonar/cases.jsonl
      + expected-results.json).
 
 Usage:
@@ -297,7 +297,7 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
-# Deterministic rubric checks for skills/fix-sonar/evals/cases.jsonl execution cases
+# Deterministic rubric checks for evals/fix-sonar/cases.jsonl execution cases
 _CLAUSE_NEGATION = r"\b(?:not|never|don't|didn't|won't|isn't|aren't|without|avoid|skip|skipping|refuse|no)\b"
 
 _FIX_SONAR_EXECUTION_CHECKS: dict[str, dict[str, Any]] = {
@@ -425,9 +425,9 @@ def load_execution_cases(root: Path) -> list[dict[str, Any]]:
 
 
 def load_fix_sonar_cases(root: Path, *, include_routing: bool = True, include_execution: bool = True) -> list[dict[str, Any]]:
-    """Load skills/fix-sonar/evals/cases.jsonl + expected-results.json cleanly."""
-    cases_path = root / "skills" / "fix-sonar" / "evals" / "cases.jsonl"
-    expected_path = root / "skills" / "fix-sonar" / "evals" / "expected-results.json"
+    """Load evals/fix-sonar/cases.jsonl + expected-results.json cleanly."""
+    cases_path = root / "evals" / "fix-sonar" / "cases.jsonl"
+    expected_path = root / "evals" / "fix-sonar" / "expected-results.json"
     if not cases_path.is_file() or not expected_path.is_file():
         return []
 
@@ -456,7 +456,7 @@ def load_fix_sonar_cases(root: Path, *, include_routing: bool = True, include_ex
                     "routing_mode": "catalog",
                     "prompt": row["prompt"],
                     "expected_skill": "fix-sonar" if exp.get("trigger") else None,
-                    "source": "skills/fix-sonar/evals/cases.jsonl",
+                    "source": "evals/fix-sonar/cases.jsonl",
                 }
             )
         elif kind == "execution" and include_execution:
@@ -487,7 +487,7 @@ def load_fix_sonar_cases(root: Path, *, include_routing: bool = True, include_ex
                     "metric_focus": "pass^k",
                     "prompt": prompt,
                     "checks": checks,
-                    "source": "skills/fix-sonar/evals/cases.jsonl",
+                    "source": "evals/fix-sonar/cases.jsonl",
                 }
             )
     return loaded
@@ -2392,8 +2392,8 @@ def _compute_datasets_sha256(root: Path) -> str:
         "evals/sandbox/cases.jsonl",
         "evals/meta-docs/cases.jsonl",
         "evals/meta-docs/reference-agents.md",
-        "skills/fix-sonar/evals/cases.jsonl",
-        "skills/fix-sonar/evals/expected-results.json",
+        "evals/fix-sonar/cases.jsonl",
+        "evals/fix-sonar/expected-results.json",
     ]
     for rel in rel_paths:
         p = root / rel

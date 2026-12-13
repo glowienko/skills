@@ -1,41 +1,59 @@
 ---
 name: jvm-review
-description: Reviews a Java, Kotlin, or mixed Spring Boot JVM change against the house rules with invariant, static, and test gates, either the local diff against a fixed point or a GitHub PR with picked findings posted inline. Use over generic code review when JVM house rules, gates, or PR posting matter.
-compatibility: Requires git, python3, Maven or Gradle, gh (for PR mode), and optional detekt/ktlint when Kotlin files change.
-disable-model-invocation: true
+description: Reviews a Java, Kotlin, or mixed Spring Boot diff or GitHub PR against jvm-spring-backend rules with invariant, Spring config, static, and test proof gates, optionally posting picked inline PR comments. Use when asked to review JVM/Spring code locally or review a GitHub PR. Not for implementing changes (jvm-implement).
+compatibility: Requires git, python3, Maven or Gradle, gh (for PR mode), and optional detekt/ktlint for Kotlin.
 argument-hint: '<fixed point> | pr <number or link> [out of scope: ...]'
+allowed-tools: Bash("${CLAUDE_SKILL_DIR}/scripts/*" *) Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)
+metadata:
+  glow-requires: jvm-gates
 ---
 
-# JVM review
+# JVM Review
 
-Local mode reviews the working tree against a fixed point. PR mode (`pr <n>`) reviews a remote PR from a clone of its repository and posts only the findings the user picks. Both are read-only on code. Set `S=<skill-dir>/../scripts` (flat install) or `<skill-dir>/../../scripts` (plugin / repo checkout) and `P=<skill-dir>/scripts/pr-review.py`.
+Read-only review for Java, Kotlin, and Spring Boot changes in **local mode** (working tree vs fixed point) or **PR mode** (`pr <n>`). Script paths below are relative to this skill's directory.
+
+## Checklist
+
+```markdown
+- [ ] 1. Pin diff & discover stack (`build-commands.sh`, load `jvm-spring-backend` rules)
+- [ ] 2. Run invariant, Spring config, static, and API-surface gates
+- [ ] 3. Capture fresh test proof (local `test-proof.py` or PR CI checks)
+- [ ] 4. Dispatch fresh `jvm-reviewer` and emit structured report
+- [ ] 5. (PR mode only) Follow `references/pr-mode.md` selection gate & hunk-validated post
+```
 
 ## Steps
 
-1. **Pin & orient.** Local: `$S/pin-diff.sh --require-diff <fixed point>`. PR: `$P context <PR>`, which prints `HEAD_SHA`, `MERGE_BASE`, `CI_RESULT` with each check, and the commentable `RIGHT`/`LEFT` line ranges per file. Find the spec: the plan or ADR named in commits, branch, or PR body, else `docs/adr/`, else none. When inspecting surrounding package context, use `python3 $S/jvm-outline.py <dir> --max-lines 120` instead of loading whole unchanged files.
-2. **Static & invariant gates.** Local: run `$S/jvm-invariant-gate.py --base $FIXED_POINT`, `$S/spring-props-gate.py --base $FIXED_POINT`, and `$S/static-gate.py --base $FIXED_POINT` when `.kt`/`.kts` files changed. PR: run `$P gate <PR>` (runs `static-gate.py` on the PR head in a temp worktree when Kotlin changed) and `$S/jvm-invariant-gate.py --base $MERGE_BASE` + `$S/spring-props-gate.py --base $MERGE_BASE` when reviewing from a checked-out PR head. Each BLOCKER or WARNING line, and any missing-config WARNING, becomes a finding verbatim.
-3. **Test evidence.** Local: if reports are stale, run the repository's single full test command from `$S/build-commands.sh` serially without editing code, then run `$S/test-proof.py` (must exit `0` with `fresh: yes`). PR: the CI checks are the result block (`Runner: CI`); the local tree is not the PR head.
-4. **Review.** Dispatch one fresh-context `jvm-reviewer` with the diff against `$FIXED_POINT` (local: `$FIXED_POINT..HEAD` when the working tree is clean, otherwise `git diff $FIXED_POINT` plus untracked files; inline verbatim when ≤300 lines; PR: link and `MERGE_BASE..HEAD_SHA`), the spec, the verbatim `jvm-invariant-gate.py`, `spring-props-gate.py`, `static-gate.py` (when Kotlin changed), and `test-proof.py` (or CI) outputs, and the user's out-of-scope list. Focus review time on domain logic, orchestration, adapters, persistence, and security over generated files (OpenAPI, lockfiles, boilerplate records); `jvm-reviewer` owns its inspection batching, empirical-proof bar, and house-rule evaluation. A non-derivable fact in the diff (decision with reason, cross-module contract, accepted debt, environment quirk) that `AGENTS.md` lacks is a WARNING naming the fact and its section. In PR mode each finding carries a line inside the commentable ranges, else it goes to the review body.
-5. **Report** in the format below, with severity, `file:line`, rationale, and fix per finding. Local mode ends here.
-6. **Selection gate (PR).** Present the numbered findings, BLOCKERs first, and wait for the user's answer:
-   ```text
-   1. [BLOCKER] src/.../File.kt:45 — nullable dereference
-   2. [WARNING] src/.../File.java:88 — anemic domain model
-   Publish which? (all / 1,3 / none) — event: COMMENT or REQUEST_CHANGES?
-   ```
-   `none` publishes nothing; offer to save the findings to `.scratch/review-<PR>.md`.
-7. **Post (PR).** Write the picked findings to `.scratch/pr-<PR>-review.json` as `{"body": ..., "comments": [{"path", "line", "side", "body"}]}` (add `start_line` for multi-line), each body in the comment format below. Run `$P post <PR> <file> --event <EVENT> --dry-run`, show the payload summary, then post without `--dry-run`. The script refuses `APPROVE` and lines outside hunks; fix and rerun on error. Report the `html_url` with the published and skipped findings.
+1. **Pin & load rules.**
+   - Local: run `../jvm-gates/scripts/pin-diff.sh --require-diff <fixed point>`.
+   - PR: run `python3 scripts/pr-review.py context <PR>` for `HEAD_SHA`, `MERGE_BASE`, `CI_RESULT`, and commentable `RIGHT`/`LEFT` line ranges (see [references/pr-mode.md](references/pr-mode.md)).
+   - Run `../jvm-gates/scripts/build-commands.sh --summary` and load `jvm-spring-backend` plus references matching `LANGUAGES` and `STACK_HINTS` (record `rules-loaded`). Locate the spec/plan/ADR named in commits, branch, or `docs/adr/`. Map unfamiliar packages with `python3 ../jvm-gates/scripts/jvm-outline.py <dir> --max-lines 120`.
+   Done when baseline, `rules-loaded`, and spec (or `none`) are known.
 
-The repo's `AGENTS.md`, when present, overrides these defaults. Merge and approval stay with the human.
+2. **Deterministic gates & API surface.**
+   - Local: run `python3 ../jvm-gates/scripts/jvm-invariant-gate.py --base $FIXED_POINT`, `python3 ../jvm-gates/scripts/spring-props-gate.py --base $FIXED_POINT`, `python3 ../jvm-gates/scripts/api-surface.py --base $FIXED_POINT`, and `python3 ../jvm-gates/scripts/static-gate.py --base $FIXED_POINT` when `.kt`/`.kts` changed.
+   - PR: run `python3 scripts/pr-review.py gate <PR>` plus `jvm-invariant-gate.py`, `spring-props-gate.py`, and `api-surface.py` against `$MERGE_BASE` when checked out at PR head.
+   Every gate BLOCKER/WARNING becomes a finding verbatim. Done when all applicable gates completed.
 
-## Report
+3. **Test evidence.**
+   - Local: if reports are stale, run the repo's full test command from `build-commands.sh` serially without editing code, then run `python3 ../jvm-gates/scripts/test-proof.py` (must exit `0` with `fresh: yes`).
+   - PR: use `CI_RESULT` from Step 1 (`Runner: CI`).
+   Done when fresh test proof or CI status is captured.
+
+4. **Fresh-context review.** Dispatch one fresh read-only `jvm-reviewer` with the diff (inline when ≤ 300 lines), spec, `rules-loaded` / `STACK_HINTS`, `api-surface.py` output, verbatim gate and test outputs, and out-of-scope list. Focus on domain logic, orchestration, adapters, persistence, resilience, and security over generated files. Flag any new non-derivable contract absent from `AGENTS.md` as a WARNING naming the fact and section. Verify suspicious version-specific APIs via Context7 when available. Done when the reviewer returns its report.
+
+5. **Report (and PR hand-off).** Emit the report below. Local mode ends here. For PR mode, read [references/pr-mode.md](references/pr-mode.md) to run the mandatory selection gate and hunk-validated posting.
+
+The repo's `AGENTS.md` overrides these defaults. Merge and approval stay with the human.
+
+## Report format
 
 ```markdown
 ## Findings
-<BLOCKERS, WARNINGS, NOTES from the reviewer, or "clean">
+<BLOCKERS, WARNINGS, NOTES from jvm-reviewer, or "clean">
 
 ## Static & invariant gates
-<jvm-invariant-gate.py, spring-props-gate.py, and static-gate.py outputs (or n/a if no Kotlin)>
+<verbatim jvm-invariant-gate.py, spring-props-gate.py, static-gate.py outputs>
 
 ## Test verification
 <verbatim test-proof.py TESTS line, or CI checks with Runner: CI>
@@ -46,15 +64,4 @@ The repo's `AGENTS.md`, when present, overrides these defaults. Merge and approv
 Verdict: APPROVE | APPROVE WITH WARNINGS | REJECT | BLOCKED
 ```
 
-Verdict rules: `APPROVE` (with or without warnings) needs zero BLOCKERs and `Result: PASS`. Any BLOCKER, or `Result: FAIL`, is `REJECT`. No runner could produce evidence (`Result: BLOCKED`): `BLOCKED`.
-
-## Comment format
-
-~~~markdown
-**<Severity>: <short title>.** <one paragraph: the concrete failure scenario>
-
-**Fix:**
-```kotlin
-<copy-pasteable change>
-```
-~~~
+Verdict rules: `APPROVE` / `APPROVE WITH WARNINGS` requires zero BLOCKERs and passing proof; any BLOCKER or failing proof is `REJECT`; missing/stale proof is `BLOCKED`.
