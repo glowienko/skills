@@ -100,8 +100,9 @@ Options:
                     agents  -> ~/.agents/skills (Hermes Agent, Codex, universal)
                     claude  -> ~/.claude/skills + ~/.claude/agents (Claude Code)
                     copilot -> ~/.copilot/skills + ~/.copilot/agents (GitHub Copilot CLI & IntelliJ)
-  --symlink         Symlink instead of copy (for local git checkouts)
+  --symlink         Symlink instead of copy (for local git checkouts; refused from npx cache)
   --dry-run         Show what would change without touching disk
+  --force           Replace existing unmanaged skills/scripts/agents (backs them up to .bak-<ts>)
   -v, --version     Print version
   -h, --help        Show help
 
@@ -126,9 +127,19 @@ function parseArgs(argv) {
     target: 'agents,claude',
     symlink: false,
     dryRun: false,
+    force: false,
     help: false,
     version: false,
+    doctorArgs: [],
   };
+  if (cmd === 'doctor') {
+    for (const a of args) {
+      if (a === '-h' || a === '--help') opts.help = true;
+      else if (a === '-v' || a === '--version') opts.version = true;
+      else opts.doctorArgs.push(a);
+    }
+    return { cmd, opts };
+  }
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '-h' || a === '--help') opts.help = true;
@@ -136,6 +147,7 @@ function parseArgs(argv) {
     else if (a === '--symlink') opts.symlink = true;
     else if (a === '--copy') opts.symlink = false;
     else if (a === '--dry-run') opts.dryRun = true;
+    else if (a === '--force') opts.force = true;
     else if (a === '--all') opts.group = 'all';
     else if (a === '--group') opts.group = requireVal(args, ++i, '--group');
     else if (a.startsWith('--group=')) opts.group = a.slice('--group='.length);
@@ -240,29 +252,60 @@ function renderCopilotAgent(srcPath) {
   return `---\n${outFm.join('\n')}\n---\n${body}`;
 }
 
-function installCopilotAgent(src, dest, { dryRun }) {
+function isNpxCachePath(p) {
+  return /(?:^|[\\/])_npx(?:[\\/]|$)/.test(p);
+}
+
+function backupTimestamp() {
+  return new Date().toISOString().replace(/[:.]/g, '-');
+}
+
+function claimDest(dest, owned, { force, dryRun }) {
+  const exists = fs.existsSync(dest) || isSymlink(dest);
+  if (!exists || owned.has(path.basename(dest))) return true;
+  if (!force) {
+    console.log(`  SKIPPED: ${dest} exists and is not listed in ${MANIFEST_NAME}; rerun with --force to replace it`);
+    return false;
+  }
+  const backup = `${dest}.bak-${backupTimestamp()}`;
   if (dryRun) {
+    console.log(`  [dry-run] backup: ${dest} -> ${backup}`);
+  } else {
+    fs.renameSync(dest, backup);
+    console.log(`  BACKUP: ${dest} -> ${backup}`);
+  }
+  return true;
+}
+
+function installCopilotAgent(src, dest, opts, owned) {
+  if (!claimDest(dest, owned, opts)) return false;
+  if (opts.dryRun) {
     console.log(`  [dry-run] render: ${dest}`);
-    return;
+    return true;
   }
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.rmSync(dest, { recursive: true, force: true });
   fs.writeFileSync(dest, renderCopilotAgent(src), 'utf8');
+  return true;
 }
 
-function installEntry(src, dest, { symlink, dryRun }) {
-  const mode = symlink ? 'symlink' : 'copy';
-  if (dryRun) {
+function installEntry(src, dest, opts, owned) {
+  if (!claimDest(dest, owned, opts)) return false;
+  const mode = opts.symlink ? 'symlink' : 'copy';
+  if (opts.dryRun) {
     console.log(`  [dry-run] ${mode}: ${dest}`);
-    return;
+    return true;
   }
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.rmSync(dest, { recursive: true, force: true });
-  if (symlink) {
-    fs.symlinkSync(src, dest);
+  if (opts.symlink) {
+    const isDir = fs.statSync(src).isDirectory();
+    const linkType = process.platform === 'win32' && isDir ? 'junction' : undefined;
+    fs.symlinkSync(src, dest, linkType);
   } else {
     fs.cpSync(src, dest, { recursive: true });
   }
+  return true;
 }
 
 function cmdList() {
@@ -287,6 +330,12 @@ function cmdList() {
 }
 
 function cmdInstall(opts) {
+  if (opts.symlink && isNpxCachePath(process.env.GLOW_TEST_REPO_ROOT || REPO_ROOT)) {
+    console.error(
+      'REFUSED: --symlink cannot be used from an ephemeral npx cache (_npx); rerun without --symlink (copy mode) or clone the repo first.',
+    );
+    process.exit(2);
+  }
   const selected = resolveSelection(opts);
   const targets = resolveTargets(opts.target);
   const includeScripts = selected.some((s) => SKILLS_NEEDING_SCRIPTS.has(s));
@@ -302,40 +351,51 @@ function cmdInstall(opts) {
 
   for (const target of targets) {
     console.log(`Target: ${target.name} (${target.skillsDir})`);
+    const manifestPath = path.join(target.skillsDir, MANIFEST_NAME);
+    const previous = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : {};
+    const ownedSkills = new Set([...(previous.skills || []), ...(previous.scripts ? ['scripts'] : [])]);
+    const ownedAgents = new Set(previous.agents || []);
+
     const installedSkills = [];
     for (const skill of selected) {
-      installEntry(path.join(REPO_ROOT, 'skills', skill), path.join(target.skillsDir, skill), opts);
-      installedSkills.push(skill);
+      if (installEntry(path.join(REPO_ROOT, 'skills', skill), path.join(target.skillsDir, skill), opts, ownedSkills)) {
+        installedSkills.push(skill);
+      }
     }
-    if (includeScripts) {
-      installEntry(path.join(REPO_ROOT, 'scripts'), path.join(target.skillsDir, 'scripts'), opts);
-    }
+    const installedScripts =
+      includeScripts &&
+      installEntry(path.join(REPO_ROOT, 'scripts'), path.join(target.skillsDir, 'scripts'), opts, ownedSkills);
     const installedAgents = [];
     if (target.agentsDir && agents.length > 0) {
       for (const agent of agents) {
         if (target.agentFormat === 'copilot') {
           const copilotName = agent.replace(/\.md$/, '.agent.md');
-          installCopilotAgent(
-            path.join(REPO_ROOT, 'agents', agent),
-            path.join(target.agentsDir, copilotName),
-            opts,
-          );
-          installedAgents.push(copilotName);
-        } else {
-          installEntry(path.join(REPO_ROOT, 'agents', agent), path.join(target.agentsDir, agent), opts);
+          if (
+            installCopilotAgent(
+              path.join(REPO_ROOT, 'agents', agent),
+              path.join(target.agentsDir, copilotName),
+              opts,
+              ownedAgents,
+            )
+          ) {
+            installedAgents.push(copilotName);
+          }
+        } else if (
+          installEntry(path.join(REPO_ROOT, 'agents', agent), path.join(target.agentsDir, agent), opts, ownedAgents)
+        ) {
           installedAgents.push(agent);
         }
       }
     }
     if (!opts.dryRun) {
-      const manifestPath = path.join(target.skillsDir, MANIFEST_NAME);
+      fs.mkdirSync(target.skillsDir, { recursive: true });
       const manifest = {
         package: PKG.name,
         version: PKG.version,
         mode: opts.symlink ? 'symlink' : 'copy',
-        skills: installedSkills,
-        scripts: includeScripts,
-        agents: installedAgents,
+        skills: [...new Set([...(previous.skills || []), ...installedSkills])],
+        scripts: Boolean(previous.scripts || installedScripts),
+        agents: [...new Set([...(previous.agents || []), ...installedAgents])],
       };
       fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
     }
@@ -399,75 +459,22 @@ function isSymlink(p) {
   }
 }
 
-function probeTool(bin, versionArgs = ['--version']) {
-  const res = spawnSync(bin, versionArgs, { encoding: 'utf8', timeout: 5000 });
-  if (res.error && res.error.code === 'ENOENT') return { ok: false, detail: 'not found' };
-  const raw = `${res.stdout || ''}\n${res.stderr || ''}`.trim().split('\n')[0] || 'found';
-  return { ok: true, detail: raw.slice(0, 60) };
-}
-
-function probeContext7() {
-  const foundIn = [];
-  const hermesCfg = path.join(os.homedir(), '.hermes', 'config.yaml');
-  try {
-    if (fs.existsSync(hermesCfg) && /\bcontext7\b/i.test(fs.readFileSync(hermesCfg, 'utf8'))) {
-      foundIn.push('Hermes');
-    }
-  } catch { /* ignore */ }
-  const claudeCfg = path.join(os.homedir(), '.claude.json');
-  try {
-    if (fs.existsSync(claudeCfg) && /"context7"/i.test(fs.readFileSync(claudeCfg, 'utf8'))) {
-      foundIn.push('Claude Code');
-    }
-  } catch { /* ignore */ }
-  return foundIn;
-}
-
-function cmdDoctor() {
-  const checks = [
-    { bin: 'git', brew: 'git', groups: 'all', args: ['--version'] },
-    { bin: 'gh', brew: 'gh', groups: 'gh, jvm-review (PR)', args: ['--version'] },
-    { bin: 'jq', brew: 'jq', groups: 'gh, k8s', args: ['--version'] },
-    { bin: 'python3', brew: 'python', groups: 'jvm, k8s', args: ['--version'] },
-    { bin: 'curl', brew: 'curl', groups: 'fix-sonar, k8s', args: ['--version'] },
-    { bin: 'detekt', brew: 'detekt', groups: 'kotlin static gate (skipped if repo unconfigured)', args: ['--version'], optional: true },
-    { bin: 'ktlint', brew: 'ktlint', groups: 'kotlin static gate (skipped if repo unconfigured)', args: ['--version'], optional: true },
-    { bin: 'kubectl', brew: 'kubernetes-cli', groups: 'k8s', args: ['version', '--client'] },
-    { bin: 'helm', brew: 'helm', groups: 'argocd-inspect', args: ['version', '--short'] },
-    { bin: 'yq', brew: 'yq', groups: 'argocd-inspect (Go yq v4)', args: ['--version'] },
-    { bin: 'az', brew: 'azure-cli', groups: 'optional (ACR OCI charts)', args: ['--version'], optional: true },
-  ];
-
+function cmdDoctor(doctorArgs = []) {
+  const doctorScript = [
+    path.join(REPO_ROOT, 'skills', 'setup-glow', 'scripts', 'glow-doctor.py'),
+    path.join(REPO_ROOT, 'skills', 'ask-glow', 'scripts', 'glow-doctor.py'),
+  ].find((p) => fs.existsSync(p));
+  if (!doctorScript) {
+    console.error('glow-doctor.py not found in package.');
+    process.exit(2);
+  }
   console.log(`glowienko/skills doctor\n`);
-  const missingBrew = [];
-  for (const c of checks) {
-    const r = probeTool(c.bin, c.args);
-    let status = r.ok ? 'OK  ' : c.optional ? 'OPT ' : 'MISS';
-    let detail = r.detail;
-    if (c.bin === 'yq' && r.ok && !/mikefarah|version v?4/i.test(r.detail)) {
-      status = 'WARN';
-      detail = `${r.detail} (needs Go yq v4, not Python yq)`;
-    }
-    if (!r.ok && !c.optional) missingBrew.push(c.brew);
-    console.log(`  [${status}] ${c.bin.padEnd(9)} ${c.groups.padEnd(28)} ${detail}`);
+  const res = spawnSync('python3', [doctorScript, ...doctorArgs], { stdio: 'inherit' });
+  if (res.error) {
+    console.error(`Failed to run python3 ${doctorScript}: ${res.error.message}`);
+    process.exit(2);
   }
-  const c7 = probeContext7();
-  if (c7.length > 0) {
-    console.log(`  [OK  ] ${'context7'.padEnd(9)} ${'optional (versioned docs)'.padEnd(28)} configured in ${c7.join(', ')}`);
-  } else {
-    console.log(`  [OPT ] ${'context7'.padEnd(9)} ${'optional (versioned docs)'.padEnd(28)} not configured (fallback: web/metadata)`);
-  }
-  if (missingBrew.length > 0) {
-    if (process.platform === 'darwin') {
-      console.log(`\nInstall missing tools on macOS:\n  brew install ${missingBrew.join(' ')}`);
-    } else {
-      console.log(
-        `\nInstall missing tools via your OS package manager or official releases:\n  missing: ${missingBrew.join(', ')}`,
-      );
-    }
-  } else {
-    console.log('\nAll required tools are installed.');
-  }
+  process.exit(res.status ?? 0);
 }
 
 const { cmd, opts } = parseArgs(process.argv.slice(2));
@@ -491,7 +498,7 @@ switch (cmd) {
     cmdList();
     break;
   case 'doctor':
-    cmdDoctor();
+    cmdDoctor(opts.doctorArgs);
     break;
   default:
     console.error(`Unknown command: ${cmd}\nRun with --help for usage.`);

@@ -198,14 +198,69 @@ test('install --target copilot installs skills, shared scripts, and read-only .a
   }
 });
 
-test('doctor prints tool checks', () => {
+test('doctor delegates to glow-doctor.py', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-doc-'));
   try {
     const res = runCli(['doctor'], home);
     assert.equal(res.status, 0, res.stderr);
     assert.match(res.stdout, /glowienko\/skills doctor/);
-    assert.match(res.stdout, /git/);
-    assert.match(res.stdout, /python3/);
+    assert.match(res.stdout, /stacks:/);
+    assert.match(res.stdout, /missing:/);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('install skips unmanaged existing skill unless --force (which backs it up), and merges manifests across groups', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-collide-'));
+  try {
+    const skillsRoot = path.join(home, '.agents', 'skills');
+    const mine = path.join(skillsRoot, 'pr-publish');
+    fs.mkdirSync(mine, { recursive: true });
+    fs.writeFileSync(path.join(mine, 'SKILL.md'), '# mine\n');
+
+    const res = runCli(['install', '--group', 'gh', '--target', 'agents'], home);
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /SKIPPED: .*pr-publish/);
+    assert.equal(fs.readFileSync(path.join(mine, 'SKILL.md'), 'utf8'), '# mine\n');
+    assert.ok(fs.existsSync(path.join(skillsRoot, 'fix-sonar', 'SKILL.md')));
+
+    // Second group install merges into manifest rather than overwriting earlier group
+    const second = runCli(['install', '--group', 'k8s', '--target', 'agents'], home);
+    assert.equal(second.status, 0, second.stderr);
+    const manifest = JSON.parse(fs.readFileSync(path.join(skillsRoot, '.skills-manifest.json'), 'utf8'));
+    assert.ok(manifest.skills.includes('fix-sonar'));
+    assert.ok(manifest.skills.includes('k8s-kubectl'));
+    assert.ok(!manifest.skills.includes('pr-publish'));
+
+    // Uninstall removes glow-owned items from BOTH installs but leaves unmanaged pr-publish intact
+    const un = runCli(['uninstall', '--target', 'agents'], home);
+    assert.equal(un.status, 0, un.stderr);
+    assert.ok(!fs.existsSync(path.join(skillsRoot, 'fix-sonar')));
+    assert.ok(!fs.existsSync(path.join(skillsRoot, 'k8s-kubectl')));
+    assert.equal(fs.readFileSync(path.join(mine, 'SKILL.md'), 'utf8'), '# mine\n');
+
+    // --force backs up unmanaged path to .bak-<ts> and installs glow's version
+    const forced = runCli(['install', '--group', 'gh', '--target', 'agents', '--force'], home);
+    assert.equal(forced.status, 0, forced.stderr);
+    assert.notEqual(fs.readFileSync(path.join(mine, 'SKILL.md'), 'utf8'), '# mine\n');
+    const backups = fs.readdirSync(skillsRoot).filter((f) => f.startsWith('pr-publish.bak-'));
+    assert.equal(backups.length, 1);
+    assert.equal(fs.readFileSync(path.join(skillsRoot, backups[0], 'SKILL.md'), 'utf8'), '# mine\n');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('install refuses --symlink from an npx cache path', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-npx-'));
+  try {
+    const res = spawnSync(process.execPath, [CLI, 'install', '--symlink', '--group', 'gh', '--target', 'agents'], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: home, GLOW_TEST_REPO_ROOT: '/tmp/.npm/_npx/1234/node_modules/@glowienko/skills' },
+    });
+    assert.equal(res.status, 2);
+    assert.match(res.stderr, /REFUSED: --symlink/);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
