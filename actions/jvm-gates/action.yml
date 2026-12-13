@@ -1,15 +1,14 @@
 name: Glow JVM Gates
 description: >-
-  Run deterministic JVM verification gates (test-proof, jvm-invariant-gate,
-  spring-props-gate, static-gate, and verify-drift) with zero external
-  dependencies or LLM cost.
+  Run JVM verification gates (test-proof, jvm-invariant-gate,
+  spring-props-gate, static-gate, and verify-drift) without LLM cost.
 
 inputs:
   base-ref:
     description: >-
       Base git ref to diff against (default: merge-base with origin/${{ github.base_ref }}
-      on pull requests, or HEAD~1 on push events). Use actions/checkout with fetch-depth: 0
-      so merge-base resolves cleanly on stale PR branches.
+      on pull requests, or github.event.before / HEAD~1 on push events). Use actions/checkout
+      with fetch-depth: 0 so merge-base resolves cleanly on stale PR branches.
     required: false
     default: ""
   run-test-proof:
@@ -27,20 +26,28 @@ inputs:
     description: Run verify-drift.sh --all formal-model drift check (true|false).
     required: false
     default: "true"
+  strict-props:
+    description: >-
+      Pass --strict to spring-props-gate.py so missing Spring Boot metadata fails
+      closed (exit 2) when Spring config files changed (true|false).
+    required: false
+    default: "true"
 
 runs:
   using: composite
   steps:
-    - name: Run deterministic JVM gates
+    - name: Run JVM verification gates
       shell: bash
       env:
         ACTION_SCRIPTS: ${{ github.action_path }}/../../scripts
         INPUT_BASE_REF: ${{ inputs.base-ref }}
         GH_BASE_REF: ${{ github.base_ref }}
         GH_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        GH_BEFORE_SHA: ${{ github.event.before }}
         RUN_TEST_PROOF: ${{ inputs.run-test-proof }}
         RUN_STATIC: ${{ inputs.run-static }}
         RUN_DRIFT: ${{ inputs.run-drift }}
+        STRICT_PROPS: ${{ inputs.strict-props }}
       run: |
         set -euo pipefail
 
@@ -58,11 +65,23 @@ runs:
             fi
           fi
         fi
+
+        if [ -z "$BASE_REF" ] && [ -n "${GH_BEFORE_SHA:-}" ] && [ "$GH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+          if ! git rev-parse --verify "${GH_BEFORE_SHA}^{commit}" >/dev/null 2>&1; then
+            git fetch --no-tags origin "$GH_BEFORE_SHA" --depth=1 || true
+          fi
+          if git rev-parse --verify "${GH_BEFORE_SHA}^{commit}" >/dev/null 2>&1; then
+            BASE_REF="$GH_BEFORE_SHA"
+          fi
+        fi
+
         if [ -z "$BASE_REF" ]; then
           if git rev-parse --verify "HEAD~1^{commit}" >/dev/null 2>&1; then
             BASE_REF="HEAD~1"
           else
-            BASE_REF="HEAD"
+            echo "ERROR: cannot determine base commit (shallow clone with fetch-depth: 1 and no base-ref/before SHA)." >&2
+            echo "Use actions/checkout with fetch-depth: 0 (or >= 2 on push) or pass base-ref explicitly." >&2
+            exit 2
           fi
         fi
 
@@ -72,11 +91,27 @@ runs:
           BASE_REF="$MERGE_BASE"
         fi
 
+        RESOLVED_BASE="$(git rev-parse --verify "${BASE_REF}^{commit}" 2>/dev/null || true)"
+        RESOLVED_HEAD="$(git rev-parse --verify "HEAD^{commit}" 2>/dev/null || true)"
+        if [ -z "$RESOLVED_BASE" ]; then
+          echo "ERROR: base ref '$BASE_REF' does not resolve to a commit." >&2
+          exit 2
+        fi
+        if [ "$RESOLVED_BASE" = "$RESOLVED_HEAD" ]; then
+          echo "ERROR: resolved base ref ($RESOLVED_BASE) equals HEAD; diff would be empty and gates would pass on nothing." >&2
+          echo "Use actions/checkout with fetch-depth: 0 or pass a base-ref older than HEAD." >&2
+          exit 2
+        fi
+
         if [ "$RUN_TEST_PROOF" = "true" ]; then
           python3 "$ACTION_SCRIPTS/test-proof.py"
         fi
         python3 "$ACTION_SCRIPTS/jvm-invariant-gate.py" --base "$BASE_REF"
-        python3 "$ACTION_SCRIPTS/spring-props-gate.py" --base "$BASE_REF"
+        PROPS_ARGS=(--base "$BASE_REF")
+        if [ "$STRICT_PROPS" = "true" ]; then
+          PROPS_ARGS+=(--strict)
+        fi
+        python3 "$ACTION_SCRIPTS/spring-props-gate.py" "${PROPS_ARGS[@]}"
 
         if [ "$RUN_STATIC" = "true" ]; then
           kotlin_changed="$(git diff --name-only "$BASE_REF" -- '*.kt' '*.kts')"

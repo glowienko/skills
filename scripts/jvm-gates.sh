@@ -53,6 +53,15 @@ fi
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "ERROR: not inside a git repository" >&2; exit 2; }
 cd "$ROOT"
 
+if ! git rev-parse --verify "${BASE}^{commit}" >/dev/null 2>&1; then
+  echo "ERROR: invalid --base ref '$BASE' (does not resolve to a commit)" >&2
+  exit 2
+fi
+MERGE_BASE="$(git merge-base "$BASE" HEAD 2>/dev/null || true)"
+if [ -n "$MERGE_BASE" ]; then
+  BASE="$MERGE_BASE"
+fi
+
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/jvm-gates.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
