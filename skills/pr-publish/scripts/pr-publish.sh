@@ -98,6 +98,33 @@ echo "title:   $title"
 echo "template: ${template:-none}"
 if $dry_run; then echo "DRY RUN: nothing pushed."; exit 0; fi
 
+# Run the shared pre-push gate (test-proof + verify-drift) when installed alongside this skill.
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+pre_push_hook=""
+for cand in \
+  "${CLAUDE_PLUGIN_ROOT:-}/hooks/pre-push-gate.py" \
+  "$script_dir/../../../hooks/pre-push-gate.py"; do
+  if [[ -n "$cand" && -f "$cand" ]]; then
+    pre_push_hook="$cand"
+    break
+  fi
+done
+if [[ -n "$pre_push_hook" ]] && command -v python3 >/dev/null 2>&1; then
+  gate_payload="$(python3 -c 'import json, os, sys; print(json.dumps({"tool_input": {"command": "git push origin " + sys.argv[1]}, "cwd": os.getcwd()}))' "$branch")"
+  gate_out=""
+  gate_rc=0
+  gate_out="$(printf '%s' "$gate_payload" | python3 "$pre_push_hook" 2>&1)" || gate_rc=$?
+  if [[ "$gate_rc" -ne 0 ]]; then
+    echo "$gate_out" >&2
+    echo "REFUSED: pre-push gate blocked push (exit $gate_rc)." >&2
+    exit "$gate_rc"
+  elif [[ -n "$gate_out" ]]; then
+    # Surface warn-mode systemMessage cleanly to stderr without blocking.
+    warn_msg="$(python3 -c 'import json, sys; d=json.loads(sys.stdin.read()); print(d.get("systemMessage",""))' <<<"$gate_out" 2>/dev/null || printf '%s' "$gate_out")"
+    [[ -n "$warn_msg" ]] && echo "$warn_msg" >&2
+  fi
+fi
+
 for attempt in 1 2 3; do
   if out="$(git push -u origin "HEAD:refs/heads/$branch" 2>&1)"; then echo "pushed"; break; fi
   echo "$out" | tail -3
