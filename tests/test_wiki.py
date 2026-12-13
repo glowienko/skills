@@ -172,6 +172,22 @@ class WikiVerifyTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertEqual(res.stdout.count("broken link 'docs/nope.md'"), 1)
 
+    def test_list_adrs_does_not_hang_on_blank_status_to_eof(self):
+        list_adrs = REPO_ROOT / "skills" / "maintain-agent-docs" / "scripts" / "list-adrs.sh"
+        adr_dir = self.repo / "docs" / "adr"
+        adr_dir.mkdir(parents=True, exist_ok=True)
+        (adr_dir / "0001-template.md").write_text("# ADR Template\n\n## Status\n\n\n", encoding="utf-8")
+        (adr_dir / "0002-accepted.md").write_text("# Use Postgres\n\n## Status\n\nAccepted\n", encoding="utf-8")
+        res = subprocess.run(
+            ["bash", str(list_adrs), str(adr_dir)],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("0001-template.md | ADR Template | ?", res.stdout)
+        self.assertIn("0002-accepted.md | Use Postgres | Accepted", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

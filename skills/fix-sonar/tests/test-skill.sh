@@ -19,10 +19,30 @@ set -euo pipefail
 args="$*"
 scenario="${MOCK_SCENARIO:-explicit}"
 
+# Ensure token is NEVER passed on argv (-u)
+if [[ "$args" == *"-u "* || "$args" == *"secret"* ]]; then
+  printf 'token leaked on curl argv: %s\n' "$args" >&2
+  exit 87
+fi
+
+[[ "$args" == *"--config "* ]] || {
+  printf 'curl --config missing: %s\n' "$args" >&2
+  exit 86
+}
+
 [[ "$args" == *"--connect-timeout 10"* && "$args" == *"--max-time 60"* ]] || {
   printf 'curl timeouts missing: %s\n' "$args" >&2
   exit 89
 }
+
+if [[ "$args" == *"/api/server/version"* ]]; then
+  if [[ "$scenario" == "legacy-sonar" ]]; then
+    printf '9.9.6.92038\n'
+  else
+    printf '10.6.0.92116\n'
+  fi
+  exit 0
+fi
 
 if [[ "$args" == *"/api/components/show"* ]]; then
   if [[ "$scenario" == "missing-project" ]]; then
@@ -39,11 +59,18 @@ if [[ "$args" == *"/api/project_pull_requests/list"* ]]; then
 fi
 
 if [[ "$args" == *"/api/issues/search"* ]]; then
-  if [[ "$scenario" == "pagination" && "$args" != *"pullRequest=14"* ]]; then
+  if [[ "$scenario" == "legacy-sonar" && "$args" != *"statuses="* ]]; then
+    printf 'legacy SonarQube (<10.4) should use statuses=, got: %s\n' "$args" >&2
+    exit 85
+  elif [[ "$scenario" == "pagination" && "$args" != *"pullRequest=14"* ]]; then
     printf 'explicit PR selector missing: %s\n' "$args" >&2
     exit 88
   elif [[ "$scenario" == "api-error" ]]; then
     printf '%s\n' '{"errors":[{"msg":"Insufficient privileges"}]}'
+  elif [[ "$scenario" == "auto-404" && "$args" == *"branch=feature/auto"* ]]; then
+    printf '%s\n' '{"errors":[{"msg":"Branch '\''feature/auto'\'' not found"}]}'
+  elif [[ "$scenario" == "auto-404" && "$args" == *"pullRequest=9"* ]]; then
+    printf '%s\n' '{"total":1,"effortTotal":5,"issues":[{"key":"AUTO404","component":"org_vehicle:src/Auto.kt","line":8,"severity":"MAJOR","rule":"java:S112","message":"Use a specific exception"}]}'
   elif [[ "$scenario" == "auto" && "$args" == *"branch=feature/auto"* ]]; then
     printf '%s\n' '{"total":0,"effortTotal":0,"issues":[]}'
   elif [[ "$scenario" == "auto" && "$args" == *"pullRequest=9"* ]]; then
@@ -105,6 +132,20 @@ output="$(cd "$REPO" && \
 [[ "$(printf '%s' "$output" | jq -r '.issues[0].key')" == "AUTO1" ]] \
   || fail "falls back from branch to matching PR"
 pass "falls back from branch to matching PR"
+
+output="$(cd "$REPO" && \
+  PATH="${FAKE_BIN}:$PATH" HOME="$HOME_DIR" SONAR_HOST="https://sonarqube.example.com" SONAR_TOKEN="secret" MOCK_SCENARIO="auto-404" \
+  "$SCRIPT" --project org_vehicle --json 2>"${TMP_DIR}/auto404.err")"
+[[ "$(printf '%s' "$output" | jq -r '.issues[0].key')" == "AUTO404" ]] \
+  || fail "falls back from branch-not-found (404) to matching PR"
+pass "falls back from branch-not-found (404) to matching PR"
+
+output="$(cd "$REPO" && \
+  PATH="${FAKE_BIN}:$PATH" HOME="$HOME_DIR" SONAR_HOST="https://sonarqube.example.com" SONAR_TOKEN="secret" MOCK_SCENARIO="legacy-sonar" \
+  "$SCRIPT" --project org_vehicle --pr 14 --json 2>"${TMP_DIR}/legacy.err")"
+[[ "$(printf '%s' "$output" | jq -r '.issues[0].key')" == "PR1" ]] \
+  || fail "uses statuses= on SonarQube <10.4"
+pass "uses statuses= on SonarQube <10.4 and keeps token off argv"
 
 set +e
 error_output="$(cd "$REPO" && \

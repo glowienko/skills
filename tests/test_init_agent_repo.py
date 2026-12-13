@@ -83,6 +83,39 @@ class InitAgentRepoTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("./gradlew check", res.stdout)
 
+    def test_explicit_subdir_writes_in_subdir_not_git_root_and_refuses_symlink(self):
+        subprocess.run(["git", "init", "-q"], cwd=str(self.repo), check=True)
+        root_agents = self.repo / "AGENTS.md"
+        root_agents.write_text("# Root AGENTS\n", encoding="utf-8")
+
+        sub = self.repo / "services" / "orders"
+        sub.mkdir(parents=True)
+        (sub / "pom.xml").write_text("<project/>", encoding="utf-8")
+
+        res = subprocess.run(
+            [sys.executable, str(INIT_SCRIPT), "--repo", str(sub), "--force"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(root_agents.read_text(encoding="utf-8"), "# Root AGENTS\n")
+        self.assertTrue((sub / "AGENTS.md").is_file())
+
+        # Symlink target must be refused even with --force
+        other = self.tmp / "outside.md"
+        other.write_text("# Outside\n", encoding="utf-8")
+        sym_dir = self.tmp / "sym-repo"
+        sym_dir.mkdir()
+        os.symlink(str(other), str(sym_dir / "AGENTS.md"))
+        sym_res = subprocess.run(
+            [sys.executable, str(INIT_SCRIPT), "--repo", str(sym_dir), "--force"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(sym_res.returncode, 1)
+        self.assertIn("refusing to write through symlink", sym_res.stderr)
+        self.assertEqual(other.read_text(encoding="utf-8"), "# Outside\n")
+
 
 if __name__ == "__main__":
     unittest.main()

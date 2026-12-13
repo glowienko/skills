@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Monitor GitHub Actions workflow runs listed in a file ("<repo> <runid>" per line).
-# Usage: monitor.sh --org <github-org> [--file runs.txt] [--approve --env <regex>]
+# Usage: monitor.sh --org <github-org> [--file runs.txt] [--approve --env <regex> [--allow-prod]]
 # Prints repo|STATE|approved=|failed=|open= per run.
-# --approve --env <regex>: approves ONLY pending deployment environments whose name matches
-#                          <regex> on runs whose non-approval jobs finished without failure.
+# --approve --env <regex>: approves ONLY pending deployment environments whose FULL name matches
+#                          ^(<regex>)$ on runs whose non-approval jobs finished without failure.
+#                          Refuses prod environments unless --allow-prod is also passed.
 #                          Use ONLY when the user explicitly asked.
 set -euo pipefail
 
@@ -11,25 +12,37 @@ ORG=""
 RUN_FILE="runs.txt"
 APPROVE=0
 ENV_REGEX=""
+ALLOW_PROD=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --org)     ORG="${2:?--org requires a value}"; shift 2 ;;
-    --file)    RUN_FILE="${2:?--file requires a value}"; shift 2 ;;
-    --approve) APPROVE=1; shift ;;
-    --env)     ENV_REGEX="${2:?--env requires a value}"; shift 2 ;;
-    -h|--help) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --org)        ORG="${2:?--org requires a value}"; shift 2 ;;
+    --file)       RUN_FILE="${2:?--file requires a value}"; shift 2 ;;
+    --approve)    APPROVE=1; shift ;;
+    --env)        ENV_REGEX="${2:?--env requires a value}"; shift 2 ;;
+    --allow-prod) ALLOW_PROD=1; shift ;;
+    -h|--help)    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
-[[ -n "$ORG" ]] || { echo "Usage: monitor.sh --org <github-org> [--file runs.txt] [--approve --env <regex>]" >&2; exit 2; }
+[[ -n "$ORG" ]] || { echo "Usage: monitor.sh --org <github-org> [--file runs.txt] [--approve --env <regex> [--allow-prod]]" >&2; exit 2; }
 [[ $APPROVE -eq 0 || -n "$ENV_REGEX" ]] || { echo "--approve requires --env <regex> so parallel environments (e.g. prod) are never approved accidentally." >&2; exit 2; }
 [[ -f "$RUN_FILE" ]] || { echo "Run list file not found: $RUN_FILE" >&2; exit 2; }
 
 for tool in gh jq; do
   command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
 done
+
+if [[ $APPROVE -eq 1 && $ALLOW_PROD -eq 0 ]]; then
+  if jq -en --arg re "$ENV_REGEX" '
+    ["prd", "prod", "production", "prd-eu", "prod-eu", "eu-prd", "eu-prod", "prd-acc-gate"]
+    | any(. | test("^(" + $re + ")$"; "i"))
+  ' >/dev/null 2>&1; then
+    echo "REFUSED: --env '$ENV_REGEX' matches a production environment name; pass --allow-prod if intentional." >&2
+    exit 2
+  fi
+fi
 
 while read -r r id; do
   [[ -z "$r" || "$r" == \#* ]] && continue
@@ -41,7 +54,12 @@ while read -r r id; do
   njobs=$(jq -r '.jobs|length' <<<"$j")
   approved=""
   if [[ $APPROVE -eq 1 && "$st" == "waiting" && -z "$failed" && "$busy" == "0" ]]; then
-    ids=$(gh api "repos/$ORG/$r/actions/runs/$id/pending_deployments" | jq -r --arg re "$ENV_REGEX" '.[]|select(.current_user_can_approve and (.["environment"].name | test($re)))|.["environment"].id')
+    ids=$(gh api "repos/$ORG/$r/actions/runs/$id/pending_deployments" | jq -r --arg re "$ENV_REGEX" --argjson allow_prod "$ALLOW_PROD" '
+      .[]
+      | select(.current_user_can_approve and (.["environment"].name | test("^(" + $re + ")$")))
+      | select($allow_prod == 1 or (.["environment"].name | test("(^|[-_])(prd|prod|production)($|[-_])"; "i") | not))
+      | .["environment"].id
+    ')
     if [[ -n "$ids" ]]; then
       args=()
       for e in $ids; do args+=(-F "environment_ids[]=$e"); done

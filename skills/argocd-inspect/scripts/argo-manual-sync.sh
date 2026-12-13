@@ -3,9 +3,9 @@
 # For when Argo will not sync and we cannot make it: `automated` without `selfHeal` never retries a revision
 # whose sync failed, a redeploy of an unchanged revision is a no-op, and our RBAC denies patching Applications.
 # Workload namespaces do allow apply, so this does Argo's job with Argo's tracking metadata kept intact.
-# Usage: argo-manual-sync.sh <app-name> [--apply]
-#   default  render + reference check + kubectl diff (read-only)
-#   --apply  kubectl apply the render, then wait for every Deployment rollout. Needs the user's go-ahead.
+# Usage: argo-manual-sync.sh <app-name> [--apply --yes]
+#   default        render + reference check + kubectl diff (read-only)
+#   --apply --yes  kubectl apply the render, then wait for every Deployment rollout. Needs explicit approval.
 # Supports the multi-source shape: a `ref: values` git source + a helm chart source from an OCI registry.
 # Needs helm, yq, jq, gh (and az only for Azure ACR OCI charts); work dir ${TMPDIR:-/tmp}/argo-manual-sync/<app>.
 set -euo pipefail
@@ -24,9 +24,28 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   exit 0
 fi
 
-app="${1:?Usage: argo-manual-sync.sh <app-name> [--apply]}"
+app="${1:?Usage: argo-manual-sync.sh <app-name> [--apply --yes]}"
+shift
+if ! [[ "$app" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]]; then
+  echo "ERROR: invalid Argo CD app name '$app' (expected Kubernetes DNS label: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?\$)" >&2
+  exit 2
+fi
+
 mode="diff"
-[[ "${2:-}" == "--apply" ]] && mode=apply
+confirmed=false
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --apply) mode="apply"; shift ;;
+    --yes)   confirmed=true; shift ;;
+    -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "ERROR: unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+if [[ "$mode" == "apply" && "$confirmed" != true ]]; then
+  echo "REFUSED: --apply requires --yes (confirm explicitly with the user before mutating the cluster)." >&2
+  exit 2
+fi
 
 for tool in helm yq jq gh kubectl; do
   command -v "$tool" >/dev/null || { echo "Missing $tool (install via your package manager, e.g. brew install $tool)" >&2; exit 1; }
@@ -68,7 +87,11 @@ if jq -e '.helm.valuesObject // empty' <<<"$chart_src" >/dev/null; then
   jq '.helm.valuesObject' <<<"$chart_src" | yq -P >"$work/values/inline.yml"
   helm_args+=(-f "$work/values/inline.yml")
 fi
-while read -r p; do helm_args+=(--set "$p"); done < <(jq -r '.helm.parameters[]? | "\(.name)=\(.value)"' <<<"$chart_src")
+while IFS=$'\t' read -r pname pval; do
+  [[ -n "$pname" ]] || continue
+  escaped_val="${pval//,/\\,}"
+  helm_args+=(--set-string "${pname}=${escaped_val}")
+done < <(jq -r '.helm.parameters[]? | "\(.name)\t\(.value)"' <<<"$chart_src")
 
 if ! helm pull "oci://$registry/$chart" --version "$chart_version" --untar -d "$work" >/dev/null 2>&1; then
   if [[ "$registry" == *.azurecr.io ]] && command -v az >/dev/null; then

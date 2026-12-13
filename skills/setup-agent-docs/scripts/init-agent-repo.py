@@ -151,19 +151,29 @@ def main(argv: list[str] | None = None) -> int:
         prog="init-agent-repo.py",
         description="Bootstrap a tight, non-derivable AGENTS.md + CLAUDE.md symlink for a repo.",
     )
-    ap.add_argument("--repo", default=".", help="Target repository path (default: current directory)")
+    ap.add_argument("--repo", default=None, help="Target directory or repository path (default: git root or cwd)")
     ap.add_argument("--dry-run", action="store_true", help="Print generated AGENTS.md without writing files")
     ap.add_argument("--force", action="store_true", help="Overwrite existing AGENTS.md")
     args = ap.parse_args(argv)
 
-    target = Path(args.repo).expanduser().resolve()
+    explicit_repo = args.repo is not None
+    target = Path(args.repo if explicit_repo else ".").expanduser().resolve()
     if not target.is_dir():
         print(f"init-agent-repo: path not found: {target}", file=sys.stderr)
         return 2
 
-    repo = detect_repo_root(target)
+    repo = target if explicit_repo else detect_repo_root(target)
     agents_path = repo / "AGENTS.md"
     claude_path = repo / "CLAUDE.md"
+
+    if agents_path.is_symlink() and not args.dry_run:
+        resolved_target = os.readlink(agents_path)
+        print(
+            f"init-agent-repo: refusing to write through symlink {agents_path} -> {resolved_target}; "
+            "remove or replace the symlink explicitly first",
+            file=sys.stderr,
+        )
+        return 1
 
     if agents_path.exists() and not args.force and not args.dry_run:
         print(f"init-agent-repo: {agents_path} already exists (use --force to overwrite or --dry-run to preview)", file=sys.stderr)

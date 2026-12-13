@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic unit tests for skills/ask-glow/scripts/glow-doctor.py (fake PATH, no real tools)."""
+from __future__ import annotations
+
 import os
 import re
 import shutil

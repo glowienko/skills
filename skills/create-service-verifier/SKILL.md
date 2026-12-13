@@ -22,7 +22,7 @@ Set `S=<skill-dir>/../scripts` (flat install) or `<skill-dir>/../../scripts` (pl
    - `run-e2e-proof.sh`: boot the real harness, exercise critical HTTP/Kafka/DB entry points, require health `200`, emit `E2E: PASS|FAIL`, and clean up in an `EXIT` trap.
    - `verify-docker.sh` (when `Dockerfile` exists): build/run on an ephemeral port; verify health `200`, critical endpoints' status and `Content-Type`, and non-root UID; clean up in an `EXIT` trap.
    - `preflight.sh [--base REF]`: docs/tests → fast; production/API/config/migrations → full + E2E; image/build/compose changes → add Docker verification.
-   - Append a concise `AGENTS.md` command table requiring verbatim outputs. Limit generated files to `scripts/` and `AGENTS.md`.
+   - Document a concise command table in `AGENTS.md` requiring verbatim outputs. Limit generated files to `scripts/` and `AGENTS.md`.
    Done when `bash -n` passes for every script, each exits non-zero on an unknown flag or invalid `--base`, `verify.sh --fast` exits `0`, and `AGENTS.md` lists every generated script.
 
 ## Hand-off

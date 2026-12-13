@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Monitor-ready watch over a pull request's CI checks: prints one line per event and exits
-# deterministically once all checks settle. Bash 3.2 safe (macOS & Linux); keeps macOS awake via caffeinate.
+# deterministically once all checks settle. Bash 3.2 safe (macOS & Linux); opt-in --caffeinate on macOS.
 # Usage:
-#   pr-ci-watch.sh [--interval <sec>] [--timeout <sec>] [--grace <sec>] [--no-caffeinate] (<pr-url> | <owner/repo> <pr> | [<repo-dir>])
+#   pr-ci-watch.sh [--interval <sec>] [--timeout <sec>] [--grace <sec>] [--caffeinate] (<pr-url> | <owner/repo> <pr> | [<repo-dir>])
 # Options:
 #   --interval <sec>  poll interval in seconds (default: 20)
 #   --timeout <sec>   max total wait in seconds before failing closed (default: 1800)
 #   --grace <sec>     wait for checks to appear after push before failing with NO CHECKS (default: 60)
-#   --no-caffeinate   do not spawn caffeinate on macOS
+#   --caffeinate      keep macOS awake via caffeinate while watching (off by default)
 # Events & exit codes:
 #   CI WAITING: <N> pending (<names>)
 #   CI FAILED: <name> (<state>) <link>
@@ -24,13 +24,14 @@ usage() {
 interval=20
 timeout=1800
 grace=60
-use_caffeinate=true
+use_caffeinate=false
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --interval)      interval="${2:?--interval requires seconds}"; shift 2 ;;
     --timeout)       timeout="${2:?--timeout requires seconds}"; shift 2 ;;
     --grace)         grace="${2:?--grace requires seconds}"; shift 2 ;;
+    --caffeinate)    use_caffeinate=true; shift ;;
     --no-caffeinate) use_caffeinate=false; shift ;;
     -h|--help)       usage; exit 0 ;;
     --)              shift; break ;;
@@ -83,17 +84,19 @@ while true; do
   now=$(date +%s)
   elapsed=$((now - start_ts))
 
-  # gh pr checks exits 8 when checks are pending, 1 when any failed, 0 when all passed; capture stdout regardless.
-  raw=$(gh pr checks "$pr" -R "$repo" --json name,state,bucket,link,workflow 2>/dev/null) || {
-    if [ -z "$raw" ]; then
-      if [ "$elapsed" -ge "$timeout" ]; then
-        echo "CI: TIMEOUT (gh pr checks unavailable after ${elapsed}s)"
-        exit 2
-      fi
-      sleep "$interval"
-      continue
+  # gh pr checks exits 8 when checks are pending, 1 when any failed, 0 when all passed; capture stdout & stderr.
+  err_file="$st/gh.err"
+  rc=0
+  raw=$(gh pr checks "$pr" -R "$repo" --json name,state,bucket,link,workflow 2>"$err_file") || rc=$?
+  if [ -z "$raw" ]; then
+    err_msg="$(cat "$err_file" 2>/dev/null || true)"
+    if printf '%s' "$err_msg" | grep -qi 'no checks reported'; then
+      raw="[]"
+    else
+      echo "CI: ERROR gh pr checks failed (exit $rc): ${err_msg:-no output}" >&2
+      exit 2
     fi
-  }
+  fi
 
   total=$(jq -r 'length' <<<"$raw" 2>/dev/null || echo "")
   if [ -z "$total" ]; then
