@@ -46,34 +46,25 @@ import sys
 import zipfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from glow_secrets import SAFE_SECRET_VALUE_RE, SECRET_LEAF_KEYS, is_literal_secret as _shared_is_literal_secret  # noqa: E402
+
 CONFIG_FILE_RE = re.compile(
     r"^(?:application|bootstrap)(?:-[A-Za-z0-9_.-]+)?\.(?:ya?ml|properties)$",
     re.IGNORECASE,
 )
-LOCAL_OR_DEV_CONFIG_RE = re.compile(
-    r"^(?:application|bootstrap)-(?:local|dev|test|it|ci|sandbox|stub)[A-Za-z0-9_.-]*\.(?:ya?ml|properties)$",
-    re.IGNORECASE,
-)
-SECRET_LEAF_KEYS = {
-    "password",
-    "passwd",
-    "secret",
-    "clientsecret",
-    "apikey",
-    "privatekey",
-    "accesskey",
-    "signingkey",
-    "passphrase",
-    "token",
-    "authtoken",
-    "accesstoken",
-    "bearertoken",
-    "refreshtoken",
-}
-SAFE_SECRET_VALUE_RE = re.compile(
-    r"^(?:\$\{.*\}|ENC\(.*\)|vault:|sm://|gcp-secret:|azure-keyvault:|classpath:|file:|true|false|null|~|\d+|\*+|__[A-Za-z0-9_.-]+__|<[^>]+>)$",
-    re.IGNORECASE,
-)
+DEFAULT_LOCAL_PROFILES = ("local", "dev", "test", "it", "ci", "sandbox", "stub")
+
+
+def build_local_config_re(profiles: tuple[str, ...] = DEFAULT_LOCAL_PROFILES) -> re.Pattern[str]:
+    joined = "|".join(re.escape(p) for p in profiles)
+    return re.compile(
+        rf"^(?:application|bootstrap)-(?:{joined})(?:[-_.][^.]*)?\.(?:ya?ml|properties)$",
+        re.IGNORECASE,
+    )
+
+
+LOCAL_OR_DEV_CONFIG_RE = build_local_config_re(DEFAULT_LOCAL_PROFILES)
 JVM_EXTS = {".java", ".kt", ".kts"}
 SKIP_DIRS = {
     ".git",
@@ -800,21 +791,105 @@ def discover_metadata(
     return idx, ver
 
 
-def is_prod_config_path(rel_path: str) -> bool:
+def is_test_config_path(rel_path: str) -> bool:
+    parts = Path(rel_path).parts
+    if "test" in parts:
+        return True
+    for i in range(len(parts) - 1):
+        if parts[i] == "src" and parts[i + 1] != "main":
+            return True
+    return False
+
+
+def _load_local_profiles(repo_root: Path | None, cli_profiles: str | None) -> tuple[str, ...]:
+    if cli_profiles:
+        items = tuple(p.strip().lower() for p in cli_profiles.split(",") if p.strip())
+        if items:
+            return items
+    if repo_root is not None:
+        agents = repo_root / "AGENTS.md"
+        if agents.is_file():
+            try:
+                txt = agents.read_text(encoding="utf-8", errors="ignore")
+                m = re.search(r"local-profiles\s*:\s*([^\n]+)", txt, re.IGNORECASE)
+                if m:
+                    items = tuple(
+                        tok.strip().strip("`").lower()
+                        for tok in re.split(r"[,\s]+", m.group(1))
+                        if tok.strip()
+                    )
+                    if items:
+                        return items
+            except OSError:
+                pass
+    return DEFAULT_LOCAL_PROFILES
+
+
+def is_prod_config_path(rel_path: str, local_profiles: tuple[str, ...] = DEFAULT_LOCAL_PROFILES) -> bool:
+    if is_test_config_path(rel_path):
+        return False
+    if build_local_config_re(local_profiles).match(Path(rel_path).name):
+        return False
     norm = rel_path.replace("\\", "/")
-    if "/test/" in f"/{norm}" or norm.startswith("test/"):
-        return False
-    if LOCAL_OR_DEV_CONFIG_RE.match(Path(rel_path).name):
-        return False
     return "/main/resources/" in f"/{norm}" or norm.startswith("config/")
 
 
-def is_non_local_config(rel_path: str) -> bool:
+def is_non_local_config(rel_path: str, local_profiles: tuple[str, ...] = DEFAULT_LOCAL_PROFILES) -> bool:
     """True for config that ships to a deployed environment (not a test path or local/dev/test profile file)."""
-    norm = rel_path.replace("\\", "/")
-    if "/test/" in f"/{norm}" or norm.startswith("test/"):
+    if is_test_config_path(rel_path):
         return False
-    return LOCAL_OR_DEV_CONFIG_RE.match(Path(rel_path).name) is None
+    return build_local_config_re(local_profiles).match(Path(rel_path).name) is None
+
+
+def _profile_expr_is_local(expr: str, local_profiles: tuple[str, ...]) -> bool:
+    """Return True when a Spring on-profile expression activates ONLY for local/test profiles."""
+    cleaned = _strip_scalar_quotes(expr).strip()
+    if not cleaned or "${" in cleaned:
+        return False
+    # Negated profiles (e.g. `!prod`) can match non-local environments
+    if "!" in cleaned:
+        return False
+    tokens = [t.strip().lower() for t in re.split(r"[,|&()\s]+", cleaned) if t.strip()]
+    if not tokens:
+        return False
+    local_set = {p.lower() for p in local_profiles}
+    return all(t in local_set or any(t.startswith(f"{lp}-") or t.startswith(f"{lp}_") for lp in local_set) for t in tokens)
+
+
+def _local_profile_lines(rel_path: str, text: str, local_profiles: tuple[str, ...]) -> set[int]:
+    """Return 1-based line numbers belonging to YAML `---` or `.properties` `#---` docs scoped to local profiles."""
+    is_yaml = Path(rel_path).suffix.lower() in (".yml", ".yaml")
+    doc_ranges: list[tuple[int, int, list[str]]] = []
+    cur_start = 1
+    cur_lines: list[str] = []
+    for idx, line in enumerate(text.splitlines(), start=1):
+        s = line.strip()
+        is_sep = (s == "---") if is_yaml else (s in ("#---", "!---"))
+        if is_sep:
+            if cur_lines:
+                doc_ranges.append((cur_start, idx - 1, cur_lines))
+            cur_start = idx + 1
+            cur_lines = []
+        else:
+            cur_lines.append(line)
+    if cur_lines:
+        doc_ranges.append((cur_start, cur_start + len(cur_lines) - 1, cur_lines))
+
+    local_lines: set[int] = set()
+    on_profile_keys = {
+        normalize_key("spring.config.activate.on-profile"),
+        normalize_key("spring.profiles"),
+    }
+    for start_ln, end_ln, dlines in doc_ranges:
+        doc_text = "\n".join(dlines)
+        if is_yaml:
+            doc_leaves, _ = parse_yaml_keys(doc_text)
+        else:
+            doc_leaves = parse_properties_keys(doc_text)
+        profile_vals = [val for _ln, k, val in doc_leaves if normalize_key(k) in on_profile_keys]
+        if profile_vals and all(_profile_expr_is_local(v, local_profiles) for v in profile_vals):
+            local_lines.update(range(start_ln, end_ln + 1))
+    return local_lines
 
 
 def _strip_scalar_quotes(value: str) -> str:
@@ -843,7 +918,7 @@ def _yaml_key_values(text: str, target_norm_key: str) -> list[tuple[int, str]]:
             continue
 
         if sequence_indent is not None:
-            if stripped.startswith("-") and indent > sequence_indent:
+            if stripped.startswith("-") and indent >= sequence_indent:
                 item = _strip_scalar_quotes(stripped[1:])
                 if item:
                     out.append((lineno, item))
@@ -886,21 +961,30 @@ def _parse_exposure_value(raw_value: str) -> list[str]:
 
 
 def check_production_safety_props(
-    rel_path: str, text: str, leaves: list[tuple[int, str, str]]
+    rel_path: str,
+    text: str,
+    leaves: list[tuple[int, str, str]],
+    *,
+    local_profiles: tuple[str, ...] = DEFAULT_LOCAL_PROFILES,
+    local_lines: set[int] | None = None,
 ) -> list[tuple[str, int, str, str]]:
-    """Metadata-independent safety invariants for deployed config (ddl-auto, open-in-view, actuator exposure)."""
+    """Metadata-independent safety invariants for deployed config."""
     findings: list[tuple[str, int, str, str]] = []
-    if not is_non_local_config(rel_path):
+    if not is_non_local_config(rel_path, local_profiles):
         return findings
 
+    skip_lines = local_lines or set()
     is_yaml = Path(rel_path).suffix.lower() in (".yml", ".yaml")
     for lineno, raw_key, raw_val in leaves:
+        if lineno in skip_lines:
+            continue
         norm = normalize_key(raw_key)
         if "${" in raw_val:
             continue
         value = _strip_scalar_quotes(raw_val)
+        low_val = value.lower()
         if norm == normalize_key(DDL_AUTO_NORM_KEY):
-            if value.lower() in UNSAFE_DDL_AUTO_VALUES:
+            if low_val in UNSAFE_DDL_AUTO_VALUES:
                 findings.append(
                     (
                         "jpa-ddl-auto-unsafe",
@@ -911,7 +995,7 @@ def check_production_safety_props(
                     )
                 )
         elif norm == normalize_key(OPEN_IN_VIEW_NORM_KEY):
-            if value.lower() == "true":
+            if low_val == "true":
                 findings.append(
                     (
                         "open-in-view-enabled",
@@ -921,6 +1005,45 @@ def check_production_safety_props(
                         "(lazy loading in the view, connection starvation); set `open-in-view: false`",
                     )
                 )
+        elif re.match(r"^management\.endpoint\.[^.]+\.showvalues$", norm) and low_val == "always":
+            findings.append(
+                (
+                    "actuator-show-values-always",
+                    lineno,
+                    norm,
+                    f"`{raw_key}: {value}` leaks secret/config property values over actuator; use `never` or `when-authorized`",
+                )
+            )
+        elif norm in (
+            normalize_key("server.error.include-stacktrace"),
+            normalize_key("server.error.include-message"),
+        ) and low_val == "always":
+            findings.append(
+                (
+                    "error-details-exposed",
+                    lineno,
+                    norm,
+                    f"`{raw_key}: {value}` exposes internal error details/stacktraces to callers; use `never` in deployed config",
+                )
+            )
+        elif norm == normalize_key("spring.h2.console.enabled") and low_val == "true":
+            findings.append(
+                (
+                    "h2-console-enabled",
+                    lineno,
+                    norm,
+                    "`spring.h2.console.enabled: true` exposes an in-browser SQL console in deployed config",
+                )
+            )
+        elif norm == normalize_key("logging.level.root") and low_val in ("debug", "trace"):
+            findings.append(
+                (
+                    "root-debug-logging",
+                    lineno,
+                    norm,
+                    f"`{raw_key}: {value}` floods production logs and risks leaking payloads; set root to `INFO` or `WARN`",
+                )
+            )
 
     if is_yaml:
         exposure_values = _yaml_key_values(text, EXPOSURE_INCLUDE_NORM_KEY)
@@ -930,7 +1053,7 @@ def check_production_safety_props(
 
     exposure_key = normalize_key(EXPOSURE_INCLUDE_NORM_KEY)
     for lineno, raw_value in exposure_values:
-        if "${" in raw_value:
+        if lineno in skip_lines or "${" in raw_value:
             continue
         for token in _parse_exposure_value(raw_value):
             lowered = token.lower()
@@ -940,7 +1063,7 @@ def check_production_safety_props(
                         "actuator-unsafe-exposure",
                         lineno,
                         f"{exposure_key}:*",
-                        f"`management.endpoints.web.exposure.include` exposes `*` (every actuator endpoint); "
+                        "`management.endpoints.web.exposure.include` exposes `*` (every actuator endpoint); "
                         "list only `health,info,metrics,prometheus`",
                     )
                 )
@@ -960,14 +1083,9 @@ def check_production_safety_props(
 
 def is_literal_secret(raw_key: str, raw_val: str) -> bool:
     val = raw_val.strip()
-    if not val or val in ("{}", "[]") or SAFE_SECRET_VALUE_RE.match(val):
+    if not val or val in ("{}", "[]") or "${" in val:
         return False
-    if "${" in val:
-        return False
-    parts = normalize_key(raw_key).split(".")
-    if not parts:
-        return False
-    return parts[-1] in SECRET_LEAF_KEYS
+    return _shared_is_literal_secret(raw_key, val)
 
 
 def check_key_against_metadata(
@@ -1029,7 +1147,11 @@ def check_key_against_metadata(
 
 
 def scan_config_text(
-    rel_path: str, text: str, idx: MetadataIndex
+    rel_path: str,
+    text: str,
+    idx: MetadataIndex,
+    *,
+    local_profiles: tuple[str, ...] = DEFAULT_LOCAL_PROFILES,
 ) -> tuple[list[tuple[str, int, str, str]], list[tuple[str, int, str, str]]]:
     """Return (blockers, warnings) as lists of (rule, line_no, key, message)."""
     blockers: list[tuple[str, int, str, str]] = []
@@ -1050,10 +1172,11 @@ def scan_config_text(
     else:
         leaves = parse_properties_keys(text)
 
-    check_secrets = is_prod_config_path(rel_path)
+    local_lines = _local_profile_lines(rel_path, text, local_profiles)
+    check_secrets = is_prod_config_path(rel_path, local_profiles)
 
     for lineno, raw_key, raw_val in leaves:
-        if check_secrets and is_literal_secret(raw_key, raw_val):
+        if check_secrets and lineno not in local_lines and is_literal_secret(raw_key, raw_val):
             blockers.append(
                 (
                     "literal-secret-in-config",
@@ -1076,7 +1199,15 @@ def scan_config_text(
         if w:
             warnings.append(w)
 
-    blockers.extend(check_production_safety_props(rel_path, text, leaves))
+    blockers.extend(
+        check_production_safety_props(
+            rel_path,
+            text,
+            leaves,
+            local_profiles=local_profiles,
+            local_lines=local_lines,
+        )
+    )
 
     return blockers, warnings
 
@@ -1164,6 +1295,7 @@ def main() -> int:
     parser.add_argument("--repo-root", default=".", help="Repository root directory (default: .)")
     parser.add_argument("--metadata", action="append", default=[], help="Explicit metadata .json/.jar/dir path (repeatable)")
     parser.add_argument("--boot-version", default=None, help="Override detected Spring Boot version")
+    parser.add_argument("--local-profiles", default=None, help="Comma-separated local/non-prod profile names (default: local,dev,test,it,ci,sandbox,stub)")
     parser.add_argument("--strict", action="store_true", help="Exit 2 if Spring config files changed but no metadata found")
     args = parser.parse_args()
 
@@ -1173,6 +1305,7 @@ def main() -> int:
         parser.error("--all cannot be combined with --file")
 
     repo_root = Path(args.repo_root).resolve()
+    local_profiles = _load_local_profiles(repo_root, args.local_profiles)
 
     try:
         if args.all:
@@ -1240,14 +1373,18 @@ def main() -> int:
         if not full.is_file():
             continue
         cur_text = full.read_text(encoding="utf-8", errors="ignore")
-        cur_b, cur_w = scan_config_text(rel, cur_text, idx)
+        cur_b, cur_w = scan_config_text(rel, cur_text, idx, local_profiles=local_profiles)
         if not cur_b and not cur_w:
             continue
         if args.all or not args.base:
             _diff_collect(rel, cur_b, cur_w, [], [])
         else:
             old_text = base_file_text(args.base, rel, repo_root)
-            old_b, old_w = scan_config_text(rel, old_text, idx) if old_text is not None else ([], [])
+            old_b, old_w = (
+                scan_config_text(rel, old_text, idx, local_profiles=local_profiles)
+                if old_text is not None
+                else ([], [])
+            )
             _diff_collect(rel, cur_b, cur_w, old_b, old_w)
 
     for rel in jvm_files:

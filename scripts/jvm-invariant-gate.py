@@ -2,33 +2,33 @@
 """
 jvm-invariant-gate.py: Diff-scoped deterministic invariant checks for Java + Kotlin repos.
 
-Usage: jvm-invariant-gate.py --base REF
+Usage: jvm-invariant-gate.py --base REF [--file PATH ...] [--boot-version VER]
 
 Enforces BLOCKER invariants on changes introduced since REF (legacy debt at REF is ignored
 via multiset diffing, matching static-gate.py):
-  1. transactional-on-private  @Transactional on a private method
-  2. entity-data-class         @Entity on a Kotlin data class
-  3. domain-framework-import   ..domain.. file importing a framework (org.springframework.*,
-                               jakarta.persistence.*, java.sql.*, org.hibernate.*,
-                               com.fasterxml.jackson.*, tools.jackson.*, org.apache.kafka.*,
-                               jakarta.servlet.*, jakarta.ws.rs.*, okhttp3.*, io.ktor.client.*,
-                               org.apache.hc.*) or a cross-layer ..adapter(s)../..infrastructure.. type
-  4. field-injection           @Autowired / @Inject on a field (incl. Kotlin lateinit var)
-  5. edited-migration          Flyway/Liquibase migration already present at REF was edited
-  6. mock-only-test            Test file calls verify()/Mockito.verify with zero assertions
-  7. javax-on-boot3+           javax.{persistence,validation,servlet}.* import on Boot 3+
-  8. removed-security-adapter  WebSecurityConfigurerAdapter usage on Boot 3+
-  9. junit4-on-boot3+          org.junit.Test / RunWith in tests on Boot 3+
- 10. global-scope-usage        GlobalScope.launch/async/produce/actor/future in prod Kotlin
- 11. runblocking-in-suspend    runBlocking called inside a suspend fun in prod Kotlin
- 12. run-catching-in-suspend   runCatching inside a suspend fun that does not rethrow
-                               CancellationException (swallows structured cancellation)
- 13. bigdecimal-double-ctor    BigDecimal(<float/double literal>) in prod Java/Kotlin
-                               (binary-rounded value instead of the exact decimal)
+  1. transactional-on-private      @Transactional on a private method
+  2. entity-data-class             @Entity on a Kotlin data class
+  3. domain-framework-import       src/main/**/domain/** file importing a framework or adapter/infrastructure
+  4. field-injection               @Autowired / @Inject on a field (constructor-param emits WARNING)
+  5. edited-migration / deleted-migration / duplicate-migration-version / out-of-order-migration
+  6. mock-only-test                @Test method (or test file) calls verify()/coVerify() with zero assertions
+  7. javax-on-boot3+               javax.{persistence,validation,servlet}.* import on Boot 3+
+  8. removed-security-adapter      WebSecurityConfigurerAdapter usage on Boot 3+
+  9. junit4-on-boot3+              org.junit.Test / RunWith in tests on Boot 3+
+ 10. global-scope-usage            GlobalScope.launch/async/produce/actor/future in prod Kotlin
+ 11. runblocking-in-suspend        runBlocking called inside a suspend fun in prod Kotlin
+ 12. run-catching-in-suspend       runCatching inside a suspend fun without CancellationException rethrow or .getOrThrow()
+ 13. bigdecimal-double-ctor        BigDecimal(<float/double literal>) in prod Java/Kotlin
+ 14. spring-proxy-self-invocation  Same-class call to @Transactional/@Async/@Cacheable method (bypasses proxy)
+ 15. jpa-eager-collection          @OneToMany/@ManyToMany with FetchType.EAGER
+ 16. http-client-no-timeout        RestClient/WebClient/RestTemplate built without timeout configuration
+ 17. scheduled-without-lock        @Scheduled when Helm replicaCount > 1 without @SchedulerLock / db-scheduler
+ 18. kotlin-missing-allopen / kotlin-missing-jpa  Kotlin proxy/JPA annotations without compiler plugin
 
-Diff-scoped WARNINGs in src/test/ (never fail the gate by themselves):
- 14. dirties-context-in-test   New @DirtiesContext (destroys the Spring TestContext cache)
- 15. thread-sleep-in-test      New Thread.sleep( (use Awaitility or runTest instead)
+Diff-scoped WARNINGs (never fail the gate by themselves):
+ 19. dirties-context-in-test       New @DirtiesContext in src/test/
+ 20. thread-sleep-in-test          New Thread.sleep( in src/test/
+ 21. redundant-constructor-autowired  @Autowired on constructor parameter
 
 Exit codes:
   0  PASS (0 new blockers; warnings may be present)
@@ -46,10 +46,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from glow_boot import detect_spring_boot_major, version_tuple  # noqa: E402
+
 JVM_EXTS = {".java", ".kt", ".kts"}
-MIGRATION_EXTS = {".sql", ".xml", ".yml", ".yaml", ".json"}
-FLYWAY_VERSIONED_RE = re.compile(r"^V\d+(?:[._]\d+)*__.*\.sql$")
+MIGRATION_EXTS = {".sql", ".xml", ".yml", ".yaml", ".json", ".kt", ".java"}
+FLYWAY_VERSIONED_RE = re.compile(r"^V(\d+(?:[._]\d+)*)__.*\.(?:sql|kt|java)$")
 LIQUIBASE_MASTER_RE = re.compile(r"(?:^|[._-])master\.", re.IGNORECASE)
+
+# Mask Kotlin backtick identifiers (`doesn't save`) before stripping quotes/comments.
+KOTLIN_BACKTICK_RE = re.compile(r"`[^`\n]+`")
 
 # Strip comments while preserving line count and string literals.
 COMMENT_OR_STRING_RE = re.compile(
@@ -57,6 +63,8 @@ COMMENT_OR_STRING_RE = re.compile(
 )
 
 TRANSACTIONAL_RE = re.compile(r"@Transactional\b")
+PROXY_ANNO_RE = re.compile(r"@(?:Transactional|Async|Cacheable)\b")
+ALLOPEN_ANNO_RE = re.compile(r"@(?:Transactional|Async|Cacheable|Configuration)\b")
 ENTITY_RE = re.compile(r"@Entity\b")
 AUTOWIRED_RE = re.compile(r"@(?:(?:field|param):)?(?:Autowired|Inject)\b")
 FIELD_ANNOTATION_RE = re.compile(r"@field:(?:Autowired|Inject)\b")
@@ -65,7 +73,6 @@ DOMAIN_FORBIDDEN_IMPORT_RE = re.compile(
     r"org\.hibernate\.|com\.fasterxml\.jackson\.|tools\.jackson\.|org\.apache\.kafka\.|"
     r"jakarta\.servlet\.|jakarta\.ws\.rs\.|okhttp3\.|io\.ktor\.client\.|org\.apache\.hc\.)"
 )
-# A domain file may not depend on its own adapters/infrastructure (dependency inversion points inwards).
 DOMAIN_CROSS_LAYER_IMPORT_RE = re.compile(
     r"^\s*import\s+(?:static\s+)?(?P<path>(?:[\w$]+\.)*(?:adapters?|infrastructure))\."
 )
@@ -76,13 +83,15 @@ KOTLIN_FIELD_RE = re.compile(r"\b(?:lateinit\s+)?(?:val|var)\b")
 KOTLIN_NON_FIELD_RE = re.compile(r"\b(?:fun|constructor|class|interface|object)\b")
 
 VERIFY_CALL_RE = re.compile(
-    r"\b(?:Mockito\.)?verify(?:Exactly|Order|Sequence|All)?\s*[\({]"
+    r"(?:\bMockito\.|\b|(?<!\w)co)[vV]erify(?:Exactly|Order|Sequence|All)?\s*[\({]"
 )
 ASSERT_CALL_RE = re.compile(
     r"(?:\bassert[A-Z]\w*(?:\s*<[^>]+>)?\s*[\({]|\bassert\s*[\({]|\bshould[A-Z]\w*\b|\.should\b|"
-    r"\bexpect[A-Z]\w*(?:\s*<[^>]+>)?\s*[\({]|\.andExpect\s*\(|\.expectStatus\s*\(|\.expectBody\s*\(|"
-    r"\.isEqualTo\s*\(|\.isInstanceOf\s*\(|\.containsExactly\b|\bfail\s*\(|\bconfirmVerified\s*\(|\bstatusCode\s*\()"
+    r"\bexpect[A-Z]\w*(?:\s*<[^>]+>)?\s*[\({]|\.andExpect(?:All)?\s*[\({]|\bstatus\s*\{|\bjsonPath\s*\(|"
+    r"\.expectStatus\s*\(|\.expectBody\s*\(|\.isEqualTo\s*\(|\.isInstanceOf\s*\(|\.containsExactly\b|"
+    r"\bfail\s*\(|\bconfirmVerified\s*\(|\bstatusCode\s*\()"
 )
+TEST_ANNOTATION_RE = re.compile(r"@(?:Test|ParameterizedTest|RepeatedTest|TestFactory)\b")
 JAVAX_BOOT3_IMPORT_RE = re.compile(
     r"^\s*import\s+(?:static\s+)?(javax\.(?:persistence|validation|servlet)\.)"
 )
@@ -99,8 +108,7 @@ SUSPEND_FUN_RE = re.compile(
 RUN_BLOCKING_RE = re.compile(r"\brunBlocking\s*(?:<(?:[^<>]|<[^<>]*>)+>\s*)?[({]")
 RUN_CATCHING_RE = re.compile(r"\brunCatching\s*[({]")
 CANCELLATION_RETHROW_RE = re.compile(r"\bCancellationException\b")
-# Java/Kotlin floating-point literal: requires a fraction or an exponent, so integers,
-# longs, and hex literals stay out. Suffixes f/F/d/D are optional.
+GET_OR_THROW_RE = re.compile(r"\.\s*getOrThrow\s*\(\s*\)")
 FLOAT_LITERAL_PATTERN = (
     r"(?:(?:\d[\d_]*\.[\d_]*|\.[\d_]+)(?:[eE][+-]?\d+)?|\d[\d_]*[eE][+-]?\d+)[fFdD]?"
 )
@@ -111,104 +119,36 @@ BIGDECIMAL_FLOAT_CTOR_RE = re.compile(
 )
 DIRTIES_CONTEXT_RE = re.compile(r"@(?:org\.springframework\.test\.annotation\.)?DirtiesContext\b")
 THREAD_SLEEP_RE = re.compile(r"\bThread\s*\.\s*sleep\s*\(")
-WARNING_RULES = {"dirties-context-in-test", "thread-sleep-in-test"}
+EAGER_COLLECTION_RE = re.compile(r"@(?:OneToMany|ManyToMany)\s*\([^)]*FetchType\s*\.\s*EAGER[^)]*\)", re.DOTALL)
+HTTP_CLIENT_BUILD_RE = re.compile(
+    r"\b(?:RestClient\s*\.\s*builder\s*\(|WebClient\s*\.\s*builder\s*\(|new\s+RestTemplate\s*\(\s*\))"
+)
+HTTP_TIMEOUT_HINT_RE = re.compile(
+    r"\b(?:connectTimeout|readTimeout|responseTimeout|setConnectTimeout|setReadTimeout|"
+    r"ClientHttpRequestFactory|HttpComponentsClientHttpRequestFactory|JdkClientHttpRequestFactory|"
+    r"ReactorClientHttpConnector|CONNECT_TIMEOUT_MILLIS|ReadTimeoutHandler|requestFactory)\b"
+)
+SCHEDULED_RE = re.compile(r"@Scheduled\b")
+SHEDLOCK_OR_DBSCHED_RE = re.compile(r"@SchedulerLock\b|\b(?:RecurringTask|OneTimeTask|Tasks\.recurring|SchedulerClient)\b")
+
+WARNING_RULES = {"dirties-context-in-test", "thread-sleep-in-test", "redundant-constructor-autowired"}
 NEW_DECL_LINE_RE = re.compile(
     r"(?:(?:public|private|protected|internal|override|open|final|abstract|sealed|data|value|inline|suspend|companion)\s+)*"
     r"(?:fun|val|var|class|interface|object|typealias|constructor|init)\b"
 )
 
 
-def _boot_version_from_pom_text(txt: str) -> str | None:
-    m = re.search(
-        r"<artifactId>spring-boot-(?:starter-parent|dependencies)</artifactId>\s*<version>([^<]+)</version>",
-        txt,
-    )
-    if m and not m.group(1).strip().startswith("${"):
-        return m.group(1).strip()
-    m = re.search(r"<spring-boot\.version>([^<]+)</spring-boot\.version>", txt)
-    if m and not m.group(1).strip().startswith("${"):
-        return m.group(1).strip()
-    return None
-
-
-def _version_tuple(ver: str) -> tuple[int, ...]:
-    return tuple(int(p) for p in re.findall(r"\d+", ver))
-
-
-def _resolve_m2_pom(group_id: str, artifact_id: str, version: str) -> Path | None:
-    artifact_dir = Path.home() / ".m2" / "repository" / Path(*group_id.split(".")) / artifact_id
-    exact = artifact_dir / version / f"{artifact_id}-{version}.pom"
-    if exact.is_file():
-        return exact
-    mm = re.match(r"^(\d+\.\d+)\.", version)
-    if not mm or not artifact_dir.is_dir():
-        return None
-    prefix = mm.group(1) + "."
-    candidates: list[tuple[tuple[int, ...], Path]] = []
-    for child in artifact_dir.iterdir():
-        if child.is_dir() and child.name.startswith(prefix):
-            pom = child / f"{artifact_id}-{child.name}.pom"
-            if pom.is_file():
-                candidates.append((_version_tuple(child.name), pom))
-    if not candidates:
-        return None
-    candidates.sort(key=lambda item: item[0], reverse=True)
-    return candidates[0][1]
-
-
-def detect_spring_boot_major(repo_root: Path, override: str | None = None) -> int | None:
-    ver = override
-    if not ver:
-        pom = repo_root / "pom.xml"
-        if pom.is_file():
-            cur_pom: Path | None = pom
-            for _ in range(6):
-                if cur_pom is None or not cur_pom.is_file():
-                    break
-                txt = cur_pom.read_text(encoding="utf-8", errors="ignore")
-                ver = _boot_version_from_pom_text(txt)
-                if ver:
-                    break
-                pm = re.search(r"<parent>([\s\S]*?)</parent>", txt)
-                if not pm:
-                    break
-                block = pm.group(1)
-                gm = re.search(r"<groupId>([^<]+)</groupId>", block)
-                am = re.search(r"<artifactId>([^<]+)</artifactId>", block)
-                vm = re.search(r"<version>([^<]+)</version>", block)
-                if not (gm and am and vm):
-                    break
-                g, a, v = gm.group(1).strip(), am.group(1).strip(), vm.group(1).strip()
-                if v.startswith("${"):
-                    break
-                cur_pom = _resolve_m2_pom(g, a, v)
-        if not ver:
-            for name in ("build.gradle.kts", "build.gradle"):
-                gf = repo_root / name
-                if gf.is_file():
-                    txt = gf.read_text(encoding="utf-8", errors="ignore")
-                    m = re.search(r"""org\.springframework\.boot["']?\s*\)?\s*version\s*["']([^"']+)["']""", txt)
-                    if m:
-                        ver = m.group(1).strip()
-                        break
-        if not ver:
-            catalog = repo_root / "gradle" / "libs.versions.toml"
-            if catalog.is_file():
-                txt = catalog.read_text(encoding="utf-8", errors="ignore")
-                m = re.search(r"""spring[-_]?boot\s*=\s*["']([^"']+)["']""", txt, re.IGNORECASE)
-                if m:
-                    ver = m.group(1).strip()
-    if not ver:
-        return None
-    mm = re.match(r"^(\d+)", ver.strip())
-    return int(mm.group(1)) if mm else None
-
-
 def git(*args: str) -> str:
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
 
 
-def strip_comments(text: str) -> str:
+def _mask_backticks(text: str) -> str:
+    return KOTLIN_BACKTICK_RE.sub(lambda m: "`" + ("_" * (len(m.group(0)) - 2)) + "`", text)
+
+
+def strip_comments(text: str, is_kt: bool = False) -> str:
+    src = _mask_backticks(text) if is_kt else text
+
     def _repl(m: re.Match[str]) -> str:
         tok = m.group(0)
         if tok.startswith("//"):
@@ -217,12 +157,13 @@ def strip_comments(text: str) -> str:
             return "\n" * tok.count("\n")
         return tok
 
-    return COMMENT_OR_STRING_RE.sub(_repl, text)
+    return COMMENT_OR_STRING_RE.sub(_repl, src)
 
 
-def strip_comments_and_strings(text: str) -> str:
+def strip_comments_and_strings(text: str, is_kt: bool = False) -> str:
     """Replace comments and string/char literals with spaces while preserving line numbers."""
-    return COMMENT_OR_STRING_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
+    src = _mask_backticks(text) if is_kt else text
+    return COMMENT_OR_STRING_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), src)
 
 
 def _find_suspend_body_span(code: str, after_fun_pos: int) -> tuple[int, int] | None:
@@ -313,13 +254,6 @@ _KOTLIN_CONTINUATION_TAIL_RE = re.compile(
 
 
 def _kotlin_statement_span(code: str, start: int, limit: int) -> tuple[int, int]:
-    """Approximate the end of the Kotlin statement/expression chain starting at `start`.
-
-    Used to scope `CancellationException` rethrow detection to the `runCatching` call itself
-    rather than the whole function body: a rethrow in an unrelated later statement must not
-    mask a swallowing call, and a chained `.onFailure { ... }` on continuation lines must stay
-    inside the window. Deliberately errs towards a wider window (fewer false positives).
-    """
     pos = start
     depth = 0
     while pos < limit:
@@ -348,7 +282,7 @@ def _kotlin_statement_span(code: str, start: int, limit: int) -> tuple[int, int]
 
 def scan_kotlin_coroutines(content: str) -> list[tuple[int, str, str]]:
     """Scan non-test Kotlin source for GlobalScope, runBlocking inside suspend fun, and cancelling runCatching."""
-    code = strip_comments_and_strings(content)
+    code = strip_comments_and_strings(content, is_kt=True)
     out: list[tuple[int, str, str]] = []
 
     for m in GLOBAL_SCOPE_RE.finditer(code):
@@ -388,13 +322,15 @@ def scan_kotlin_coroutines(content: str) -> list[tuple[int, str, str]]:
             stmt_start, stmt_end = _kotlin_statement_span(code, rcm.start(), body_end)
             if CANCELLATION_RETHROW_RE.search(code, stmt_start, stmt_end):
                 continue
+            if GET_OR_THROW_RE.search(code, stmt_start, stmt_end):
+                continue
             lineno = code.count("\n", 0, rcm.start()) + 1
             out.append(
                 (
                     lineno,
                     "run-catching-in-suspend",
                     "runCatching inside a suspend function swallows CancellationException and breaks structured "
-                    "cancellation; use try/catch and rethrow CancellationException (or inspect it in onFailure)",
+                    "cancellation; use try/catch and rethrow CancellationException (or close with .getOrThrow())",
                 )
             )
 
@@ -405,7 +341,6 @@ def scan_bigdecimal_float_ctor(code: str) -> list[tuple[int, str, str]]:
     """Flag BigDecimal built from a binary floating-point literal (string/integer forms are safe)."""
     out: list[tuple[int, str, str]] = []
     for m in BIGDECIMAL_FLOAT_CTOR_RE.finditer(code):
-        # `foo.BigDecimal(...)` is a different type/function; only bare or `java.math.` qualifies.
         if not m.group("ctor") and not m.group("qual"):
             prev = code[m.start() - 1] if m.start() > 0 else ""
             if prev and (prev.isalnum() or prev in "_$."):
@@ -423,10 +358,109 @@ def scan_bigdecimal_float_ctor(code: str) -> list[tuple[int, str, str]]:
     return out
 
 
+def _extract_brace_block(code: str, open_brace_pos: int) -> tuple[int, int] | None:
+    if open_brace_pos < 0 or open_brace_pos >= len(code) or code[open_brace_pos] != "{":
+        return None
+    depth = 1
+    pos = open_brace_pos + 1
+    n = len(code)
+    while pos < n and depth > 0:
+        if code[pos] == "{":
+            depth += 1
+        elif code[pos] == "}":
+            depth -= 1
+        pos += 1
+    return open_brace_pos, pos
+
+
+def scan_mock_only_tests(code: str) -> list[tuple[int, str, str]]:
+    """Flag @Test methods (or whole file if no @Test annotation) that call verify/coVerify with zero assertions."""
+    out: list[tuple[int, str, str]] = []
+    test_annos = list(TEST_ANNOTATION_RE.finditer(code))
+    if not test_annos:
+        if VERIFY_CALL_RE.search(code) and not ASSERT_CALL_RE.search(code):
+            out.append((1, "mock-only-test", "test calls verify()/coVerify()/Mockito.verify with zero assertions"))
+        return out
+
+    checked_any = False
+    for m in test_annos:
+        # Find the opening `{` of this test method body before the next @Test
+        brace_pos = code.find("{", m.end())
+        if brace_pos == -1:
+            continue
+        span = _extract_brace_block(code, brace_pos)
+        if span is None:
+            continue
+        checked_any = True
+        b_start, b_end = span
+        body = code[b_start:b_end]
+        if VERIFY_CALL_RE.search(body) and not ASSERT_CALL_RE.search(body):
+            lineno = code.count("\n", 0, m.start()) + 1
+            out.append((lineno, "mock-only-test", "test calls verify()/coVerify()/Mockito.verify with zero assertions"))
+
+    if not checked_any and VERIFY_CALL_RE.search(code) and not ASSERT_CALL_RE.search(code):
+        out.append((1, "mock-only-test", "test calls verify()/coVerify()/Mockito.verify with zero assertions"))
+    return out
+
+
+def scan_self_invocation(code: str, is_kt: bool) -> list[tuple[int, str, str]]:
+    """Detect same-class calls to @Transactional/@Async/@Cacheable methods (Spring AOP proxy bypass)."""
+    lines = code.splitlines()
+    proxied_methods: dict[str, int] = {}
+    for i, raw in enumerate(lines):
+        if not PROXY_ANNO_RE.search(raw):
+            continue
+        stripped = raw.strip()
+        same_line_decl = strip_leading_annotations(stripped)
+        target_line = (i, same_line_decl) if same_line_decl else next_declaration_line(lines, i)
+        if target_line is None:
+            continue
+        t_idx, t_decl = target_line
+        if is_kt:
+            m = re.search(r"\bfun\s+(?:<[^>]+>\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\(", t_decl)
+        else:
+            m = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\([^)]*\)\s*(?:throws\b[^{]*)?\{?", t_decl)
+            if m and m.group(1) in {"class", "interface", "enum", "record", "if", "for", "while", "switch", "catch"}:
+                m = None
+        if m:
+            proxied_methods[m.group(1)] = t_idx + 1
+
+    if not proxied_methods:
+        return []
+
+    out: list[tuple[int, str, str]] = []
+    for name, decl_line in proxied_methods.items():
+        # Find bare `name(` or `this.name(` calls outside the declaration line itself
+        pat = re.compile(rf"(?:(?:\bthis\s*\.\s*)|(?<![A-Za-z0-9_$.]))\b{re.escape(name)}\s*\(")
+        for idx, line in enumerate(lines, start=1):
+            if idx == decl_line:
+                continue
+            # Ignore method declarations/overrides with the same name
+            if re.search(rf"\bfun\s+{re.escape(name)}\s*\(", line):
+                continue
+            if re.search(rf"\b(?:public|private|protected|override|open|final|void)\b.*\b{re.escape(name)}\s*\(", line):
+                continue
+            if pat.search(line):
+                out.append(
+                    (
+                        idx,
+                        "spring-proxy-self-invocation",
+                        f"same-class call to `{name}()` bypasses Spring AOP proxy (@Transactional/@Async/@Cacheable); "
+                        "extract the proxied method to a separate bean",
+                    )
+                )
+    return out
+
+
 def is_test_path(rel_path: str) -> bool:
     p = Path(rel_path)
-    if "test" in p.parts:
+    parts = p.parts
+    if "test" in parts:
         return True
+    # Any Gradle/Maven non-main source set: src/integrationTest/, src/testFixtures/, src/it/, etc.
+    for i in range(len(parts) - 1):
+        if parts[i] == "src" and parts[i + 1] != "main":
+            return True
     name = p.name
     return any(
         name.endswith(suffix)
@@ -439,9 +473,36 @@ def is_src_test_path(rel_path: str) -> bool:
     return any(parts[i : i + 2] == ("src", "test") for i in range(len(parts) - 1))
 
 
-def is_domain_path(rel_path: str) -> bool:
+def _load_agents_domain_packages(repo_root: Path) -> list[str]:
+    agents = repo_root / "AGENTS.md"
+    if not agents.is_file():
+        return []
+    try:
+        txt = agents.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return []
+    m = re.search(r"domain-packages\s*:\s*([^\n]+)", txt, re.IGNORECASE)
+    if not m:
+        return []
+    return [tok.strip().strip("`") for tok in re.split(r"[,\s]+", m.group(1)) if tok.strip()]
+
+
+def is_domain_path(rel_path: str, extra_domain_packages: list[str] | None = None) -> bool:
     p = Path(rel_path)
-    return "domain" in p.parts and not is_test_path(rel_path)
+    if p.suffix == ".kts":
+        return False
+    if is_test_path(rel_path):
+        return False
+    parts = p.parts
+    if extra_domain_packages:
+        norm = rel_path.replace("\\", "/")
+        for pkg in extra_domain_packages:
+            pkg_path = pkg.replace(".", "/").strip("/")
+            if pkg_path and f"/{pkg_path}/" in f"/{norm}":
+                return True
+    if "src" in parts:
+        return any(parts[i : i + 2] == ("src", "main") for i in range(len(parts) - 1)) and "domain" in parts
+    return "domain" in parts
 
 
 def is_immutable_migration(rel_path: str) -> bool:
@@ -450,24 +511,113 @@ def is_immutable_migration(rel_path: str) -> bool:
         return False
     norm = rel_path.replace("\\", "/")
     name = p.name
-    # Flyway versioned migrations (V1__*.sql); repeatable R__*.sql are intentionally editable
+    # Flyway versioned migrations ONLY (V<n>__*.{sql,kt,java}); repeatable R__*, undo U<n>__*, and callbacks (afterMigrate.sql) are editable
     if FLYWAY_VERSIONED_RE.match(name):
-        return True
-    if ("/db/migration/" in f"/{norm}" or "/db/migrations/" in f"/{norm}") and not name.startswith("R__"):
         return True
     if (
         "/db/changelog/" in f"/{norm}"
         or "/db/changelogs/" in f"/{norm}"
         or "/liquibase/" in f"/{norm}"
     ):
+        if p.suffix.lower() in {".kt", ".java"}:
+            return False
         if LIQUIBASE_MASTER_RE.search(name):
             return False
         return True
     return False
 
 
+def _detect_helm_multi_replica(repo_root: Path) -> bool:
+    for pattern in ("helm/**/values*.yaml", "helm/**/values*.yml", "charts/**/values*.yaml", "charts/**/values*.yml", "deploy/**/values*.y*ml"):
+        for f in repo_root.glob(pattern):
+            if not f.is_file():
+                continue
+            try:
+                txt = f.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            m = re.search(r"^\s*replicaCount\s*:\s*(\d+)", txt, re.MULTILINE)
+            if m and int(m.group(1)) > 1:
+                return True
+    return False
+
+
+def _detect_kotlin_compiler_plugins(repo_root: Path) -> tuple[bool, bool, bool]:
+    """Return (has_kotlin_build, has_allopen_spring, has_jpa_noarg)."""
+    build_texts: list[str] = []
+    for name in ("build.gradle.kts", "build.gradle", "pom.xml"):
+        p = repo_root / name
+        if p.is_file():
+            try:
+                build_texts.append(p.read_text(encoding="utf-8", errors="ignore"))
+            except OSError:
+                pass
+    if not build_texts:
+        return False, True, True
+    combined = "\n".join(build_texts)
+    has_kotlin = bool(
+        re.search(r"kotlin-maven-plugin|org\.jetbrains\.kotlin\.jvm|kotlin\(\s*\"jvm\"\s*\)", combined)
+    )
+    if not has_kotlin:
+        return False, True, True
+    has_allopen = bool(
+        re.search(r"plugin\.spring|kotlin\(\s*\"plugin\.spring\"\s*\)|kotlin-spring|allopen|<plugin>spring</plugin>", combined)
+    )
+    has_jpa = bool(
+        re.search(r"plugin\.jpa|kotlin\(\s*\"plugin\.jpa\"\s*\)|kotlin-jpa|noarg|<plugin>jpa</plugin>", combined)
+    )
+    return True, has_allopen, has_jpa
+
+
+def _kotlin_entity_has_noarg_ctor(lines: list[str], class_idx: int) -> bool:
+    """Return True if a Kotlin @Entity class already has a JVM no-arg constructor (explicit or all-defaulted primary ctor)."""
+    if re.search(r"\bconstructor\s*\(\s*\)", "\n".join(lines[class_idx : min(len(lines), class_idx + 80)])):
+        return True
+    joined = "\n".join(lines[class_idx : min(len(lines), class_idx + 25)])
+    m = re.search(
+        r"\bclass\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:<[^>]+>\s*)?(?:(?:public|protected|internal|private)\s+constructor\s*)?([({])",
+        joined,
+    )
+    if not m:
+        return False
+    if m.group(1) == "{":
+        return True
+    start = m.end() - 1
+    depth = 0
+    end = start
+    while end < len(joined):
+        if joined[end] == "(":
+            depth += 1
+        elif joined[end] == ")":
+            depth -= 1
+            if depth == 0:
+                break
+        end += 1
+    params_str = joined[start + 1 : end].strip()
+    if not params_str:
+        return True
+    params: list[str] = []
+    buf: list[str] = []
+    d = 0
+    for ch in params_str:
+        if ch in "(<":
+            d += 1
+        elif ch in ")>":
+            d = max(0, d - 1)
+        elif ch == "," and d == 0:
+            p = "".join(buf).strip()
+            if p:
+                params.append(p)
+            buf = []
+            continue
+        buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        params.append(tail)
+    return bool(params) and all("=" in p for p in params)
+
+
 def _strip_one_annotation(s: str) -> tuple[str, int]:
-    """Strip one leading @Annotation(...) from s. Returns (remainder, unclosed_paren_depth)."""
     m = re.match(r"^@\w+(?::\w+)?", s)
     if not m:
         return s, 0
@@ -503,8 +653,6 @@ def strip_leading_annotations(line: str) -> str:
 
 
 def next_declaration_line(lines: list[str], start_idx: int, max_lookahead: int = 12) -> tuple[int, str] | None:
-    """Return (0-based idx, stripped line) of the first non-blank, non-annotation line after start_idx."""
-    # Check if start_idx itself opens a multi-line annotation (unclosed parens)
     s0 = lines[start_idx].strip()
     paren_depth = 0
     while s0.startswith("@"):
@@ -541,21 +689,46 @@ def next_declaration_line(lines: list[str], start_idx: int, max_lookahead: int =
     return None
 
 
+def _paren_depth_at_line_starts(code_no_strings: str) -> list[int]:
+    """Return paren depth at the beginning of each line (0-based index)."""
+    depths: list[int] = []
+    depth = 0
+    for line in code_no_strings.splitlines():
+        depths.append(depth)
+        for ch in line:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth = max(0, depth - 1)
+    return depths
+
+
 def scan_jvm_file(
-    rel_path: str, content: str, boot_major: int | None = None
+    rel_path: str,
+    content: str,
+    boot_major: int | None = None,
+    *,
+    extra_domain_packages: list[str] | None = None,
+    helm_multi_replica: bool = False,
+    kotlin_plugins: tuple[bool, bool, bool] = (False, True, True),
 ) -> list[tuple[int, str, str]]:
     """Return list of (1-based line, rule_id, message) findings for a Java/Kotlin file."""
-    cleaned = strip_comments(content)
-    lines = cleaned.splitlines()
     ext = Path(rel_path).suffix
     is_kt = ext in {".kt", ".kts"}
+    cleaned = strip_comments(content, is_kt=is_kt)
+    code_no_strings = strip_comments_and_strings(content, is_kt=is_kt)
+    lines = cleaned.splitlines()
+    paren_depths = _paren_depth_at_line_starts(code_no_strings)
     test_file = is_test_path(rel_path)
-    domain_file = is_domain_path(rel_path)
+    domain_file = is_domain_path(rel_path, extra_domain_packages)
     out: list[tuple[int, str, str]] = []
+
+    has_kt_build, has_allopen, has_jpa = kotlin_plugins
 
     for i, raw in enumerate(lines):
         lineno = i + 1
         stripped = raw.strip()
+        line_paren_depth = paren_depths[i] if i < len(paren_depths) else 0
 
         # 1. @Transactional on private method
         if TRANSACTIONAL_RE.search(raw):
@@ -568,7 +741,7 @@ def scan_jvm_file(
                 elif not is_kt and JAVA_PRIVATE_METHOD_RE.search(t_decl):
                     out.append((t_idx + 1, "transactional-on-private", "@Transactional on private Java method"))
 
-        # 2. @Entity on Kotlin data class
+        # 2. @Entity on Kotlin data class + missing kotlin-jpa plugin
         if is_kt and ENTITY_RE.search(raw):
             same_line_decl = strip_leading_annotations(stripped)
             target_line = (i, same_line_decl) if same_line_decl else next_declaration_line(lines, i)
@@ -576,6 +749,27 @@ def scan_jvm_file(
                 t_idx, t_decl = target_line
                 if KOTLIN_DATA_CLASS_RE.search(t_decl):
                     out.append((t_idx + 1, "entity-data-class", "@Entity on Kotlin data class breaks JPA proxy/equality"))
+            if has_kt_build and not has_jpa and not test_file:
+                cls_idx = target_line[0] if target_line is not None else i
+                if not _kotlin_entity_has_noarg_ctor(lines, cls_idx):
+                    out.append(
+                        (lineno, "kotlin-missing-jpa", "@Entity in Kotlin without kotlin-jpa/noarg plugin (JPA requires a no-arg constructor)")
+                    )
+
+        # 18a. Missing kotlin-spring / allopen plugin on proxied Kotlin class
+        if is_kt and not test_file and has_kt_build and not has_allopen and ALLOPEN_ANNO_RE.search(raw):
+            same_line_decl = strip_leading_annotations(stripped)
+            target_line = (i, same_line_decl) if same_line_decl else next_declaration_line(lines, i)
+            if target_line is not None:
+                t_idx, t_decl = target_line
+                if re.search(r"\bclass\b", t_decl) and not re.search(r"\b(?:open|abstract)\b", t_decl):
+                    out.append(
+                        (
+                            t_idx + 1,
+                            "kotlin-missing-allopen",
+                            "Spring proxy annotation on final Kotlin class without kotlin-spring/allopen plugin",
+                        )
+                    )
 
         # 3. ..domain.. importing frameworks or its own adapters/infrastructure
         if domain_file:
@@ -598,6 +792,14 @@ def scan_jvm_file(
         if not test_file and AUTOWIRED_RE.search(raw):
             if FIELD_ANNOTATION_RE.search(raw):
                 out.append((lineno, "field-injection", "field injection via @field:Autowired/@field:Inject"))
+            elif line_paren_depth > 0:
+                out.append(
+                    (
+                        lineno,
+                        "redundant-constructor-autowired",
+                        "@Autowired on constructor parameter is redundant in Spring; rely on single-constructor injection",
+                    )
+                )
             else:
                 same_line_decl = strip_leading_annotations(stripped)
                 target_line = (i, same_line_decl) if same_line_decl else next_declaration_line(lines, i)
@@ -607,7 +809,6 @@ def scan_jvm_file(
                         if KOTLIN_FIELD_RE.search(t_decl) and not KOTLIN_NON_FIELD_RE.search(t_decl):
                             out.append((t_idx + 1, "field-injection", "field injection on Kotlin property/lateinit var"))
                     else:
-                        # Java field: has type + name ending in ; or =, without ( before ; or =
                         head = re.split(r"[;=]", t_decl, maxsplit=1)[0]
                         if "(" not in head and "class " not in head and "interface " not in head:
                             out.append((t_idx + 1, "field-injection", "field injection via @Autowired/@Inject on Java field"))
@@ -628,7 +829,7 @@ def scan_jvm_file(
                     (
                         lineno,
                         "removed-security-adapter",
-                        f"`WebSecurityConfigurerAdapter` was removed in Spring Boot 3+ (declare a `SecurityFilterChain` bean)",
+                        "`WebSecurityConfigurerAdapter` was removed in Spring Boot 3+ (declare a `SecurityFilterChain` bean)",
                     )
                 )
             if test_file and JUNIT4_IMPORT_RE.match(raw):
@@ -640,21 +841,50 @@ def scan_jvm_file(
                     )
                 )
 
-    # 6. Mock-only test
-    if test_file and VERIFY_CALL_RE.search(cleaned) and not ASSERT_CALL_RE.search(cleaned):
-        out.append((1, "mock-only-test", "test calls verify()/Mockito.verify with zero assertions"))
+    # 6. Mock-only test (per-@Test method when @Test present, else file-level)
+    if test_file:
+        out.extend(scan_mock_only_tests(code_no_strings))
 
     # 10-12. Kotlin coroutine invariants (production code)
     if is_kt and not test_file:
         out.extend(scan_kotlin_coroutines(content))
 
-    # 13. BigDecimal built from a float/double literal (Java + Kotlin production code)
-    if not test_file:
-        out.extend(scan_bigdecimal_float_ctor(strip_comments_and_strings(content)))
+    # 13-17. Production code mechanical checks (Java + Kotlin)
+    if not test_file and ext in {".java", ".kt"}:
+        out.extend(scan_bigdecimal_float_ctor(code_no_strings))
+        out.extend(scan_self_invocation(code_no_strings, is_kt=is_kt))
+        for m in EAGER_COLLECTION_RE.finditer(code_no_strings):
+            lineno = code_no_strings.count("\n", 0, m.start()) + 1
+            out.append(
+                (
+                    lineno,
+                    "jpa-eager-collection",
+                    "FetchType.EAGER on @OneToMany/@ManyToMany causes N+1/cartesian explosions; use LAZY + fetch joins/EntityGraph",
+                )
+            )
+        if not HTTP_TIMEOUT_HINT_RE.search(code_no_strings):
+            for m in HTTP_CLIENT_BUILD_RE.finditer(code_no_strings):
+                lineno = code_no_strings.count("\n", 0, m.start()) + 1
+                out.append(
+                    (
+                        lineno,
+                        "http-client-no-timeout",
+                        "HTTP client created without explicit connect/read timeouts; configure bounded timeouts on the request factory/connector",
+                    )
+                )
+        if helm_multi_replica and SCHEDULED_RE.search(code_no_strings) and not SHEDLOCK_OR_DBSCHED_RE.search(code_no_strings):
+            for m in SCHEDULED_RE.finditer(code_no_strings):
+                lineno = code_no_strings.count("\n", 0, m.start()) + 1
+                out.append(
+                    (
+                        lineno,
+                        "scheduled-without-lock",
+                        "@Scheduled runs on every replica (Helm replicaCount > 1); guard with @SchedulerLock (ShedLock) or db-scheduler",
+                    )
+                )
 
-    # 14-15. Fast Spring test-loop hygiene, restricted to conventional src/test/ sources.
+    # 19-20. Fast Spring test-loop hygiene, restricted to conventional src/test/ sources.
     if is_src_test_path(rel_path):
-        test_code = strip_comments_and_strings(content)
         for pattern, rule, message in (
             (
                 DIRTIES_CONTEXT_RE,
@@ -667,16 +897,16 @@ def scan_jvm_file(
                 "Thread.sleep() slows and destabilizes tests; use Awaitility for external async boundaries or runTest for coroutines",
             ),
         ):
-            for match in pattern.finditer(test_code):
-                lineno = test_code.count("\n", 0, match.start()) + 1
+            for match in pattern.finditer(code_no_strings):
+                lineno = code_no_strings.count("\n", 0, match.start()) + 1
                 out.append((lineno, rule, message))
 
     return out
 
 
 def changed_files(base: str) -> tuple[dict[str, tuple[str, str]], set[str]]:
-    """Return ({current_path: (status, base_path)}, untracked_paths)."""
-    fields = git("diff", "-z", "--name-status", "-M", "--diff-filter=d", base).split("\0")
+    """Return ({current_path: (status, base_path)}, untracked_paths), including deletions (`D`)."""
+    fields = git("-c", "diff.renameLimit=10000", "diff", "-z", "--name-status", "-M30%", base).split("\0")
     changed: dict[str, tuple[str, str]] = {}
     i = 0
     while i < len(fields) - 1:
@@ -698,6 +928,101 @@ def changed_files(base: str) -> tuple[dict[str, tuple[str, str]], set[str]]:
 def read_at_base(base: str, path: str) -> str | None:
     r = subprocess.run(["git", "show", f"{base}:{path}"], capture_output=True, text=True)
     return r.stdout if r.returncode == 0 else None
+
+
+def _base_migration_versions(base: str) -> dict[str, set[tuple[int, ...]]]:
+    """Return {migration_dir: {version_tuple, ...}} for all V<n>__ files at `base`."""
+    r = subprocess.run(["git", "ls-tree", "-r", "--name-only", base], capture_output=True, text=True)
+    by_dir: dict[str, set[tuple[int, ...]]] = collections.defaultdict(set)
+    if r.returncode != 0:
+        return by_dir
+    for rel in r.stdout.splitlines():
+        p = Path(rel)
+        m = FLYWAY_VERSIONED_RE.match(p.name)
+        if m:
+            by_dir[p.parent.as_posix()].add(version_tuple(m.group(1)))
+    return by_dir
+
+
+def _check_flyway_hygiene(
+    base: str,
+    root_path: Path,
+    changed: dict[str, tuple[str, str]],
+    untracked: set[str],
+    target_set: set[str] | None,
+) -> list[str]:
+    """Check edited/deleted/duplicate/out-of-order Flyway & Liquibase migrations."""
+    blockers: list[str] = []
+    base_versions = _base_migration_versions(base)
+
+    # 1. Modified, non-R100 renamed, or deleted existing immutable migrations
+    for cur_path, (status, base_path) in sorted(changed.items()):
+        if target_set is not None and cur_path not in target_set:
+            continue
+        if status == "D":
+            if is_immutable_migration(base_path) and read_at_base(base, base_path) is not None:
+                blockers.append(
+                    f"{base_path}:1: BLOCKER [deleted-migration]: applied migration `{base_path}` was deleted; add a new forward migration instead"
+                )
+            continue
+        if status == "R100":
+            # Pure move with 100% identical content
+            continue
+        if status.startswith(("M", "R")) and (is_immutable_migration(base_path) or is_immutable_migration(cur_path)):
+            if read_at_base(base, base_path) is not None:
+                blockers.append(
+                    f"{cur_path}:1: BLOCKER [edited-migration]: existing migration `{base_path}` was modified; add a new migration instead"
+                )
+
+    # 2. Newly added V<n>__ migrations: check duplicates & out-of-order (< max base version)
+    added_v_files: list[str] = []
+    for p in sorted(untracked):
+        if target_set is not None and p not in target_set:
+            continue
+        if FLYWAY_VERSIONED_RE.match(Path(p).name):
+            added_v_files.append(p)
+    for cur_path, (status, _bp) in sorted(changed.items()):
+        if target_set is not None and cur_path not in target_set:
+            continue
+        if status.startswith("A") and FLYWAY_VERSIONED_RE.match(Path(cur_path).name):
+            added_v_files.append(cur_path)
+
+    for rel in added_v_files:
+        p = Path(rel)
+        m = FLYWAY_VERSIONED_RE.match(p.name)
+        if not m:
+            continue
+        ver_str = m.group(1)
+        ver_t = version_tuple(ver_str)
+        mig_dir_key = p.parent.as_posix()
+        mig_dir_abs = root_path / p.parent
+
+        # Duplicate version number in same migration directory
+        same_ver = []
+        if mig_dir_abs.is_dir():
+            for sib in sorted(mig_dir_abs.iterdir()):
+                if not sib.is_file():
+                    continue
+                sm = FLYWAY_VERSIONED_RE.match(sib.name)
+                if sm and version_tuple(sm.group(1)) == ver_t:
+                    same_ver.append(sib.name)
+        if len(same_ver) > 1:
+            blockers.append(
+                f"{rel}:1: BLOCKER [duplicate-migration-version]: duplicate Flyway version V{ver_str} ({', '.join(same_ver)})"
+            )
+            continue
+
+        # Out-of-order: new version strictly less than highest version already present at base
+        existing_vers = base_versions.get(mig_dir_key)
+        if existing_vers:
+            max_base = max(existing_vers)
+            if ver_t < max_base:
+                max_str = ".".join(str(x) for x in max_base)
+                blockers.append(
+                    f"{rel}:1: BLOCKER [out-of-order-migration]: new migration V{ver_str} is older than highest base migration V{max_str}"
+                )
+
+    return blockers
 
 
 def _normalize_target_file(raw: str, root: Path) -> str:
@@ -738,39 +1063,39 @@ def main() -> int:
         return 2
 
     root_path = Path(root).resolve()
-    boot_major = detect_spring_boot_major(root_path, args.boot_version)
+    extra_domain_packages = _load_agents_domain_packages(root_path)
+    helm_multi_replica = _detect_helm_multi_replica(root_path)
+    kotlin_plugins = _detect_kotlin_compiler_plugins(root_path)
+
     blocker_report: list[str] = []
     warning_report: list[str] = []
 
     if args.file:
         target_files = [_normalize_target_file(f, root_path) for f in args.file]
         target_set = set(target_files)
-        # Rule 5: Edited migrations already present at --base (scoped to --file)
         if args.base:
-            for cur_path, (status, base_path) in sorted(changed.items()):
-                if cur_path in target_set and status.startswith(("M", "R")) and (
-                    is_immutable_migration(base_path) or is_immutable_migration(cur_path)
-                ):
-                    if read_at_base(args.base, base_path) is not None:
-                        blocker_report.append(
-                            f"{cur_path}:1: BLOCKER [edited-migration]: existing migration `{base_path}` was modified; add a new migration instead"
-                        )
+            blocker_report.extend(_check_flyway_hygiene(args.base, root_path, changed, untracked, target_set))
         all_jvm = sorted(p for p in target_set if Path(p).suffix in JVM_EXTS and os.path.isfile(p))
     else:
-        # Rule 5: Edited migrations already present at --base
-        for cur_path, (status, base_path) in sorted(changed.items()):
-            if status.startswith(("M", "R")) and (is_immutable_migration(base_path) or is_immutable_migration(cur_path)):
-                if read_at_base(args.base, base_path) is not None:
-                    blocker_report.append(
-                        f"{cur_path}:1: BLOCKER [edited-migration]: existing migration `{base_path}` was modified; add a new migration instead"
-                    )
+        blocker_report.extend(_check_flyway_hygiene(args.base, root_path, changed, untracked, None))
+        all_jvm = sorted(
+            p
+            for p in (set(changed) | untracked)
+            if Path(p).suffix in JVM_EXTS and os.path.isfile(p)
+        )
 
-        # Source-scanned rules on changed + untracked Java/Kotlin files (multiset diff against --base)
-        all_jvm = sorted(p for p in (set(changed) | untracked) if Path(p).suffix in JVM_EXTS and os.path.isfile(p))
+    boot_major = detect_spring_boot_major(root_path, args.boot_version, target_files=all_jvm or None)
 
     for cur_path in all_jvm:
         cur_text = Path(cur_path).read_text(encoding="utf-8", errors="replace")
-        cur_findings = scan_jvm_file(cur_path, cur_text, boot_major)
+        cur_findings = scan_jvm_file(
+            cur_path,
+            cur_text,
+            boot_major,
+            extra_domain_packages=extra_domain_packages,
+            helm_multi_replica=helm_multi_replica,
+            kotlin_plugins=kotlin_plugins,
+        )
         if not cur_findings:
             continue
 
@@ -779,7 +1104,14 @@ def main() -> int:
             base_path = changed[cur_path][1] if cur_path in changed else cur_path
             base_text = read_at_base(args.base, base_path)
             if base_text is not None:
-                for _line, rule, msg in scan_jvm_file(cur_path, base_text, boot_major):
+                for _line, rule, msg in scan_jvm_file(
+                    base_path,
+                    base_text,
+                    boot_major,
+                    extra_domain_packages=extra_domain_packages,
+                    helm_multi_replica=helm_multi_replica,
+                    kotlin_plugins=kotlin_plugins,
+                ):
                     base_counts[(rule, msg)] += 1
 
         by_key: dict[tuple[str, str], list[int]] = collections.defaultdict(list)
@@ -798,11 +1130,17 @@ def main() -> int:
     report = blocker_report + warning_report
     if report:
         print("\n".join(report))
-    summary = f"JVM-INVARIANTS: {'FAIL' if blocker_report else 'PASS'} ({len(blocker_report)} blockers)"
-    if warning_report:
-        summary += f" ({len(warning_report)} warnings)"
-    print(summary)
-    return 1 if blocker_report else 0
+
+    boot_note = ""
+    if boot_major is None and all_jvm and not args.file:
+        boot_note = " [boot: unknown — rules 7-9 skipped]"
+
+    warn_suffix = f" ({len(warning_report)} warnings)" if warning_report else ""
+    if blocker_report:
+        print(f"JVM-INVARIANTS: FAIL ({len(blocker_report)} blockers){warn_suffix}{boot_note}")
+        return 1
+    print(f"JVM-INVARIANTS: PASS (0 blockers){warn_suffix}{boot_note}")
+    return 0
 
 
 if __name__ == "__main__":
