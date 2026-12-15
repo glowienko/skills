@@ -3,7 +3,7 @@
 glow-doctor.py: Report CLI prerequisites, Context7 MCP status, and repo readiness.
 
 Usage:
-  glow-doctor.py [--repo DIR] [--stack NAME]... [--platform darwin|linux]
+  glow-doctor.py [--repo DIR] [--stack NAME]... [--platform darwin|linux] [--fix]
 
 Stacks: core (always), kotlin, k8s, formal, sonar. With no --stack the stacks are
 detected from the repo (bounded walk, build/vendor directories skipped).
@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -85,11 +86,20 @@ TOOLS: tuple[Tool, ...] = (
     ),
 )
 
+CONTEXT7_URL = "https://mcp.context7.com/mcp"
+CONTEXT7_INSTALL_COMMANDS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "claude": (("claude", "mcp", "add", "--scope", "user", "--transport", "http", "context7", CONTEXT7_URL),),
+    "copilot": (
+        ("copilot", "plugin", "marketplace", "add", "upstash/context7"),
+        ("copilot", "plugin", "install", "context7@context7-marketplace"),
+    ),
+}
+AUTO_INSTALL_AGENTS = frozenset(CONTEXT7_INSTALL_COMMANDS) | {"antigravity"}
 CONTEXT7_INSTALL_HINTS: dict[str, str] = {
-    "claude": "claude mcp add --scope user --transport http context7 https://mcp.context7.com/mcp",
-    "copilot": "copilot plugin marketplace add upstash/context7 && copilot plugin install context7@context7-marketplace",
-    "antigravity": 'add "context7": {"serverUrl": "https://mcp.context7.com/mcp"} to ~/.gemini/config/mcp_config.json',
-    "hermes": "add context7 MCP server (https://mcp.context7.com/mcp) to ~/.hermes/config.yaml",
+    "claude": " ".join(CONTEXT7_INSTALL_COMMANDS["claude"][0]),
+    "copilot": " && ".join(" ".join(cmd) for cmd in CONTEXT7_INSTALL_COMMANDS["copilot"]),
+    "antigravity": f'add "context7": {{"serverUrl": "{CONTEXT7_URL}"}} to ~/.gemini/config/mcp_config.json',
+    "hermes": f"add context7 MCP server ({CONTEXT7_URL}) to ~/.hermes/config.yaml",
 }
 
 
@@ -210,6 +220,79 @@ def check_repo_readiness(repo: Path) -> list[tuple[str, str, str]]:
     return checks
 
 
+def _install_context7_antigravity(home: Path, api_key: str) -> bool:
+    cfg_path = home / ".gemini" / "config" / "mcp_config.json"
+    try:
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        data: dict[str, object] = {}
+        if cfg_path.is_file():
+            raw = cfg_path.read_text(encoding="utf-8", errors="ignore").strip()
+            if raw:
+                try:
+                    parsed = json.loads(raw)
+                except json.JSONDecodeError:
+                    return False
+                if not isinstance(parsed, dict):
+                    return False
+                data = parsed
+        raw_servers = data.get("mcpServers")
+        if isinstance(raw_servers, dict):
+            servers = raw_servers
+        else:
+            servers = {}
+            data["mcpServers"] = servers
+        entry: dict[str, object] = {"serverUrl": CONTEXT7_URL}
+        if api_key:
+            entry["headers"] = {"Authorization": f"Bearer {api_key}"}
+        servers["context7"] = entry
+        cfg_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
+def _install_context7_for_agent(agent: str, home: Path) -> bool:
+    """Install Context7 MCP for `agent` after confirmation; returns True on success."""
+    api_key = os.environ.get("CONTEXT7_API_KEY", "").strip()
+    if agent in CONTEXT7_INSTALL_COMMANDS:
+        for command in CONTEXT7_INSTALL_COMMANDS[agent]:
+            cmd = list(command)
+            if agent == "claude" and api_key:
+                cmd.extend(["--header", f"Authorization: Bearer {api_key}"])
+            try:
+                if subprocess.run(cmd, check=False).returncode != 0:
+                    return False
+            except OSError:
+                return False
+        return True
+    if agent == "antigravity":
+        return _install_context7_antigravity(home, api_key)
+    return False
+
+
+def _prompt_fix_context7(missing_agents: list[str], home: Path) -> None:
+    for agent in missing_agents:
+        if agent not in AUTO_INSTALL_AGENTS:
+            continue  # manual setup only; the doctor already printed the install hint
+        hint = CONTEXT7_INSTALL_HINTS[agent]
+        print(f"Context7 install ({agent}): {hint}")
+        try:
+            answer = input(f"Install Context7 for {agent} now? (y/N) ").strip().lower()
+        except EOFError:
+            answer = ""
+        if answer not in ("y", "yes"):
+            print(f"[!] context7 ({agent}) — skipped")
+            continue
+        if _install_context7_for_agent(agent, home):
+            refreshed = detect_context7(home)
+            if refreshed.get(agent):
+                print(f"[✓] context7 ({agent}) — installed")
+            else:
+                print(f"[!] context7 ({agent}) — command ran but context7 still not detected")
+        else:
+            print(f"[!] context7 ({agent}) — automatic install unavailable; run: {hint}")
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--repo", default=".", help="repository to inspect (default: current directory)")
@@ -225,6 +308,11 @@ def main(argv: list[str]) -> int:
         default=None,
         choices=("darwin", "linux"),
         help="override detected OS for install hints (default: current platform)",
+    )
+    ap.add_argument(
+        "--fix",
+        action="store_true",
+        help="prompt to install Context7 MCP for any detected agent missing it",
     )
     args = ap.parse_args(argv)
 
@@ -258,15 +346,21 @@ def main(argv: list[str]) -> int:
             print(f"missing: {tool.name} ({tool.stack}, {kind}) -> {tool.install_hint(platform)}")
 
     # Context7 MCP detection per installed agent
-    c7 = detect_context7(Path.home())
+    home = Path.home()
+    c7 = detect_context7(home)
+    missing_c7: list[str] = []
     if c7:
         for agent, ok in sorted(c7.items()):
             if ok:
                 print(f"[✓] context7 ({agent})")
             else:
                 print(f"[!] context7 ({agent}) — not configured -> {CONTEXT7_INSTALL_HINTS[agent]}")
+                missing_c7.append(agent)
     else:
         print(f"[!] context7 — not detected -> {CONTEXT7_INSTALL_HINTS['claude']}")
+
+    if args.fix and missing_c7:
+        _prompt_fix_context7(missing_c7, home)
 
     # Repo readiness summary
     readiness = check_repo_readiness(resolved_repo)

@@ -8,7 +8,7 @@ Agent Skills, hooks, and CI gates for JVM/Spring Boot backend repos (Claude Code
 |---|---|
 | `skills/<name>/SKILL.md` | Skill entrypoints, `references/` (on-demand), `scripts/` (skill-local helpers) |
 | `skills/jvm-gates/scripts/` | Shared deterministic JVM/Spring gate scripts (`jvm-gates.sh`, `jvm-invariant-gate.py`, `spring-props-gate.py`, `static-gate.py`, `test-proof.py`, `api-surface.py`, `build-commands.sh`) |
-| `scripts/` | Repo maintenance scripts (`bump-version.sh`, `build-packages.py`, `glow-catalog.py`) |
+| `scripts/` | Repo maintenance scripts (`bump-version.sh`, `build-packages.py`) |
 | `docs/skill-authoring.md` | Authoring standards, invocation policy, and Context7 contract for skills |
 | `agents-src/` & `agents/` | Neutral subagent sources (`agents-src/*.md`) and generated Claude subagents (`agents/*.md`) |
 | `hooks-src/` & `hooks/` | Unified cross-agent hook core (`hooks-src/gate_hook.py`) and generated Claude hooks (`hooks/`) |

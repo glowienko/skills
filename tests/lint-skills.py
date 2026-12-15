@@ -11,9 +11,11 @@ Checks:
      valid `paths:` globs when present, compatibility <= 500 chars)
   2. SKILL.md line budget (default <= 400 lines; no byte cap; no 220-char auto description cap)
   3. references/*.md budget (<= 150 lines; Table of Contents required when > 100 lines)
-  4. Portable paths: all referenced `scripts/*`, `references/*`, and `../<sibling>/*` exist on disk;
-     `../<sibling>/scripts/*` requires `<sibling>` in `metadata.glow-requires`;
-     forbids `<skill-dir>` placeholders and hardcoded `~/.agents/skills/` or `~/.claude/skills/` paths
+  4. Portable paths across SKILL.md and references/*.md: all referenced `scripts/*`, `references/*`,
+     and `../<sibling>/*` exist on disk; `../<sibling>/scripts/*` requires `<sibling>` in
+     `metadata.glow-requires` and `Bash("${CLAUDE_SKILL_DIR}/../<sibling>/scripts/*" *)` in
+     `allowed-tools`; forbids `<skill-dir>` placeholders and hardcoded `~/.agents/skills/` or
+     `~/.claude/skills/` paths
   5. No `tests/` or `evals/` directories inside `skills/<name>/`
   6. Registration parity in bin/cli.mjs (KNOWN_GROUPS) and .claude-plugin/plugin.json (skills)
   7. Manifest version parity (plugin.json, .claude-plugin/plugin.json,
@@ -279,9 +281,16 @@ def check_manifest_versions(root: Path) -> list[str]:
     return errors
 
 
-def check_references(root: Path, skill_dir: Path, text: str, declared_requires: set[str]) -> list[str]:
+def check_references(
+    root: Path,
+    skill_dir: Path,
+    text: str,
+    declared_requires: set[str],
+    allowed_tools: str = "",
+) -> list[str]:
     errors: list[str] = []
     seen: set[str] = set()
+    reported_allow_missing: set[str] = set()
 
     if SKILL_DIR_PLACEHOLDER_RE.search(text):
         errors.append("deprecated `<skill-dir>` placeholder; use relative paths (`scripts/...` or `../jvm-gates/scripts/...`)")
@@ -304,11 +313,16 @@ def check_references(root: Path, skill_dir: Path, text: str, declared_requires: 
         target = root / "skills" / sibling / rel_path
         if not target.exists():
             errors.append(f"missing sibling path `{key}` (expected skills/{sibling}/{rel_path})")
-        if rel_path.startswith("scripts/") and sibling not in declared_requires:
-            # Allow story-workflow -> pr-publish/scripts or require metadata.glow-requires for all script deps
-            if sibling == "jvm-gates":
+        if rel_path.startswith("scripts/"):
+            if sibling not in declared_requires:
                 errors.append(
                     f"references `../{sibling}/{rel_path}` without declaring `metadata.glow-requires: {sibling}`"
+                )
+            expected_allow = f'Bash("${{CLAUDE_SKILL_DIR}}/../{sibling}/scripts/*" *)'
+            if expected_allow not in allowed_tools and sibling not in reported_allow_missing:
+                reported_allow_missing.add(sibling)
+                errors.append(
+                    f"references `../{sibling}/{rel_path}` without `{expected_allow}` in `allowed-tools`"
                 )
     masked = SIBLING_REF_RE.sub("", masked)
 
@@ -362,6 +376,7 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
         text = skill_md.read_text(encoding="utf-8")
         lines = text.splitlines()
         declared_requires: set[str] = set()
+        allowed_tools = ""
 
         # 1. Frontmatter
         fm, fm_err = parse_frontmatter(text)
@@ -369,6 +384,7 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
             errors.append(f"skills/{entry.name}/SKILL.md: {fm_err}")
         elif fm is not None:
             declared_requires = parse_glow_requires(fm)
+            allowed_tools = fm.get("allowed-tools", "")
             name = fm.get("name", "")
             desc = fm.get("description", "")
             compat = fm.get("compatibility")
@@ -439,9 +455,13 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
                     errors.append(
                         f"skills/{entry.name}/references/{ref_md.name}: deprecated `<skill-dir>` placeholder"
                     )
+                for ref_err in check_references(
+                    root, entry, ref_text, declared_requires, allowed_tools=allowed_tools
+                ):
+                    errors.append(f"skills/{entry.name}/references/{ref_md.name}: {ref_err}")
 
         # 4. Referenced paths exist and sibling script deps are declared
-        for ref_err in check_references(root, entry, text, declared_requires):
+        for ref_err in check_references(root, entry, text, declared_requires, allowed_tools=allowed_tools):
             errors.append(f"skills/{entry.name}/SKILL.md: {ref_err}")
 
     # Validate agents/*.md and agents-src/*.md frontmatter

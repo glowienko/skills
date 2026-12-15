@@ -6,7 +6,7 @@ disable-model-invocation: true
 argument-hint: <plan, ADR, spec, or ticket>
 allowed-tools: Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)
 metadata:
-  glow-requires: jvm-gates
+  glow-requires: jvm-gates, jvm-spring-backend
 ---
 
 # JVM Implement

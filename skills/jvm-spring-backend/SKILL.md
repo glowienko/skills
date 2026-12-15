@@ -11,6 +11,7 @@ paths:
   - "**/pom.xml"
   - "**/*.gradle"
   - "**/*.gradle.kts"
+allowed-tools: Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)
 metadata:
   glow-requires: jvm-gates
 ---

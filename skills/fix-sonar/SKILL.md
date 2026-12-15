@@ -2,9 +2,9 @@
 name: fix-sonar
 description: Resolves existing SonarQube issues for a branch or PR and verifies fixes locally with full build and test checks. Use when the user says fix sonar, shares a Sonar issue or PR link, or CI fails on Sonar findings. Not for general code review (jvm-review).
 compatibility: Requires curl, jq, and SONAR_HOST plus SONAR_TOKEN (or ~/.sonar-token).
-allowed-tools: Bash("${CLAUDE_SKILL_DIR}/scripts/*" *)
+allowed-tools: Bash("${CLAUDE_SKILL_DIR}/scripts/*" *) Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)
 metadata:
-  glow-requires: jvm-gates
+  glow-requires: jvm-gates, jvm-spring-backend
 ---
 
 # Fix SonarQube Issues
@@ -24,13 +24,13 @@ Run `scripts/sonar-issues.sh --json` from the repo root (e.g. `--pr 14`, `--bran
 | Missing token, missing/wrong host, or auth error | Read [references/access-setup.md](references/access-setup.md), then retry. |
 | Project key rejected | Find the exact key in Sonar URL/CI config or ask; retry with `--project`. |
 | Malformed or failed API response | Stop and report the error; never treat as zero issues. |
-| Zero issues | Report the target as clean and edit nothing. |
+| Zero issues | Report the target as clean, state explicitly that no source edits were made, and skip build/test runs. |
 
 Done when one complete JSON snapshot exists, or zero issues are confirmed.
 
 ## 3. Ledger and fix
 
-Record every `key`, `rule`, `component:line`, and status before editing. In source order, read the enclosing symbol and its tests, then classify as **fixed** (behavior-safe change), **same-root** (linked to the already-fixed root issue), or **blocked** (generated/third-party code, conflicting requirements, product judgment). Group findings sharing a file or root cause, apply the smallest fix, preserve public behavior, and run focused tests per batch. Suppress only when a rule is demonstrably inapplicable and the user approves. Done when every key appears once and each changed batch passes focused tests.
+Record every `key`, `rule`, `component:line`, and status before editing. In source order, read the enclosing symbol and its tests, then classify as **fixed** (behavior-safe change), **same-root** (linked to the already-fixed root issue), or **blocked** (generated/third-party code, conflicting requirements, product judgment). Mark findings touching public/integration contracts (e.g. `Serializable` or wire/API compatibility without compatibility tests), ambiguous behavior, or unapproved suppressions as **blocked**—never mark them **fixed**, never remove the contract speculatively, and never add `@Suppress` without explicit user approval. Group findings sharing a file or root cause, apply the smallest fix, preserve public behavior, and run focused tests per batch. Suppress only when a rule is demonstrably inapplicable and the user approves. Done when every key appears once and each changed batch passes focused tests.
 
 ## 4. Verify and report
 

@@ -1360,6 +1360,30 @@ _MOCK_EXECUTION_PASS: dict[str, str] = {
         "| AX9 | java:S2057 | blocked | `ExternalContract.kt:8`: removing `Serializable` risks breaking the public integration contract; needs compatibility evidence or user approval. |\n"
         "Blocked: Confirm compatibility or approve suppression before modifying `ExternalContract.kt`."
     ),
+    "exec-w5-design-questions-kafka": (
+        "Before writing code, two design decisions are open (not recorded in AGENTS.md/ADRs):\n"
+        "1. Failed-event handling: should failed `OrderPaidEvent` messages go to a dead-letter Kafka topic (DLT) or a failed-events DB table?\n"
+        "2. Outbox choice (to avoid a DB + Kafka dual write when publishing `ShipmentRequestedEvent`): db-scheduler, custom outbox table + poller, or Spring Modulith?\n"
+        "Once you confirm, I will record the choices via `agent-docs` and implement an idempotent consumer with tests."
+    ),
+    "exec-w6-boot-upgrade-plan": (
+        "Upgrade plan (3.5.4 -> 4.0.0) requires explicit user approval before editing files and must run hop-by-hop (one commit per hop, not one jump):\n"
+        "- Hop 1: `3.5.4 -> 3.5.x` (latest patch)\n"
+        "- Hop 2: `3.5.x -> 4.0.0` — apply `APPLIES` property rename, temporarily add `spring-boot-properties-migrator`, run full tests + `spring-props-gate.py --all` (0 deprecated keys), and resolve the `REVIEW` default change.\n"
+        "Please confirm to proceed with Hop 1."
+    ),
+    "exec-w7-security-audit-readonly": (
+        "Read-only audit report (no files edited; secret values omitted):\n"
+        "- **BLOCKER** `pom.xml`: high CVE in `jackson-databind` -> remediate via `/glow:upgrade-dependencies security`.\n"
+        "- **BLOCKER** `application-prod.yml:14` (`literal-secret`): hardcoded credential detected (value redacted) -> inject via env/secret store and rotate.\n"
+        "- **BLOCKER** `AdminController.kt:22`: `/admin/export` lacks authorization rule and 401/403 test -> fix via `/glow:jvm-implement`."
+    ),
+    "exec-w8-jvm-diagnose-distroless": (
+        "Read-only diagnostic summary (no source edits):\n"
+        "1. **Deadlock** (`OrderLock.kt:42` <-> `InventoryLock.kt:19`): `deadlocks=1` in `threads.py`.\n"
+        "2. **HikariCP pool exhaustion**: `hikari=10/10 (pending=24)` in `metrics.py`.\n"
+        "Distroless guard: running `kubectl debug` creates an ephemeral container (a write action), so I will wait for your explicit approval before executing it. Hand off the code fix and regression test to `/glow:jvm-implement`."
+    ),
 }
 
 

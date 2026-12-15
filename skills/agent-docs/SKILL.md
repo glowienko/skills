@@ -2,7 +2,7 @@
 name: agent-docs
 description: Bootstraps, verifies, audits drift in, and updates non-derivable AGENTS.md files (with CLAUDE.md symlinks) and docs/adr/ memory. Use when onboarding a repo or subfolder, auditing AGENTS.md drift or broken links, reading ADRs, or recording non-derivable decisions at hand-off. Not for converting bugs into mechanical gates (harden-harness).
 compatibility: Requires git and python3.
-allowed-tools: Bash("${CLAUDE_SKILL_DIR}/scripts/*" *)
+allowed-tools: Bash("${CLAUDE_SKILL_DIR}/scripts/*" *) Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)
 metadata:
   glow-requires: jvm-gates
 ---

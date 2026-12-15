@@ -213,5 +213,24 @@ else
   echo "FAIL - pr-ci-watch pending_then_pass (rc=$rc): $out"; failed=$((failed + 1))
 fi
 
+# 14. Antigravity plugin layout (hooks/gate_hook.py without hooks/pre-push-gate.py) runs pre-push gate
+AGY_PLUGIN="$TMP/agy-plugin"
+mkdir -p "$AGY_PLUGIN/skills/pr-publish/scripts" "$AGY_PLUGIN/skills/jvm-gates/scripts" "$AGY_PLUGIN/hooks"
+cp "$SCRIPT" "$AGY_PLUGIN/skills/pr-publish/scripts/pr-publish.sh"
+chmod +x "$AGY_PLUGIN/skills/pr-publish/scripts/pr-publish.sh"
+cp "$REPO_ROOT/hooks/gate_hook.py" "$AGY_PLUGIN/hooks/gate_hook.py"
+cp "$REPO_ROOT/skills/jvm-gates/scripts/test-proof.py" "$AGY_PLUGIN/skills/jvm-gates/scripts/test-proof.py"
+cp "$REPO_ROOT/skills/jvm-gates/scripts/verify-drift.sh" "$AGY_PLUGIN/skills/jvm-gates/scripts/verify-drift.sh"
+echo "<project/>" > "$WORK/pom.xml"
+git -C "$WORK" add pom.xml
+git -C "$WORK" commit -q -m "PROJ-123 add pom"
+out="" rc=0
+out="$(GLOW_STRICT_PRE_PUSH=1 "$AGY_PLUGIN/skills/pr-publish/scripts/pr-publish.sh" "$WORK" --title "PROJ-123 add pom" --body-file "$BODY_OK" 2>&1)" || rc=$?
+if [[ "$rc" -ne 0 && "$out" == *"REFUSED: pre-push gate blocked push"* ]]; then
+  echo "ok - pr-publish invokes gate_hook.py fallback when pre-push-gate.py is absent"; passed=$((passed + 1))
+else
+  echo "FAIL - pr-publish gate_hook.py fallback (rc=$rc): $out"; failed=$((failed + 1))
+fi
+
 echo "$passed tests passed, $failed failed"
 [[ "$failed" -eq 0 ]]

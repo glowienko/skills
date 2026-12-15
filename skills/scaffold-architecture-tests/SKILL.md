@@ -4,7 +4,7 @@ description: Scaffolds red-proven ArchUnit/Konsist architecture tests and a thin
 compatibility: Requires git, bash, python3, and Maven or Gradle.
 disable-model-invocation: true
 argument-hint: '<service-name> [--freeze]'
-allowed-tools: Bash("${CLAUDE_SKILL_DIR}/scripts/*" *)
+allowed-tools: Bash("${CLAUDE_SKILL_DIR}/scripts/*" *) Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)
 metadata:
   glow-requires: jvm-gates
 ---

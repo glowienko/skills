@@ -6,7 +6,7 @@ argument-hint: '[security | all]'
 disable-model-invocation: true
 allowed-tools: Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)
 metadata:
-  glow-requires: jvm-gates
+  glow-requires: jvm-gates, jvm-spring-backend
 ---
 
 # Upgrade Dependencies

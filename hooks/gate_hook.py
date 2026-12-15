@@ -74,18 +74,29 @@ def _subprocess_timeout(default_s: float) -> float:
     return default_s
 
 
+def _coerce_dict(value: Any) -> dict[str, Any] | None:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            return None
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
 def _extract_tool_input(payload: dict[str, Any]) -> dict[str, Any]:
+    tool_call = payload.get("toolCall")
+    if isinstance(tool_call, dict):
+        args = _coerce_dict(tool_call.get("args"))
+        if args is not None:
+            return args
     for key in ("tool_input", "toolArgs", "arguments", "input"):
-        val = payload.get(key)
-        if isinstance(val, dict):
+        val = _coerce_dict(payload.get(key))
+        if val is not None:
             return val
-        if isinstance(val, str) and val.strip():
-            try:
-                parsed = json.loads(val)
-                if isinstance(parsed, dict):
-                    return parsed
-            except json.JSONDecodeError:
-                pass
     return {}
 
 
@@ -140,8 +151,9 @@ def _emit_post_edit(fmt: str, message: str) -> int:
     if fmt == "copilot":
         print(json.dumps({"additionalContext": message}))
         return 0
-    # antigravity: always exit 0 with JSON on stdout
-    print(json.dumps({"systemMessage": message}))
+    # antigravity: PostToolUse protojson only accepts `{}` or `{"overwriteResult": ...}`.
+    print(json.dumps({}))
+    print(message, file=sys.stderr)
     return 0
 
 
@@ -165,6 +177,12 @@ def _handle_post_edit(payload: dict[str, Any], fmt: str) -> int:
         return 0
 
     scripts_dir = _plugin_scripts_dir()
+    gate_script = scripts_dir / ("jvm-invariant-gate.py" if is_jvm else "spring-props-gate.py")
+    if not gate_script.is_file():
+        return _emit_post_edit(
+            fmt,
+            f"WARNING [hook]: missing jvm-gates script {gate_script.name}; reinstall glow with jvm-gates",
+        )
     resolved = target.resolve()
     try:
         repo_root, has_head = _git_context(resolved.parent)
@@ -172,13 +190,13 @@ def _handle_post_edit(payload: dict[str, Any], fmt: str) -> int:
         return _emit_post_edit(fmt, "BLOCKER [hook]: git rev-parse timed out")
 
     if is_jvm:
-        cmd = [sys.executable, str(scripts_dir / "jvm-invariant-gate.py"), "--file", str(resolved)]
+        cmd = [sys.executable, str(gate_script), "--file", str(resolved)]
         if has_head:
             cmd.extend(["--base", "HEAD"])
     else:
         cmd = [
             sys.executable,
-            str(scripts_dir / "spring-props-gate.py"),
+            str(gate_script),
             "--repo-root",
             str(repo_root),
             "--file",
@@ -466,7 +484,8 @@ def _emit_pre_push_failure(fmt: str, detail: str, strict: bool) -> int:
     if fmt == "copilot":
         print(json.dumps({"systemMessage": warning}))
         return 0
-    print(json.dumps({"decision": "allow", "systemMessage": warning}))
+    # antigravity: PreToolUse strict protojson accepts decision, reason, permissionOverrides, overwrite.
+    print(json.dumps({"decision": "allow", "reason": warning}))
     return 0
 
 
@@ -516,32 +535,40 @@ def _handle_pre_push(payload: dict[str, Any], fmt: str) -> int:
             failures.append("git diff check timed out")
             has_jvm = False
 
+        test_proof_script = scripts_dir / "test-proof.py"
         if has_jvm:
+            if not test_proof_script.is_file():
+                failures.append(f"test-proof: missing jvm-gates script {test_proof_script.name}")
+            else:
+                try:
+                    tp = subprocess.run(
+                        [sys.executable, str(test_proof_script), "--root", str(repo_root)],
+                        cwd=str(repo_root),
+                        capture_output=True,
+                        text=True,
+                        timeout=timeout_s,
+                    )
+                    if tp.returncode != 0:
+                        failures.append(f"test-proof: {_first_detail(tp, 'TESTS:')}")
+                except subprocess.TimeoutExpired:
+                    failures.append(f"test-proof: timed out after {timeout_s:g}s")
+
+        verify_drift_script = scripts_dir / "verify-drift.sh"
+        if not verify_drift_script.is_file():
+            failures.append(f"verify-drift: missing jvm-gates script {verify_drift_script.name}")
+        else:
             try:
-                tp = subprocess.run(
-                    [sys.executable, str(scripts_dir / "test-proof.py"), "--root", str(repo_root)],
+                vd = subprocess.run(
+                    ["bash", str(verify_drift_script), "--all", "--repo", str(repo_root)],
                     cwd=str(repo_root),
                     capture_output=True,
                     text=True,
                     timeout=timeout_s,
                 )
-                if tp.returncode != 0:
-                    failures.append(f"test-proof: {_first_detail(tp, 'TESTS:')}")
+                if vd.returncode != 0:
+                    failures.append(f"verify-drift: {_first_detail(vd, 'DRIFT:')}")
             except subprocess.TimeoutExpired:
-                failures.append(f"test-proof: timed out after {timeout_s:g}s")
-
-        try:
-            vd = subprocess.run(
-                ["bash", str(scripts_dir / "verify-drift.sh"), "--all", "--repo", str(repo_root)],
-                cwd=str(repo_root),
-                capture_output=True,
-                text=True,
-                timeout=timeout_s,
-            )
-            if vd.returncode != 0:
-                failures.append(f"verify-drift: {_first_detail(vd, 'DRIFT:')}")
-        except subprocess.TimeoutExpired:
-            failures.append(f"verify-drift: timed out after {timeout_s:g}s")
+                failures.append(f"verify-drift: timed out after {timeout_s:g}s")
 
     if failures:
         return _emit_pre_push_failure(fmt, "; ".join(failures), _is_strict_mode())

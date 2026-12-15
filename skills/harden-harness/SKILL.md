@@ -3,6 +3,7 @@ name: harden-harness
 description: Converts bugs, review findings, or session friction into permanent mechanical guardrails or durable harness updates. Use after fixing a defect or at session end to prevent repeat failures. Not for routine AGENTS.md maintenance (agent-docs).
 disable-model-invocation: true
 argument-hint: '[correct <failure> | reflect [focus area]]'
+allowed-tools: Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)
 metadata:
   glow-requires: jvm-gates
 ---
