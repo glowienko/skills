@@ -119,7 +119,7 @@ Commands:
   help        Show this help message
 
 Options:
-  --group <list>    Comma-separated groups: jvm, verify, harness, gh, k8s, other, all (default: all; alias: think -> harness)
+  --group <list>    Comma-separated groups: jvm, verify, harness, gh, k8s, all (default: all; alias: think -> harness)
   --skills <list>   Comma-separated skill names (overrides --group)
   --target <list>   Comma-separated targets: agents, hermes, claude, copilot, antigravity (default: agents,claude)
                     agents      -> ~/.agents/skills (Hermes Agent, Codex, universal; alias: hermes)

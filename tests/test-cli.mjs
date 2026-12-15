@@ -41,6 +41,18 @@ test('list prints all groups and subagents', () => {
   }
 });
 
+test('help lists only selectable groups', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-help-'));
+  try {
+    const res = runCli(['--help'], home);
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /groups: jvm, verify, harness, gh, k8s, all/);
+    assert.doesNotMatch(res.stdout, /k8s, other/);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('install --group verify installs formal-verify, scaffold-architecture-tests, and auto-includes jvm-gates', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-verify-'));
   try {
