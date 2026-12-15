@@ -212,6 +212,55 @@ class GlowDoctorTests(unittest.TestCase):
         cfg = (self.tmp / ".gemini" / "config" / "mcp_config.json").read_text(encoding="utf-8")
         self.assertIn("https://mcp.context7.com/mcp", cfg)
 
+    def test_fix_skips_manual_only_hermes_agent(self):
+        self._stub(*CORE_TOOLS)
+        (self.tmp / ".hermes").mkdir()
+        hermes_cfg = self.tmp / ".hermes" / "config.yaml"
+        hermes_cfg.write_text("name: demo\n", encoding="utf-8")
+        res = subprocess.run(
+            [sys.executable, str(SCRIPT), "--repo", str(self.repo), "--fix"],
+            input="y\n",
+            capture_output=True,
+            text=True,
+            env={"PATH": str(self.bin), "HOME": str(self.tmp)},
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("[!] context7 (hermes) — not configured", res.stdout)
+        self.assertNotIn("Install Context7 for hermes now?", res.stdout)
+        self.assertEqual(hermes_cfg.read_text(encoding="utf-8"), "name: demo\n")
+
+    def test_fix_refuses_to_overwrite_non_object_antigravity_config(self):
+        self._stub(*CORE_TOOLS)
+        cfg_dir = self.tmp / ".gemini" / "config"
+        cfg_dir.mkdir(parents=True)
+        cfg = cfg_dir / "mcp_config.json"
+        cfg.write_text("[]\n", encoding="utf-8")
+        res = subprocess.run(
+            [sys.executable, str(SCRIPT), "--repo", str(self.repo), "--fix"],
+            input="y\n",
+            capture_output=True,
+            text=True,
+            env={"PATH": str(self.bin), "HOME": str(self.tmp)},
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(cfg.read_text(encoding="utf-8"), "[]\n")
+        self.assertIn("[!] context7 (antigravity) — automatic install unavailable", res.stdout)
+
+    def test_fix_reports_antigravity_config_io_error(self):
+        self._stub(*CORE_TOOLS)
+        cfg_dir = self.tmp / ".gemini" / "config"
+        cfg_dir.mkdir(parents=True)
+        (cfg_dir / "mcp_config.json").mkdir()
+        res = subprocess.run(
+            [sys.executable, str(SCRIPT), "--repo", str(self.repo), "--fix"],
+            input="y\n",
+            capture_output=True,
+            text=True,
+            env={"PATH": str(self.bin), "HOME": str(self.tmp)},
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("[!] context7 (antigravity) — automatic install unavailable", res.stdout)
+
     def test_script_is_stdlib_only(self):
         source = SCRIPT.read_text(encoding="utf-8")
         self.assertIsNone(re.search(r"^\s*(?:import|from)\s+yaml\b", source, re.MULTILINE))

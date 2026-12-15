@@ -43,6 +43,7 @@ How `glow` skills stay predictable, portable, and low-noise across Claude Code, 
   metadata:
     glow-requires: jvm-gates
   ```
+- Allow shared sibling scripts in `allowed-tools`, mirroring every declared script dependency (e.g. `Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)`).
 - Keep `${CLAUDE_SKILL_DIR}` and `${CLAUDE_PLUGIN_ROOT}` strictly inside Claude-only fields (`allowed-tools`) and Claude-only files (`hooks/hooks.json`).
 
 ## Content rule & Context7
@@ -52,4 +53,4 @@ How `glow` skills stay predictable, portable, and low-noise across Claude Code, 
 
 ## Enforcement
 
-`tests/lint-skills.py` mechanically enforces budgets, frontmatter, third-person / `Use when` descriptions, `paths:` globs, `glow-requires` declarations, zero `<skill-dir>` placeholders, Hermes plugin-guard regex safety, Python 3.9 annotation compatibility, and manifest parity on every PR.
+`tests/lint-skills.py` mechanically enforces budgets, frontmatter, third-person / `Use when` descriptions, `paths:` globs, `glow-requires` and sibling `allowed-tools` declarations, portable paths across `SKILL.md` and `references/*.md`, zero `<skill-dir>` placeholders, Hermes plugin-guard regex safety, Python 3.9 annotation compatibility, and manifest parity on every PR.

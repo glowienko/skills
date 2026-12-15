@@ -1,6 +1,6 @@
 # Build & Test Command Setup (Maven / Gradle)
 
-`jvm-implement`, `jvm-review`, and `jvm-reviewer` discover how to build and test a repository (plus languages and pinned JVM/Spring versions) via `scripts/build-commands.sh`.
+`jvm-implement`, `jvm-review`, and `jvm-reviewer` discover how to build and test a repository (plus languages and pinned JVM/Spring versions) via `../jvm-gates/scripts/build-commands.sh`.
 
 ## Resolution order
 

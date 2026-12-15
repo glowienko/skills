@@ -82,6 +82,10 @@ class BuildPackagesTests(unittest.TestCase):
             self.assertIn("glow-pre-push", agy_hooks)
             self.assertNotIn("hooks", agy_hooks)
             self.assertIn("PreToolUse", agy_hooks["glow-pre-push"])
+            agy_hooks_src = json.loads(
+                (repo / ".antigravity-plugin" / "hooks.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(agy_hooks_src, agy_hooks)
             self.assertTrue((dist_agy / "hooks" / "gate_hook.py").is_file())
             self.assertTrue((dist_agy / "skills" / "demo-skill" / "SKILL.md").is_file())
             agy_rev = (dist_agy / "agents" / "jvm-reviewer.md").read_text(encoding="utf-8")
@@ -141,6 +145,7 @@ class UnifiedGateHookFormatsTests(unittest.TestCase):
         valid_pre_tool_keys = {"decision", "reason", "permissionOverrides", "overwrite"}
         env_warn = {**os.environ, "PLUGIN_ROOT": str(REPO_ROOT)}
         env_warn.pop("GLOW_STRICT_PRE_PUSH", None)
+        env_warn.pop("CLAUDE_PLUGIN_ROOT", None)
         warn = subprocess.run(
             [sys.executable, str(GATE_HOOK), "--event", "pre-push", "--format", "antigravity"],
             input=payload,
@@ -187,8 +192,9 @@ class UnifiedGateHookFormatsTests(unittest.TestCase):
         self.assertEqual(post.returncode, 0)
         post_data = json.loads(post.stdout)
         self.assertEqual(post_data, {})
+        self.assertIn("BLOCKER", post.stderr)
 
-        # Partial plugin install without jvm-gates degrades cleanly instead of failing with FileNotFoundError
+        # Partial plugin install without jvm-gates reports missing scripts instead of silently passing
         empty_plugin = self.tmp / "empty-plugin"
         empty_plugin.mkdir()
         env_partial = {**env_strict, "PLUGIN_ROOT": str(empty_plugin)}
@@ -200,7 +206,35 @@ class UnifiedGateHookFormatsTests(unittest.TestCase):
             env=env_partial,
         )
         self.assertEqual(partial.returncode, 0)
-        self.assertEqual(partial.stdout.strip(), "")
+        partial_data = json.loads(partial.stdout)
+        self.assertEqual(partial_data["decision"], "deny")
+        self.assertIn("BLOCKER [pre-push]:", partial_data["reason"])
+        self.assertIn("missing jvm-gates script", partial_data["reason"])
+
+        env_partial_warn = {**env_warn, "PLUGIN_ROOT": str(empty_plugin)}
+        partial_warn = subprocess.run(
+            [sys.executable, str(GATE_HOOK), "--event", "pre-push", "--format", "antigravity"],
+            input=payload,
+            capture_output=True,
+            text=True,
+            env=env_partial_warn,
+        )
+        self.assertEqual(partial_warn.returncode, 0)
+        partial_warn_data = json.loads(partial_warn.stdout)
+        self.assertEqual(partial_warn_data["decision"], "allow")
+        self.assertIn("WARNING [pre-push]:", partial_warn_data["reason"])
+        self.assertIn("missing jvm-gates script", partial_warn_data["reason"])
+
+        missing_post = subprocess.run(
+            [sys.executable, str(GATE_HOOK), "--event", "post-edit", "--format", "antigravity"],
+            input=post_payload,
+            capture_output=True,
+            text=True,
+            env=env_partial_warn,
+        )
+        self.assertEqual(missing_post.returncode, 0)
+        self.assertEqual(json.loads(missing_post.stdout), {})
+        self.assertIn("missing jvm-gates script", missing_post.stderr)
 
     def test_copilot_pre_push_and_post_edit_formats(self) -> None:
         payload = json.dumps({"toolArgs": json.dumps({"command": "git push origin feat"}), "cwd": str(self.repo)})

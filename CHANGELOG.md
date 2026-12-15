@@ -7,16 +7,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [0.9.8] - 2026-12-13
 
 ### Added
-- `skills/setup-glow/scripts/glow-doctor.py --fix` interactive Context7 MCP installer (prompts per missing agent before running official commands or updating Antigravity `mcp_config.json`).
+- `skills/setup-glow/scripts/glow-doctor.py --fix` interactive Context7 MCP installer (prompts only for auto-installable agents, shares command definitions with the printed hints, and never overwrites invalid or non-object Antigravity config).
 - `--target hermes` CLI alias for `--target agents` in `bin/cli.mjs`.
-- Mechanical lint gates in `tests/lint-skills.py` requiring `metadata.glow-requires` for any sibling `../<skill>/scripts/*` reference and `Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)` in `allowed-tools` when invoking `jvm-gates` scripts.
+- Mechanical lint gates in `tests/lint-skills.py` requiring `metadata.glow-requires` and a matching `Bash("${CLAUDE_SKILL_DIR}/../<skill>/scripts/*" *)` `allowed-tools` entry for every sibling `../<skill>/scripts/*` reference, across both `SKILL.md` and `references/*.md`.
 - Fresh 20-skill live eval scorecards (`evals/results/v098-*.json`), 4 new W5–W8 execution eval cases (`jvm-implement` design questions, `spring-boot-upgrade`, `security-audit`, `jvm-diagnose`), tightened `fix-sonar` zero-findings & public-contract suppression rules for smaller models, 30-commit public Spring Boot repo gate sweep (`0` false BLOCKERs), regenerated `eval-assessment.svg`, and updated eval tables in `README.md` and `evals/README.md`.
 
 ### Fixed
-- **Antigravity hook protocol & strict protojson:** `hooks-src/gate_hook.py` now parses Antigravity's nested `toolCall.args.CommandLine` stdin payload, emits strict protojson (`{"decision": "allow", "reason": ...}` on `PreToolUse` warn mode and `{}` on `PostToolUse`), and degrades cleanly on partial installs without `jvm-gates`.
-- **Antigravity plugin safety & packaging:** renamed `hooks.json` top-level hook group to `glow-pre-push` (`scripts/build-packages.py` + `bin/cli.mjs`), guarded `plugin.json`/`hooks.json`/`hooks/gate_hook.py` with `claimDest` (`--force` backups), and omitted hooks when `jvm-gates` is not installed.
+- **Antigravity hook protocol & strict protojson:** `hooks-src/gate_hook.py` now parses Antigravity's nested `toolCall.args.CommandLine` stdin payload, emits strict protojson (`{"decision": "allow", "reason": ...}` on `PreToolUse` warn mode and `{}` on `PostToolUse` with the message on stderr), and reports missing `jvm-gates` scripts as warnings (denying in strict pre-push mode) instead of silently passing.
+- **Antigravity plugin safety & packaging:** renamed `hooks.json` top-level hook group to `glow-pre-push` in a shared generated `.antigravity-plugin/hooks.json` used by both the bundle and CLI, guarded `plugin.json`/`hooks.json`/`hooks/gate_hook.py` with `claimDest` (`--force` backups), omitted hooks when `jvm-gates` is not installed, and removed stale owned hook files on upgrade.
 - **`pr-publish.sh` on Antigravity bundles:** added `hooks/gate_hook.py --event pre-push --format claude` fallback when `hooks/pre-push-gate.py` is absent.
-- **`glow-requires` & `allowed-tools` parity:** added transitive `glow-requires` declarations (`story-workflow`, `jvm-implement`, `jvm-review`, `spring-boot-upgrade`, `upgrade-dependencies`, `fix-sonar`) and shared `allowed-tools` whitelists across all skills invoking `../jvm-gates/scripts/*`.
+- **`glow-requires` & `allowed-tools` parity:** added transitive `glow-requires` declarations (`story-workflow`, `jvm-implement`, `jvm-review`, `spring-boot-upgrade`, `upgrade-dependencies`, `fix-sonar`) and matching `allowed-tools` whitelists for every sibling script dependency, including `story-workflow` → `../pr-publish/scripts/*` and portable paths inside `references/*.md`.
 - **`spring-boot-upgrade` diff base:** fixed Step 3 pre-commit gate invocation from `--base HEAD~1` to `--base HEAD`.
 - **Stale eval cases & repo hygiene:** updated stale `auto-invocation-guard` and `setup-glow` prompts in `evals/routing/{train,holdout}.jsonl`, fixed broken `evals/README.md` link and counts, removed dead `scripts/glow-catalog.py` + `bin/cli.mjs` `ask-glow` fallback, and updated `.github/workflows/version-bump.yml` message for 5 manifests.
 

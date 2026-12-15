@@ -358,3 +358,40 @@ test('install --target antigravity protects unmanaged plugin.json without --forc
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('install --target antigravity removes owned hooks when upgrading a jvm-gates-free install', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-agy-upgrade-'));
+  try {
+    const pluginDir = path.join(home, '.gemini', 'config', 'plugins', 'glow');
+    fs.mkdirSync(path.join(pluginDir, 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'plugin.json'), '{"name":"glow","version":"0.9.7"}\n');
+    fs.writeFileSync(path.join(pluginDir, 'hooks.json'), '{"hooks":{"PreToolUse":[]}}\n');
+    fs.writeFileSync(path.join(pluginDir, 'hooks', 'gate_hook.py'), '# old hook\n');
+    fs.writeFileSync(
+      path.join(pluginDir, '.skills-manifest.json'),
+      JSON.stringify(
+        {
+          package: '@glowienko/skills',
+          version: '0.9.7',
+          mode: 'copy',
+          skills: ['pr-publish'],
+          agents: [],
+          pluginFiles: ['plugin.json', 'hooks.json', 'hooks/gate_hook.py'],
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+
+    const res = runCli(['install', '--skills', 'pr-publish', '--target', 'antigravity'], home);
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(fs.readFileSync(path.join(pluginDir, 'plugin.json'), 'utf8'), /"name": "glow"/);
+    assert.ok(!fs.existsSync(path.join(pluginDir, 'hooks.json')));
+    assert.ok(!fs.existsSync(path.join(pluginDir, 'hooks', 'gate_hook.py')));
+    assert.ok(!fs.existsSync(path.join(pluginDir, 'hooks')));
+    const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir, '.skills-manifest.json'), 'utf8'));
+    assert.deepEqual(manifest.pluginFiles, ['plugin.json']);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

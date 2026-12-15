@@ -372,6 +372,7 @@ function installAntigravityAgent(src, dest, opts, owned) {
 
 function installAntigravityPluginFiles(target, opts, ownedPluginFiles, includeHooks) {
   const installed = [];
+  const removed = [];
 
   const manifestDest = path.join(target.pluginDir, 'plugin.json');
   if (claimDest(manifestDest, ownedPluginFiles, opts, 'plugin.json')) {
@@ -386,7 +387,27 @@ function installAntigravityPluginFiles(target, opts, ownedPluginFiles, includeHo
   }
 
   if (!includeHooks) {
-    return installed;
+    for (const rel of ['hooks/gate_hook.py', 'hooks.json']) {
+      if (!ownedPluginFiles.has(rel)) continue;
+      removed.push(rel);
+      const dest = path.join(target.pluginDir, rel);
+      if (!(fs.existsSync(dest) || isSymlink(dest))) continue;
+      if (opts.dryRun) {
+        console.log(`  [dry-run] remove: ${dest}`);
+      } else {
+        fs.rmSync(dest, { recursive: true, force: true });
+        console.log(`  REMOVED: ${dest}`);
+      }
+    }
+    if (!opts.dryRun) {
+      const hooksDir = path.join(target.pluginDir, 'hooks');
+      try {
+        if (fs.existsSync(hooksDir) && fs.readdirSync(hooksDir).length === 0) fs.rmdirSync(hooksDir);
+      } catch {
+        // ignore non-empty or removal errors
+      }
+    }
+    return { installed, removed };
   }
 
   const hookDest = path.join(target.pluginDir, 'hooks', 'gate_hook.py');
@@ -405,31 +426,16 @@ function installAntigravityPluginFiles(target, opts, ownedPluginFiles, includeHo
   const hooksJsonDest = path.join(target.pluginDir, 'hooks.json');
   if (claimDest(hooksJsonDest, ownedPluginFiles, opts, 'hooks.json')) {
     if (opts.dryRun) {
-      console.log(`  [dry-run] write: ${hooksJsonDest}`);
+      console.log(`  [dry-run] copy: ${hooksJsonDest}`);
     } else {
       fs.mkdirSync(target.pluginDir, { recursive: true });
-      const hooksJson = {
-        'glow-pre-push': {
-          PreToolUse: [
-            {
-              matcher: 'run_command',
-              hooks: [
-                {
-                  type: 'command',
-                  command: 'python3 ./hooks/gate_hook.py --event pre-push --format antigravity',
-                  timeout: 20,
-                },
-              ],
-            },
-          ],
-        },
-      };
-      fs.writeFileSync(hooksJsonDest, JSON.stringify(hooksJson, null, 2) + '\n', 'utf8');
+      const hooksJsonSrc = path.join(REPO_ROOT, '.antigravity-plugin', 'hooks.json');
+      fs.copyFileSync(hooksJsonSrc, hooksJsonDest);
     }
     installed.push('hooks.json');
   }
 
-  return installed;
+  return { installed, removed };
 }
 
 function installCopilotAgent(src, dest, opts, owned) {
@@ -516,10 +522,12 @@ function cmdInstall(opts) {
     const ownedPluginFiles = new Set(previous.pluginFiles || []);
     const includeHooks = selected.includes('jvm-gates') || ownedSkills.has('jvm-gates');
 
-    const installedPluginFiles =
+    const pluginFilesResult =
       target.name === 'antigravity'
         ? installAntigravityPluginFiles(target, opts, ownedPluginFiles, includeHooks)
-        : [];
+        : { installed: [], removed: [] };
+    const installedPluginFiles = pluginFilesResult.installed;
+    const removedPluginFiles = pluginFilesResult.removed;
 
     const installedSkills = [];
     for (const skill of selected) {
@@ -569,8 +577,11 @@ function cmdInstall(opts) {
         skills: [...new Set([...(previous.skills || []), ...installedSkills])],
         agents: [...new Set([...(previous.agents || []), ...installedAgents])],
       };
-      if (installedPluginFiles.length > 0 || (previous.pluginFiles && previous.pluginFiles.length > 0)) {
-        manifest.pluginFiles = [...new Set([...(previous.pluginFiles || []), ...installedPluginFiles])];
+      const pluginFiles = [...new Set([...(previous.pluginFiles || []), ...installedPluginFiles])].filter(
+        (rel) => !removedPluginFiles.includes(rel),
+      );
+      if (pluginFiles.length > 0) {
+        manifest.pluginFiles = pluginFiles;
       }
       fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
     }

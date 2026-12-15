@@ -86,11 +86,20 @@ TOOLS: tuple[Tool, ...] = (
     ),
 )
 
+CONTEXT7_URL = "https://mcp.context7.com/mcp"
+CONTEXT7_INSTALL_COMMANDS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "claude": (("claude", "mcp", "add", "--scope", "user", "--transport", "http", "context7", CONTEXT7_URL),),
+    "copilot": (
+        ("copilot", "plugin", "marketplace", "add", "upstash/context7"),
+        ("copilot", "plugin", "install", "context7@context7-marketplace"),
+    ),
+}
+AUTO_INSTALL_AGENTS = frozenset(CONTEXT7_INSTALL_COMMANDS) | {"antigravity"}
 CONTEXT7_INSTALL_HINTS: dict[str, str] = {
-    "claude": "claude mcp add --scope user --transport http context7 https://mcp.context7.com/mcp",
-    "copilot": "copilot plugin marketplace add upstash/context7 && copilot plugin install context7@context7-marketplace",
-    "antigravity": 'add "context7": {"serverUrl": "https://mcp.context7.com/mcp"} to ~/.gemini/config/mcp_config.json',
-    "hermes": "add context7 MCP server (https://mcp.context7.com/mcp) to ~/.hermes/config.yaml",
+    "claude": " ".join(CONTEXT7_INSTALL_COMMANDS["claude"][0]),
+    "copilot": " && ".join(" ".join(cmd) for cmd in CONTEXT7_INSTALL_COMMANDS["copilot"]),
+    "antigravity": f'add "context7": {{"serverUrl": "{CONTEXT7_URL}"}} to ~/.gemini/config/mcp_config.json',
+    "hermes": f"add context7 MCP server ({CONTEXT7_URL}) to ~/.hermes/config.yaml",
 }
 
 
@@ -211,29 +220,9 @@ def check_repo_readiness(repo: Path) -> list[tuple[str, str, str]]:
     return checks
 
 
-def _install_context7_for_agent(agent: str, home: Path) -> bool:
-    """Install Context7 MCP for `agent` after confirmation; returns True on success."""
-    api_key = os.environ.get("CONTEXT7_API_KEY", "").strip()
-    if agent == "claude":
-        cmd = ["claude", "mcp", "add", "--scope", "user", "--transport", "http", "context7", "https://mcp.context7.com/mcp"]
-        if api_key:
-            cmd.extend(["--header", f"Authorization: Bearer {api_key}"])
-        try:
-            proc = subprocess.run(cmd, check=False)
-            return proc.returncode == 0
-        except OSError:
-            return False
-    if agent == "copilot":
-        try:
-            r1 = subprocess.run(["copilot", "plugin", "marketplace", "add", "upstash/context7"], check=False)
-            if r1.returncode != 0:
-                return False
-            r2 = subprocess.run(["copilot", "plugin", "install", "context7@context7-marketplace"], check=False)
-            return r2.returncode == 0
-        except OSError:
-            return False
-    if agent == "antigravity":
-        cfg_path = home / ".gemini" / "config" / "mcp_config.json"
+def _install_context7_antigravity(home: Path, api_key: str) -> bool:
+    cfg_path = home / ".gemini" / "config" / "mcp_config.json"
+    try:
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         data: dict[str, object] = {}
         if cfg_path.is_file():
@@ -241,25 +230,50 @@ def _install_context7_for_agent(agent: str, home: Path) -> bool:
             if raw:
                 try:
                     parsed = json.loads(raw)
-                    if isinstance(parsed, dict):
-                        data = parsed
                 except json.JSONDecodeError:
                     return False
-        servers = data.get("mcpServers")
-        if not isinstance(servers, dict):
+                if not isinstance(parsed, dict):
+                    return False
+                data = parsed
+        raw_servers = data.get("mcpServers")
+        if isinstance(raw_servers, dict):
+            servers = raw_servers
+        else:
             servers = {}
             data["mcpServers"] = servers
-        entry: dict[str, object] = {"serverUrl": "https://mcp.context7.com/mcp"}
+        entry: dict[str, object] = {"serverUrl": CONTEXT7_URL}
         if api_key:
             entry["headers"] = {"Authorization": f"Bearer {api_key}"}
         servers["context7"] = entry
         cfg_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         return True
+    except OSError:
+        return False
+
+
+def _install_context7_for_agent(agent: str, home: Path) -> bool:
+    """Install Context7 MCP for `agent` after confirmation; returns True on success."""
+    api_key = os.environ.get("CONTEXT7_API_KEY", "").strip()
+    if agent in CONTEXT7_INSTALL_COMMANDS:
+        for command in CONTEXT7_INSTALL_COMMANDS[agent]:
+            cmd = list(command)
+            if agent == "claude" and api_key:
+                cmd.extend(["--header", f"Authorization: Bearer {api_key}"])
+            try:
+                if subprocess.run(cmd, check=False).returncode != 0:
+                    return False
+            except OSError:
+                return False
+        return True
+    if agent == "antigravity":
+        return _install_context7_antigravity(home, api_key)
     return False
 
 
 def _prompt_fix_context7(missing_agents: list[str], home: Path) -> None:
     for agent in missing_agents:
+        if agent not in AUTO_INSTALL_AGENTS:
+            continue  # manual setup only; the doctor already printed the install hint
         hint = CONTEXT7_INSTALL_HINTS[agent]
         print(f"Context7 install ({agent}): {hint}")
         try:

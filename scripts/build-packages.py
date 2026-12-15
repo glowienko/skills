@@ -12,6 +12,7 @@ Generated tracked outputs (verified by `--check` in CI):
   - `com.github.copilot/agents/<name>.agent.md`        Copilot CLI 1.0 subagents
   - `com.github.copilot/hooks/hooks.json`              Copilot CLI 1.0 hooks
   - `.antigravity-plugin/plugin.json`                  Antigravity plugin manifest
+  - `.antigravity-plugin/hooks.json`                   Antigravity plugin hooks
 
 Generated untracked bundle (skipped with `--no-dist` or `--check`):
   - `dist/antigravity/`  complete Antigravity plugin bundle (`plugin.json`,
@@ -272,6 +273,7 @@ def compute_tracked_outputs(root: Path) -> tuple[dict[str, tuple[str, bool]], li
     outputs["hooks/hooks.json"] = (_render_claude_hooks_json(), False)
     outputs["com.github.copilot/hooks/hooks.json"] = (_render_copilot_hooks_json(), False)
     outputs[".antigravity-plugin/plugin.json"] = (_render_antigravity_manifest(root_plugin), False)
+    outputs[".antigravity-plugin/hooks.json"] = (_render_antigravity_hooks_json(), False)
 
     return outputs, parsed_agents
 
