@@ -7,8 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [0.9.9] - 2026-12-17
 
 ### Fixed
-- **Hermes plugin guard compatibility:** removed the three HIGH findings Hermes `plugin-guard-v17` reported — `encoded_exfil` in `k8s-kubectl/SKILL.md`, `dump_all_env` in `k8s-kubectl/scripts/app-config.sh`, and `system_passwd_access` in `tests/test-safety-scripts.sh` — so that scanner version reports `safe` and `hermes plugins update glow` is allowed without confirmation. Script behaviour is unchanged.
-- **Preventive Hermes guard lint:** `tests/lint-skills.py` now also rejects those HIGH `encoded_exfil`, `dump_all_env`, and `system_passwd_access` shapes alongside the existing CRITICAL agent-config checks, across `README.md`, skill text files, and shell tests, with unit coverage.
+- **Hermes plugin guard compatibility:** cleared the three HIGH findings Hermes `plugin-guard-v17` reported — `encoded_exfil` in `k8s-kubectl/SKILL.md`, `dump_all_env` in `k8s-kubectl/scripts/app-config.sh`, and `system_passwd_access` in `tests/test-safety-scripts.sh` — so that scanner version reports `safe` and `hermes plugins update glow` is allowed without confirmation. `app-config.sh` prints the same env var names as before.
+- **Preventive Hermes guard lint:** `tests/lint-skills.py` now also rejects the `encoded_exfil`, `dump_all_env`, and `system_passwd_access` shapes alongside the existing CRITICAL agent-config checks, over every tracked text file except the linter and its own unit test, with unit coverage.
 
 ## [0.9.8] - 2026-12-13
 

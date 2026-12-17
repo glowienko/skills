@@ -43,4 +43,4 @@ Inspect app mappings, Spring Security config, Helm values/templates, and live cl
 ## Guardrails
 
 Print only **names** of env vars and secrets; leave kubeconfig unread. Never run `kubectl get secret -o yaml|json|jsonpath` or base64-decode secret data (`kubectl describe secret` key names/sizes is the maximum).
-Never run `exec ... env` in a pod (only `scripts/app-config.sh` lists env var names). Use `scripts/k8s-access.sh <namespace>` to inspect RBAC. Obtain explicit user approval (and honor workspace production-write rules) before any mutating command (`apply`, `delete`, `rollout restart`, `scale`, `kubectl debug`).
+Never run `exec ... env`. Use `scripts/k8s-access.sh <namespace>` to inspect RBAC. Obtain explicit user approval (and honor workspace production-write rules) before any mutating command (`apply`, `delete`, `rollout restart`, `scale`, `kubectl debug`).

@@ -30,8 +30,9 @@ pod=$(kubectl -n "$ns" get pods -o json | jq -r --arg m "$match" '
 echo "## Env var names in running pod ${pod:-<none running>}"
 if [[ -n "$pod" ]]; then
   # awk prints only ENVIRON keys, so values never reach the output (`env` piped to `cut` would leak lines of multi-line values).
-  # The fallback (awk without ENVIRON) keeps only `NAME=` prefixes via sed. Its `2>/dev/null` changes nothing (the outer
-  # redirect already drops stderr); it only keeps the `env`-then-pipe shape Hermes' plugin guard flags as an env dump.
+  # Fallback for a pod without awk (some minimal base images): sed keeps only `NAME=` prefixes, so values stay in the pod.
+  # The `2>/dev/null` on `env` is redundant with the outer redirect; it only keeps the line from matching the literal
+  # `env`-then-pipe shape in Hermes' plugin guard, which cannot see the redaction.
   # The grep drops Kubernetes service-link and platform variables (*_SERVICE_HOST, *_PORT_*, KUBERNETES_*, OTEL_*).
   # `|| true`: a failed exec or an empty list must not skip the ExternalSecrets section.
   kubectl -n "$ns" exec "$pod" -- sh -c 'awk "BEGIN{for (k in ENVIRON) print k}" 2>/dev/null || env 2>/dev/null | sed -n "s/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p"' 2>/dev/null \

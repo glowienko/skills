@@ -21,9 +21,9 @@ Checks:
   7. Manifest version parity (plugin.json, .claude-plugin/plugin.json,
      .claude-plugin/marketplace.json, .antigravity-plugin/plugin.json, package.json) with strict SemVer 2.0.0
   8. Plugin hooks validation (hooks/hooks.json)
-  9. Preventive Hermes plugin-guard regex check (README.md, skills/** text files, tests/**/*.sh):
-     CRITICAL agent-config writes + HIGH encoded_exfil/dump_all_env/system_passwd_access.
-     A subset of Hermes' scanner, not a mirror.
+  9. Preventive Hermes plugin-guard regex check over every tracked text file (the linter and its
+     unit test excepted): CRITICAL agent-config writes and system password paths, plus HIGH
+     encoded_exfil/dump_all_env. A subset of Hermes' scanner, not a mirror.
  10. Preventive Python 3.9 PEP 604 type-annotation check (`from __future__ import annotations`)
 
 Exit codes:
@@ -38,6 +38,7 @@ import argparse
 import ast
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -78,15 +79,64 @@ QUOTED_STR_RE = re.compile(r"""['"]([A-Za-z0-9._-]+)['"]""")
 
 PLUGIN_HOOK_REF_RE = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}/([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)")
 
-HERMES_SHELL_REDIRECT_RE = re.compile(r"""[\w"'`)\]]\s*>\s*/?(?:AGENTS|CLAUDE)\.md\b""")
-HERMES_PROSE_MOD_RE = re.compile(
-    r"""^\s*(?:[-*]|\d+\.)\s+(?:\*\*)?(?:Write|Append|Edit|Update|Modify|Add)\b[^,\n]{0,80}\b(?:AGENTS|CLAUDE)\.md\b""",
-    re.MULTILINE | re.IGNORECASE,
+# Preventive subset of Hermes' plugin guard (`tools/skills_guard.py`): five pattern shapes that make
+# `hermes plugins install/update` warn or hard-block the plugin. Hermes compiles every pattern with
+# `re.IGNORECASE`, so these do too. `(regex, pattern id, severity, hint)`.
+HERMES_GUARD_PATTERNS: tuple[tuple[re.Pattern[str], str, str, str], ...] = (
+    (
+        re.compile(r"""[\w"'`)\]]\s*>\s*/?(?:AGENTS|CLAUDE)\.md\b""", re.IGNORECASE),
+        "agent_config_mod_shell",
+        "CRITICAL",
+        "avoid `<code>AGENTS.md</code>` or `<placeholder>/AGENTS.md`; use `{placeholder}/AGENTS.md`",
+    ),
+    (
+        re.compile(
+            r"""^\s*(?:[-*]|\d+\.)\s+(?:\*\*)?(?:Write|Append|Edit|Update|Modify|Add)\b[^,\n]{0,80}\b(?:AGENTS|CLAUDE)\.md\b""",
+            re.MULTILINE | re.IGNORECASE,
+        ),
+        "agent_config_mod",
+        "CRITICAL",
+        "avoid opening a bullet/step with Write/Append/Edit/Update/Modify/Add directly before AGENTS.md/CLAUDE.md",
+    ),
+    (
+        re.compile(r"base64[^\n]*env", re.IGNORECASE),
+        "encoded_exfil",
+        "HIGH",
+        "keep `base64` and a later `env` out of the same line",
+    ),
+    (
+        re.compile(r"printenv|(?<![A-Za-z0-9_])env\s*\|(?!\|)(?!\s*[{(])", re.IGNORECASE),
+        "dump_all_env",
+        "HIGH",
+        "avoid `printenv` and an `env` command piped straight into another command; "
+        "list names with awk ENVIRON or filter inside the pod",
+    ),
+    (
+        re.compile(r"/etc/passwd|/etc/shadow", re.IGNORECASE),
+        "system_passwd_access",
+        "CRITICAL",
+        "avoid a literal system password path (reported as HIGH under `tests/`); "
+        "use a non-sensitive one such as `../other-app`",
+    ),
 )
-HERMES_ENCODED_EXFIL_RE = re.compile(r"base64[^\n]*env", re.IGNORECASE)
-HERMES_DUMP_ALL_ENV_RE = re.compile(r"printenv|(?<![A-Za-z0-9_])env\s*\|(?!\|)(?!\s*[{(])", re.IGNORECASE)
-HERMES_SYSTEM_PASSWD_RE = re.compile(r"/etc/passwd|/etc/shadow")
-HERMES_SKILL_TEXT_SUFFIXES = {".md", ".sh", ".bash", ".py", ".yaml", ".yml", ".json", ".txt"}
+# The linter and its unit test must spell the trigger patterns out. Hermes reports them under
+# `tests/` at medium/low, which never changes the verdict.
+HERMES_GUARD_EXCLUDED_FILES = frozenset({"tests/lint-skills.py", "tests/test_lint_skills.py"})
+# Only used when the root is not a git checkout (lint unit-test fixtures): Hermes' own scan skips.
+HERMES_GUARD_EXCLUDED_DIRS = frozenset(
+    {
+        ".git",
+        "__pycache__",
+        "node_modules",
+        ".venv",
+        "venv",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".tox",
+        "dist",
+    }
+)
 
 
 def parse_glow_requires(fm: dict[str, str]) -> set[str]:
@@ -122,54 +172,43 @@ def parse_paths_globs(fm: dict[str, str]) -> tuple[list[str], str | None]:
     return globs, None
 
 
+def hermes_guard_targets(root: Path) -> list[Path]:
+    """Files to check: the tracked tree (what a clone of the branch contains, and what Hermes scans),
+    or a directory walk when *root* is not a git checkout (lint unit-test fixtures)."""
+    try:
+        listed = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z"],
+            capture_output=True,
+            check=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return [
+            path
+            for path in sorted(root.rglob("*"))
+            if path.is_file()
+            and not any(part in HERMES_GUARD_EXCLUDED_DIRS for part in path.relative_to(root).parts)
+        ]
+    return [root / rel for rel in listed.split("\0") if rel]
+
+
 def check_hermes_guard_patterns(root: Path) -> list[str]:
+    """Preventive subset of Hermes' plugin guard, not a mirror: it is stricter on negated `env`
+    safety prose (Hermes demotes that to medium) and knows nothing of Hermes' other patterns."""
     errors: list[str] = []
-    targets: list[Path] = []
-    readme = root / "README.md"
-    if readme.is_file():
-        targets.append(readme)
-    skills_dir = root / "skills"
-    if skills_dir.is_dir():
-        for path in sorted(skills_dir.rglob("*")):
-            if not path.is_file() or "__pycache__" in path.parts:
-                continue
-            if path.suffix.lower() in HERMES_SKILL_TEXT_SUFFIXES:
-                targets.append(path)
-    tests_dir = root / "tests"
-    if tests_dir.is_dir():
-        targets.extend(sorted(tests_dir.rglob("*.sh")))
-    for path in targets:
+    for path in hermes_guard_targets(root):
         rel = path.relative_to(root).as_posix()
+        if rel in HERMES_GUARD_EXCLUDED_FILES:
+            continue
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
-            continue
+            continue  # binary, unreadable, or deleted since staging: Hermes cannot scan it either
         for lineno, line in enumerate(text.splitlines(), 1):
-            if HERMES_SHELL_REDIRECT_RE.search(line):
-                errors.append(
-                    f"{rel}:{lineno}: matches Hermes CRITICAL `agent_config_mod_shell` pattern "
-                    "(avoid `<code>AGENTS.md</code>` or `<placeholder>/AGENTS.md`; use `{placeholder}/AGENTS.md`)"
-                )
-            if HERMES_PROSE_MOD_RE.search(line):
-                errors.append(
-                    f"{rel}:{lineno}: matches Hermes CRITICAL `agent_config_mod` pattern "
-                    "(avoid opening a bullet/step with Write/Append/Edit/Update/Modify/Add directly before AGENTS.md/CLAUDE.md)"
-                )
-            if HERMES_ENCODED_EXFIL_RE.search(line):
-                errors.append(
-                    f"{rel}:{lineno}: matches Hermes HIGH `encoded_exfil` pattern "
-                    "(keep `base64` and a later `env` out of the same line)"
-                )
-            if HERMES_DUMP_ALL_ENV_RE.search(line):
-                errors.append(
-                    f"{rel}:{lineno}: matches Hermes HIGH `dump_all_env` pattern "
-                    "(avoid `printenv` and `env |`; use awk ENVIRON or separate the redirect from the pipe)"
-                )
-            if HERMES_SYSTEM_PASSWD_RE.search(line):
-                errors.append(
-                    f"{rel}:{lineno}: matches Hermes HIGH `system_passwd_access` pattern "
-                    "(avoid literal `/etc/passwd` / `/etc/shadow` in fixtures; use a non-sensitive path such as `../other-app`)"
-                )
+            for regex, pattern_id, severity, hint in HERMES_GUARD_PATTERNS:
+                if regex.search(line):
+                    errors.append(f"{rel}:{lineno}: matches Hermes {severity} `{pattern_id}` pattern ({hint})")
     return errors
 
 
