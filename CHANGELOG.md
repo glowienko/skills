@@ -4,6 +4,15 @@ All notable changes to `glowienko/skills` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.11] - 2026-12-17
+
+### Added
+- Tier 2 sandbox review eval `sandbox-review-blocking-sleep`: seeds `Thread.sleep(500)` in a real `jvm-order-service` diff, asserts the deterministic gate reports `blocking-sleep`, and grades the `jvm-review` report (gate blocker, `OrderEventsTest.kt` location, Awaitility remediation, non-approval).
+- Eval harness support for `diff_files` (commit a seeded change under review after the clean base), `review_only` (read-only prompt contract), and `expect_jvm_invariant_blockers` (deterministic precondition check).
+
+### Fixed
+- `evals/fixtures/gate-precision/README.md` no longer claims nonexistent `fp/`/`tp/` directories; the precision scenarios are generated programmatically by `tests/test_gate_precision.py`.
+
 ## [0.9.10] - 2026-12-17
 
 ### Added

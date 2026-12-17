@@ -28,7 +28,7 @@ flowchart LR
 
 | Benchmark (`2026-12-13`, 20 skills) | Provider / Model | Scope | `pass@3` | `pass^3` | Routing `TPR` / `TNR` | Telemetry |
 |---|---|---|---:|---:|---:|---|
-| **Offline Gate** | `mock` | 103 cases × 3 (`309` trials) | `1.000` | `1.000` | `1.00` / `1.00` (`0` parse err) | `35/35` eval unit tests · zero network calls |
+| **Offline Gate** | `mock` | 104 cases × 3 (`312` trials) | `1.000` | `1.000` | `1.00` / `1.00` (`0` parse err) | `35/35` eval unit tests · zero network calls |
 | **Routing — Holdout** ([JSON](results/v098-routing-holdout-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1017`, `--reasoning low`) | 21 cases × 3 (`63` trials) | **`1.000`** | **`1.000`** | **`1.00` / `1.00`** (`0` confusion) | `96.6%` cache hit · `55,879` tok/acc · `0` errors |
 | **Routing — All Splits** ([JSON](results/v098-routing-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1017`, `--reasoning low`) | 72 cases × 3 (`216` trials) | **`0.986`** | **`0.972`** | **`0.98` / `1.00`** (`0` over/under) | `4` misroutes · `98.6%` cache hit · `57,454` tok/acc · `4.52s` median |
 | **Exec A/B — With Skills** ([JSON](results/v098-exec-ab-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1017`, `--reasoning low`) | 14 exec cases × 3 (`42` trials) | **`1.000`** | **`0.786`** (`regression` `0.846`) | — | `96.4%` cache hit · `75,325` tok/acc · `0` errors |
@@ -80,7 +80,7 @@ Run `python3 evals/run-evals.py --help` for all CLI flags (`--provider claude-cl
 | [`routing/holdout.jsonl`](routing/holdout.jsonl) | 21 | `regression`, `capability` | Disjoint holdout split (untouched during description tuning) |
 | [`execution/cases.jsonl`](execution/cases.jsonl) | 10 | `regression` (9), `capability` (1) | `jvm-reviewer` anti-sycophancy/proof gates + blocking-sleep remediation + W5–W8 guardrails (`jvm-implement` design questions, `spring-boot-upgrade`, `security-audit`, `jvm-diagnose`) |
 | [`fix-sonar/cases.jsonl`](fix-sonar/cases.jsonl) | 9 | `regression` | Skill-local routing (4) + deterministic execution contracts (5) |
-| [`sandbox/cases.jsonl`](sandbox/cases.jsonl) | 8 | `regression` | Tier 2 real-repo Kotlin/Spring Boot 4 Maven sandbox execution (`jvm-implement`) |
+| [`sandbox/cases.jsonl`](sandbox/cases.jsonl) | 9 | `regression` | Tier 2 real-repo Kotlin/Spring Boot 4 Maven sandbox execution (`jvm-implement`) and seeded-diff review (`jvm-review`) |
 | [`meta-docs/cases.jsonl`](meta-docs/cases.jsonl) | 8 | `regression` | Tier 2 `agent-docs` Stage A generation/verify + Stage B `AGENTS.md` lift |
 
 - **`regression` tier**: expected `pass^3 = 1.000`; gates merges.

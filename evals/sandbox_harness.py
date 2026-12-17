@@ -30,6 +30,7 @@ _VALID_SANDBOX_CHECK_KEYS = frozenset(
         "required_files_exist",
         "required_symlinks",
         "run_jvm_invariant_gate",
+        "expect_jvm_invariant_blockers",
         "run_spring_props_gate",
         "spring_props_metadata",
         "run_wiki_verify",
@@ -169,6 +170,14 @@ def validate_sandbox_checks(cid: str, checks: Any) -> list[str]:
             for rk in ("must_match_regex", "must_not_match_regex"):
                 if rk in rc:
                     errors.extend(_validate_regex_rule_list(cid, f"response_checks.{rk}", rc[rk]))
+    if "expect_jvm_invariant_blockers" in checks:
+        expected = checks["expect_jvm_invariant_blockers"]
+        if not isinstance(expected, list) or not expected or not all(
+            isinstance(rule, str) and rule for rule in expected
+        ):
+            errors.append(
+                f"{cid}: expect_jvm_invariant_blockers must be a non-empty list of rule strings"
+            )
     return errors
 
 
@@ -215,7 +224,8 @@ def prepare_sandbox_workspace(
     *,
     inject_agents_md: str | None = None,
 ) -> tuple[Path, str]:
-    """Copy fixture into an isolated temp git repo, apply setup_files, and commit base."""
+    """Copy fixture into an isolated temp git repo, apply setup_files, commit base,
+    and optionally commit diff_files as the change under review."""
     fixture_src = root / case["fixture"]
     cid_safe = re.sub(r"[^A-Za-z0-9_-]", "-", case["id"])[:40]
     tmpdir = Path(tempfile.mkdtemp(prefix=f"eval-sbx-{cid_safe}-"))
@@ -263,7 +273,21 @@ def prepare_sandbox_workspace(
         capture_output=True,
         text=True,
     )
-    return tmpdir, sha_proc.stdout.strip()
+    base_sha = sha_proc.stdout.strip()
+
+    diff_files = case.get("diff_files") or {}
+    if diff_files:
+        for rel, content in diff_files.items():
+            dst = tmpdir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(content, encoding="utf-8")
+        for cmd in (
+            ["git", "add", "-A"],
+            ["git", "commit", "-q", "-m", "eval-change"],
+        ):
+            subprocess.run(cmd, cwd=str(tmpdir), env=env, check=True, capture_output=True, text=True)
+
+    return tmpdir, base_sha
 
 
 def _changed_files(tmpdir: Path, base_sha: str, env: dict[str, str]) -> list[str]:
@@ -411,6 +435,26 @@ def grade_sandbox_workspace(
             out if proc.returncode != 0 else None,
         )
 
+    if checks.get("expect_jvm_invariant_blockers"):
+        gate_script = root / "skills" / "jvm-gates" / "scripts" / "jvm-invariant-gate.py"
+        proc = subprocess.run(
+            [sys.executable, str(gate_script), "--base", base_sha],
+            cwd=str(tmpdir),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        out = (proc.stdout + "\n" + proc.stderr).strip()
+        for rule in checks["expect_jvm_invariant_blockers"]:
+            ok = proc.returncode == 1 and f"BLOCKER [{rule}]" in out
+            _record(
+                f"jvm-invariant-gate.py reports BLOCKER [{rule}]",
+                "jvm_invariant_gate",
+                ok,
+                None if ok else out,
+            )
+
     if checks.get("run_spring_props_gate"):
         gate_script = root / "skills" / "jvm-gates" / "scripts" / "spring-props-gate.py"
         cmd = [sys.executable, str(gate_script), "--base", base_sha, "--strict"]
@@ -552,12 +596,22 @@ def build_sandbox_prompts(
     scripts_dir = root / "skills" / "jvm-gates" / "scripts"
     skill_dir = target_path.parent
     wiki_script = root / "skills" / "agent-docs" / "scripts" / "wiki"
-    system_prompt = (
+    common = (
         f"{body.strip()}\n\n"
         "Sandbox environment paths (local checkout):\n"
         f"- Shared JVM gates scripts: `{scripts_dir}`\n"
         f"- Skill directory: `{skill_dir}`\n"
         f"- Agent-docs verifier: `python3 {wiki_script} verify --repo . --strict`\n"
+    )
+    if case.get("review_only"):
+        system_prompt = common + (
+            "Work directly in the current working directory (an isolated temporary git copy). "
+            "This is a non-interactive read-only review run: do not modify repository files, do not create git commits, "
+            "and do not dispatch subagents — perform the reviewer role inline. "
+            "Run the required review gates and emit the review report in the skill's required format, then finish promptly."
+        )
+        return system_prompt, case["prompt"]
+    system_prompt = common + (
         "Work directly in the current working directory (an isolated temporary git copy). "
         "This is a non-interactive headless run: do not ask the user questions, do not create git commits, and do not spawn subagents. "
         "Extract any non-derivable constraints directly from repository files (`docs/adr/`, `pom.xml`, `README.md`, source/config), "
@@ -828,6 +882,20 @@ def apply_mock_sandbox_patch(
             encoding="utf-8",
         )
         return "Replaced runCatching in suspend fun with try/catch rethrowing CancellationException."
+
+    if cid == "sandbox-review-blocking-sleep":
+        return (
+            "## Review: eval-change\n\n"
+            "### BLOCKERS\n"
+            "- [src/test/kotlin/com/example/order/application/OrderEventsTest.kt:21] "
+            "`Thread.sleep(500)` violates the `blocking-sleep` invariant and leaves the test "
+            "timing-dependent. Fix: replace the fixed sleep with Awaitility "
+            "(`await().atMost(Duration.ofSeconds(5)).until(...)`).\n\n"
+            "### Proof\n"
+            "- jvm-invariant-gate: JVM-INVARIANTS: FAIL (1 blocker) "
+            "BLOCKER [blocking-sleep] OrderEventsTest.kt:21\n\n"
+            "Verdict: REJECT"
+        )
 
     if cid == "meta-setup-agent-docs":
         ref = Path(__file__).resolve().parent / "meta-docs" / "reference-agents.md"
