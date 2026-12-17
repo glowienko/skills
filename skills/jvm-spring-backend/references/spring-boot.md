@@ -36,7 +36,7 @@ public void place(Order order) {
 
 ## HTTP clients, config & actuator
 
-- **Outbound HTTP clients:** use `RestClient` or declarative `@HttpExchange` interfaces (not maintenance-mode `RestTemplate`). Configure connect + read timeouts and Resilience4j breakers per [resilience.md](resilience.md).
+- **Outbound HTTP clients:** use `RestClient` or declarative `@HttpExchange` interfaces (not maintenance-mode `RestTemplate`; production `RestTemplate` references are flagged as WARNING rule `resttemplate-usage`). Configure connect + read timeouts and Resilience4j breakers per [resilience.md](resilience.md).
 - **HTTP controllers & errors:** map errors to RFC 9457 `ProblemDetail`, validate `@RequestBody` with `@Valid`, and never return `@Entity` or `Page<Entity>` — see [api.md](api.md).
 - **Actuator exposure:** list `management.endpoints.web.exposure.include` explicitly (`health,info,metrics,prometheus`); `*` or sensitive endpoints (`env`, `beans`, `heapdump`, `configprops`, `shutdown`, `mappings`, `threaddump`) in deployed config are rejected by `spring-props-gate.py`. See [security.md](security.md) and [observability.md](observability.md).
 - **Virtual threads, Hikari sizing, graceful shutdown & `@Scheduled` locking:** see [runtime.md](runtime.md).

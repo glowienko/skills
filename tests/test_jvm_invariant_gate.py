@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic tests for JVM invariant blockers and fast-loop test warnings."""
+"""Deterministic tests for JVM invariant blockers and diff-scoped warnings."""
 import shutil
 import subprocess
 import sys
@@ -529,7 +529,7 @@ class JvmInvariantGateTests(unittest.TestCase):
         self.assertEqual(res2.stdout.count("[bigdecimal-double-ctor]"), 1, res2.stdout)
         self.assertIn("[bigdecimal-double-ctor]", res2.stdout)
 
-    def test_fast_loop_hygiene_multiset_ignores_legacy_and_counts_new_copies(self) -> None:
+    def test_legacy_fast_loop_debt_ignored_and_new_sleep_blocks(self) -> None:
         path = "src/test/java/com/acme/LegacySlowTest.java"
         legacy = (
             "@DirtiesContext\n"
@@ -546,7 +546,7 @@ class JvmInvariantGateTests(unittest.TestCase):
         clean = self._run()
         self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
         self.assertNotIn("dirties-context-in-test", clean.stdout)
-        self.assertNotIn("thread-sleep-in-test", clean.stdout)
+        self.assertNotIn("blocking-sleep", clean.stdout)
 
         self._write(
             path,
@@ -557,51 +557,237 @@ class JvmInvariantGateTests(unittest.TestCase):
             + "}\n",
         )
         res = self._run()
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertEqual(res.stdout.count("WARNING [dirties-context-in-test]"), 1, res.stdout)
-        self.assertEqual(res.stdout.count("WARNING [thread-sleep-in-test]"), 1, res.stdout)
-        self.assertIn("JVM-INVARIANTS: PASS (0 blockers) (2 warnings)", res.stdout)
+        self.assertEqual(res.stdout.count("BLOCKER [blocking-sleep]"), 1, res.stdout)
+        self.assertIn("JVM-INVARIANTS: FAIL (1 blockers) (1 warnings)", res.stdout)
 
-    def test_fast_loop_hygiene_ignores_comments_strings_and_other_source_sets(self) -> None:
+    def test_blocking_sleep_ignores_comments_strings_and_unrelated_apis(self) -> None:
         self._write(
             "src/test/java/com/acme/DocumentationTest.java",
             "class DocumentationTest {\n"
-            "    String text = \"@DirtiesContext Thread.sleep(10)\";\n"
-            "    // @DirtiesContext and Thread.sleep(20) are examples only\n"
-            "    void ok() { assertEquals(1, 1); }\n"
-            "}\n",
-        )
-        self._write(
-            "src/main/java/com/acme/Production.java",
-            "@DirtiesContext class Production { void waitFor() throws Exception { Thread.sleep(10); } }\n",
-        )
-        self._write(
-            "src/integrationTest/java/com/acme/IntegrationTest.java",
-            "@DirtiesContext class IntegrationTest { void waitFor() throws Exception { Thread.sleep(10); } }\n",
-        )
-        res = self._run()
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertNotIn("dirties-context-in-test", res.stdout)
-        self.assertNotIn("thread-sleep-in-test", res.stdout)
-
-    def test_fast_loop_hygiene_warns_without_blocking_new_test_code(self) -> None:
-        self._write(
-            "src/test/kotlin/com/acme/SlowTest.kt",
-            "@org.springframework.test.annotation.DirtiesContext\n"
-            "class SlowTest {\n"
-            "    @Test fun eventuallyConsistent() {\n"
-            "        Thread.sleep(250)\n"
-            "        assertEquals(1, 1)\n"
+            "    String text = \"@DirtiesContext Thread.sleep(10) TimeUnit.SECONDS.sleep(1)\";\n"
+            "    // Thread.sleep(20), TimeUnit.MILLISECONDS.sleep(5), and @DirtiesContext are examples only\n"
+            "    /* java.lang.Thread.sleep(1); java.util.concurrent.TimeUnit.SECONDS.sleep(1); */\n"
+            "    void ok() {\n"
+            "        helper.sleep(10);\n"
+            "        Thread.sleepFor(10);\n"
+            "        assertEquals(1, 1);\n"
             "    }\n"
             "}\n",
         )
         res = self._run()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("WARNING [dirties-context-in-test]", res.stdout)
-        self.assertIn("WARNING [thread-sleep-in-test]", res.stdout)
+        self.assertNotIn("dirties-context-in-test", res.stdout)
+        self.assertNotIn("blocking-sleep", res.stdout)
+
+    def test_blocking_sleep_blocks_every_source_set_and_supported_variant(self) -> None:
+        self._write(
+            "src/main/java/com/acme/Production.java",
+            "import java.util.concurrent.TimeUnit;\n"
+            "class Production {\n"
+            "    void waitFor() throws Exception {\n"
+            "        Thread.sleep(10);\n"
+            "        TimeUnit.MILLISECONDS.sleep(10);\n"
+            "        java.util.concurrent.TimeUnit.SECONDS.sleep(10);\n"
+            "    }\n"
+            "}\n",
+        )
+        self._write(
+            "src/test/kotlin/com/acme/SlowTest.kt",
+            "class SlowTest {\n"
+            "    @Test fun waits() {\n"
+            "        java.lang.Thread.sleep(10)\n"
+            "        assertEquals(1, 1)\n"
+            "    }\n"
+            "}\n",
+        )
+        self._write(
+            "src/integrationTest/java/com/acme/IntegrationTest.java",
+            "class IntegrationTest { void waitFor() throws Exception { TimeUnit.SECONDS.sleep(1); } }\n",
+        )
+        self._write(
+            "src/testFixtures/java/com/acme/Fixtures.java",
+            "class Fixtures { void waitFor() throws Exception { Thread.sleep(5); } }\n",
+        )
+        self._write(
+            "legacy-tests/java/com/acme/LayoutTest.java",
+            "class LayoutTest { void waitFor() throws Exception { Thread.sleep(5); } }\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("BLOCKER [blocking-sleep]"), 7, res.stdout)
+        self.assertIn("production code", res.stdout)
+        self.assertIn("scheduler", res.stdout)
+        self.assertIn("test code", res.stdout)
         self.assertIn("Awaitility", res.stdout)
         self.assertIn("runTest", res.stdout)
-        self.assertIn("JVM-INVARIANTS: PASS (0 blockers)", res.stdout)
+        self.assertIn("JVM-INVARIANTS: FAIL (7 blockers)", res.stdout)
+
+    def test_legacy_production_sleep_ignored_on_unrelated_edit(self) -> None:
+        path = "src/main/java/com/acme/LegacyProd.java"
+        legacy = "class LegacyProd {\n    void oldWait() throws Exception { Thread.sleep(10); }\n}\n"
+        self._write(path, legacy)
+        self._git("add", ".")
+        self._git("commit", "-q", "-m", "legacy production sleep")
+
+        self._write(path, legacy + "// unrelated edit\n")
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertNotIn("blocking-sleep", res.stdout)
+
+    def test_dirties_context_remains_src_test_warning(self) -> None:
+        self._write(
+            "src/test/java/com/acme/ContextTest.java",
+            "@DirtiesContext\nclass ContextTest { void ok() { assertEquals(1, 1); } }\n",
+        )
+        self._write(
+            "src/main/java/com/acme/Production.java",
+            "@DirtiesContext class Production {}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("WARNING [dirties-context-in-test]"), 1, res.stdout)
+        self.assertIn("JVM-INVARIANTS: PASS (0 blockers) (1 warnings)", res.stdout)
+
+    def test_missing_request_validation_blocks_controller_parameters(self) -> None:
+        self._write(
+            "src/main/java/com/acme/OrderController.java",
+            "@RestController\n"
+            "class OrderController {\n"
+            "    void create(@RequestBody CreateOrderRequest request) {}\n"
+            "    void search(@ModelAttribute OrderFilter filter) {}\n"
+            "    void valid(@RequestBody @Valid CreateOrderRequest request) {}\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("[missing-request-validation]"), 2, res.stdout)
+
+    def test_permit_all_default_blocks_and_authenticated_passes(self) -> None:
+        java = "src/main/java/com/acme/SecurityConfig.java"
+        kotlin = "src/main/kotlin/com/acme/KotlinSecurityConfig.kt"
+        self._write(
+            java,
+            "class SecurityConfig {\n"
+            "    void a() { authorizeHttpRequests(auth -> auth.anyRequest().permitAll()); }\n"
+            "    void b() { authorizeExchange(auth -> auth.anyExchange().permitAll()); }\n"
+            "}\n",
+        )
+        self._write(
+            kotlin,
+            "class KotlinSecurityConfig {\n"
+            "    fun filterChain() { authorizeHttpRequests { authorize(anyRequest, permitAll) } }\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("[permit-all-default]"), 3, res.stdout)
+
+        self._write(
+            java,
+            "class SecurityConfig {\n"
+            "    void a() { authorizeHttpRequests(auth -> auth.anyRequest().authenticated()); }\n"
+            "    void b() { authorizeExchange(auth -> auth.anyExchange().authenticated()); }\n"
+            "}\n",
+        )
+        self._write(
+            kotlin,
+            "class KotlinSecurityConfig {\n"
+            "    fun filterChain() { authorizeHttpRequests { authorize(anyRequest, authenticated) } }\n"
+            "}\n",
+        )
+        res2 = self._run()
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+
+    def test_domain_time_source_warns_and_injected_clock_passes(self) -> None:
+        path = "src/main/java/com/acme/domain/Order.java"
+        self._write(
+            path,
+            "class Order {\n"
+            "    Instant created = Instant.now();\n"
+            "    long stamp = System.currentTimeMillis();\n"
+            "    Clock clock = Clock.systemUTC();\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("WARNING [domain-time-source]"), 3, res.stdout)
+        self.assertIn("JVM-INVARIANTS: PASS (0 blockers) (3 warnings)", res.stdout)
+
+        self._write(
+            path,
+            "class Order {\n"
+            "    Instant created(Clock clock) { return Instant.now(clock); }\n"
+            "}\n",
+        )
+        res2 = self._run()
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+        self.assertNotIn("domain-time-source", res2.stdout)
+
+    def test_unbounded_findall_warns_and_bounded_query_passes(self) -> None:
+        self._write(
+            "src/main/java/com/acme/OrderService.java",
+            "class OrderService {\n"
+            "    List<Order> all() { return repo.findAll(); }\n"
+            "    List<Order> page() { return repo.findAll(PageRequest.of(0, 20)); }\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("WARNING [unbounded-findall]"), 1, res.stdout)
+
+    def test_mixed_resilience_stack_blocks_and_single_stack_passes(self) -> None:
+        path = "src/main/java/com/acme/PaymentService.java"
+        self._write(
+            path,
+            "import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;\n"
+            "import org.springframework.retry.annotation.Retryable;\n"
+            "class PaymentService {\n"
+            "    @CircuitBreaker(name = \"payments\")\n"
+            "    @Retryable\n"
+            "    void charge() {}\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("[mixed-resilience-stack]"), 1, res.stdout)
+
+        self._write(
+            path,
+            "import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;\n"
+            "class PaymentService {\n"
+            "    @CircuitBreaker(name = \"payments\") void charge() {}\n"
+            "}\n",
+        )
+        res2 = self._run()
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+
+    def test_resttemplate_usage_warns_and_restclient_passes(self) -> None:
+        path = "src/main/java/com/acme/HttpClientConfig.java"
+        self._write(
+            path,
+            "class HttpClientConfig {\n"
+            "    void configure(ClientHttpRequestFactory factory) {\n"
+            "        RestTemplate template = new RestTemplate();\n"
+            "    }\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("WARNING [resttemplate-usage]"), 1, res.stdout)
+
+        self._write(
+            path,
+            "class HttpClientConfig {\n"
+            "    void configure(ClientHttpRequestFactory factory) {\n"
+            "        RestClient client = RestClient.builder().build();\n"
+            "    }\n"
+            "}\n",
+        )
+        res2 = self._run()
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+        self.assertNotIn("resttemplate-usage", res2.stdout)
 
     def test_file_flag_scopes_to_single_file_only(self) -> None:
         self._write(

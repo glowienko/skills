@@ -100,7 +100,8 @@ enum class RejectionReason { EMPTY_ORDER, UNKNOWN_PRODUCT, INSUFFICIENT_STOCK }
   mode (`HALF_EVEN` for accounting).
 - Inject a `Clock` (or pass an `Instant` parameter) instead of calling `Instant.now()` inside
   domain logic, so tests control time and behaviour stays deterministic. Never use
-  `System.currentTimeMillis()`/`LocalDate.now()` in a domain calculation.
+  `System.currentTimeMillis()`/`LocalDate.now()` in a domain calculation. `jvm-invariant-gate.py`
+  flags direct wall-clock/`Clock.system*` calls in domain files as WARNING rule `domain-time-source`.
 - Record domain events on the aggregate (`order.record(OrderPlaced(...))`) and publish them
   **after** commit — via an outbox or `@TransactionalEventListener(phase = AFTER_COMMIT)` — so an
   event never describes a state that rolled back. See [spring-boot.md](spring-boot.md).

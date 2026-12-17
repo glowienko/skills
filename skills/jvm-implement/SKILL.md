@@ -54,7 +54,7 @@ Delivers a ticket, spec, or plan in a Java, Kotlin, or mixed Maven/Gradle repo w
 
 4. **Proof gates.** Run the repository's full test command once serially, then run `../jvm-gates/scripts/jvm-gates.sh --base $FIXED_POINT --fix` and `python3 ../jvm-gates/scripts/api-surface.py --base $FIXED_POINT`. Done when `jvm-gates.sh` exits `0` with `fresh: yes`.
 
-5. **Self-audit.** Verify terminal error paths (final retry/fallback outcome), bounded drain/poll/paging loops (tested beyond one batch), behavioral assertions (HTTP status, `Content-Type`, persisted state, recovery), and ADR/`AGENTS.md` sync. Rerun Step 4 if anything changed. Done when each item is proven or marked N/A and Step 4 exits `0`.
+5. **Self-audit.** Verify terminal error paths (final retry/fallback outcome), bounded drain/poll/paging loops (tested beyond one batch), behavioral assertions (HTTP status, `Content-Type`, persisted state, recovery), no blocking sleeps (`Thread.sleep`/`TimeUnit.*.sleep`) in production or test code (use a scheduler, bounded backoff, or event wait; Awaitility at external async boundaries; or `runTest`/virtual time for coroutines; gate rule `blocking-sleep`), and ADR/`AGENTS.md` sync. Rerun Step 4 if anything changed. Done when each item is proven or marked N/A and Step 4 exits `0`.
 
 6. **Knowledge backfill.** Invoke `agent-docs` (`write-back` mode) to record any non-derivable decision (including Step 3 design choices) in `AGENTS.md` in the same change. Done when `agent-docs` verification exits `0`.
 

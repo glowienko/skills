@@ -224,4 +224,21 @@ run_jvm --base other-branch
 git -C "$REPO" branch -q -D other-branch
 pass "stale --base resolves to git merge-base before passing to gates"
 
+# --- negative: real invariant gate rejects a blocking sleep through jvm-gates.sh ---
+new_case realblock
+cp "$REPO_ROOT/skills/jvm-gates/scripts/jvm-invariant-gate.py" "$BIN/jvm-invariant-gate.py"
+cp "$REPO_ROOT/skills/jvm-gates/scripts/glow_boot.py" "$BIN/glow_boot.py"
+mkdir -p "$REPO/src/main/kotlin"
+echo "class Sleepy { fun waitFor() { Thread.sleep(10) } }" > "$REPO/src/main/kotlin/Sleepy.kt"
+run_jvm --base HEAD
+[ "$RC" -eq 1 ] || fail "blocking sleep should fail jvm-gates with exit 1, got $RC"
+grep -qx "GATE jvm-invariant: FAIL (exit 1)" "$TMP/out" \
+  || fail "missing GATE jvm-invariant: FAIL for blocking sleep"
+grep -q "^JVM-INVARIANTS: FAIL (1 blockers)" "$TMP/out" \
+  || fail "missing JVM-INVARIANTS FAIL status line for blocking sleep"
+grep -q "BLOCKER \[blocking-sleep\]" "$TMP/err" \
+  || fail "blocking sleep blocker should appear in stderr tail"
+rm -f "$REPO/src/main/kotlin/Sleepy.kt"
+pass "real invariant gate fails jvm-gates.sh on a new blocking sleep"
+
 echo "ALL jvm-gates CHECKS PASSED"
