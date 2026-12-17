@@ -41,6 +41,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from frontmatter import parse_frontmatter  # noqa: E402
@@ -79,44 +80,55 @@ QUOTED_STR_RE = re.compile(r"""['"]([A-Za-z0-9._-]+)['"]""")
 
 PLUGIN_HOOK_REF_RE = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}/([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)")
 
+class HermesGuardPattern(NamedTuple):
+    regex: re.Pattern[str]
+    pattern_id: str
+    severity: str
+    hint: str
+
+
 # Preventive subset of Hermes' plugin guard (`tools/skills_guard.py`): five pattern shapes that make
 # `hermes plugins install/update` warn or hard-block the plugin. Hermes compiles every pattern with
-# `re.IGNORECASE`, so these do too. `(regex, pattern id, severity, hint)`.
-HERMES_GUARD_PATTERNS: tuple[tuple[re.Pattern[str], str, str, str], ...] = (
-    (
-        re.compile(r"""[\w"'`)\]]\s*>\s*/?(?:AGENTS|CLAUDE)\.md\b""", re.IGNORECASE),
-        "agent_config_mod_shell",
-        "CRITICAL",
-        "avoid `<code>AGENTS.md</code>` or `<placeholder>/AGENTS.md`; use `{placeholder}/AGENTS.md`",
+# `re.IGNORECASE`, so these do too.
+HERMES_GUARD_PATTERNS: tuple[HermesGuardPattern, ...] = (
+    HermesGuardPattern(
+        regex=re.compile(r"""[\w"'`)\]]\s*>\s*/?(?:AGENTS|CLAUDE)\.md\b""", re.IGNORECASE),
+        pattern_id="agent_config_mod_shell",
+        severity="CRITICAL",
+        hint="avoid `<code>AGENTS.md</code>` or `<placeholder>/AGENTS.md`; use `{placeholder}/AGENTS.md`",
     ),
-    (
-        re.compile(
+    HermesGuardPattern(
+        regex=re.compile(
             r"""^\s*(?:[-*]|\d+\.)\s+(?:\*\*)?(?:Write|Append|Edit|Update|Modify|Add)\b[^,\n]{0,80}\b(?:AGENTS|CLAUDE)\.md\b""",
             re.MULTILINE | re.IGNORECASE,
         ),
-        "agent_config_mod",
-        "CRITICAL",
-        "avoid opening a bullet/step with Write/Append/Edit/Update/Modify/Add directly before AGENTS.md/CLAUDE.md",
+        pattern_id="agent_config_mod",
+        severity="CRITICAL",
+        hint="avoid opening a bullet/step with Write/Append/Edit/Update/Modify/Add directly before AGENTS.md/CLAUDE.md",
     ),
-    (
-        re.compile(r"base64[^\n]*env", re.IGNORECASE),
-        "encoded_exfil",
-        "HIGH",
-        "keep `base64` and a later `env` out of the same line",
+    HermesGuardPattern(
+        regex=re.compile(r"base64[^\n]*env", re.IGNORECASE),
+        pattern_id="encoded_exfil",
+        severity="HIGH",
+        hint="keep `base64` and a later `env` out of the same line",
     ),
-    (
-        re.compile(r"printenv|(?<![A-Za-z0-9_])env\s*\|(?!\|)(?!\s*[{(])", re.IGNORECASE),
-        "dump_all_env",
-        "HIGH",
-        "avoid `printenv` and an `env` command piped straight into another command; "
-        "list names with awk ENVIRON or filter inside the pod",
+    HermesGuardPattern(
+        regex=re.compile(r"printenv|(?<![A-Za-z0-9_])env\s*\|(?!\|)(?!\s*[{(])", re.IGNORECASE),
+        pattern_id="dump_all_env",
+        severity="HIGH",
+        hint=(
+            "avoid `printenv` and an `env` command piped straight into another command; "
+            "list names with awk ENVIRON or filter inside the pod"
+        ),
     ),
-    (
-        re.compile(r"/etc/passwd|/etc/shadow", re.IGNORECASE),
-        "system_passwd_access",
-        "CRITICAL",
-        "avoid a literal system password path (reported as HIGH under `tests/`); "
-        "use a non-sensitive one such as `../other-app`",
+    HermesGuardPattern(
+        regex=re.compile(r"/etc/passwd|/etc/shadow", re.IGNORECASE),
+        pattern_id="system_passwd_access",
+        severity="CRITICAL",
+        hint=(
+            "avoid a literal system password path (reported as HIGH under `tests/`); "
+            "use a non-sensitive one such as `../other-app`"
+        ),
     ),
 )
 # The linter and its unit test must spell the trigger patterns out. Hermes reports them under
@@ -206,9 +218,11 @@ def check_hermes_guard_patterns(root: Path) -> list[str]:
         except (OSError, UnicodeDecodeError):
             continue  # binary, unreadable, or deleted since staging: Hermes cannot scan it either
         for lineno, line in enumerate(text.splitlines(), 1):
-            for regex, pattern_id, severity, hint in HERMES_GUARD_PATTERNS:
-                if regex.search(line):
-                    errors.append(f"{rel}:{lineno}: matches Hermes {severity} `{pattern_id}` pattern ({hint})")
+            for pattern in HERMES_GUARD_PATTERNS:
+                if pattern.regex.search(line):
+                    errors.append(
+                        f"{rel}:{lineno}: matches Hermes {pattern.severity} `{pattern.pattern_id}` pattern ({pattern.hint})"
+                    )
     return errors
 
 

