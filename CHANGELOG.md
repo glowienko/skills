@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - **Blocking sleeps are now a diff-scoped BLOCKER in every JVM source set:** `jvm-invariant-gate.py` rule `blocking-sleep` rejects `Thread.sleep(...)`, fully-qualified `java.lang.Thread.sleep(...)`, and `TimeUnit.<UNIT>.sleep(...)` in `src/main`, `src/test`, `src/integrationTest`, `src/testFixtures`, and non-`src` layouts. Findings give Awaitility/`runTest` remediation for tests and scheduler/backoff/event-wait guidance for production, while pre-existing sleeps at `--base` stay ignored on unrelated edits.
-- Additional mechanical invariants: `missing-request-validation`, `permit-all-default`, and `mixed-resilience-stack`, plus WARNINGs `domain-time-source`, `unbounded-findall`, and `resttemplate-usage`.
+- Additional mechanical invariants: `missing-request-validation` (request models only, including `@RequestPart`), `permit-all-default` (including wildcard `requestMatchers("/**")`), and `mixed-resilience-stack` (same file or across changed production files), plus WARNINGs `domain-time-source`, `unbounded-findall`, and `resttemplate-usage`.
 - Reviewer execution eval case for blocking sleeps, requiring the reviewer to flag `Thread.sleep` and recommend Awaitility.
 
 ### Changed

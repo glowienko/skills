@@ -576,6 +576,17 @@ class JvmInvariantGateTests(unittest.TestCase):
             "    }\n"
             "}\n",
         )
+        self._write(
+            "src/main/kotlin/com/acme/Documentation.kt",
+            "class Documentation {\n"
+            "    val text = \"\"\"\n"
+            "        Thread.sleep(10)\n"
+            "        TimeUnit.SECONDS.sleep(1)\n"
+            "    \"\"\"\n"
+            "    /* outer /* inner */ Thread.sleep(20) */\n"
+            "    fun ok() = 1\n"
+            "}\n",
+        )
         res = self._run()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertNotIn("dirties-context-in-test", res.stdout)
@@ -636,6 +647,41 @@ class JvmInvariantGateTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertNotIn("blocking-sleep", res.stdout)
 
+    def test_static_timeunit_import_blocks_and_new_sleep_reports_new_line(self) -> None:
+        path = "src/main/java/com/acme/Sleepy.java"
+        legacy = (
+            "class Sleepy {\n"
+            "    void legacy() throws Exception {\n"
+            "        Thread.sleep(10);\n"
+            "    }\n"
+            "    void ok() {}\n"
+            "}\n"
+        )
+        self._write(path, legacy)
+        self._git("add", ".")
+        self._git("commit", "-q", "-m", "legacy sleep")
+
+        self._write(
+            path,
+            "import static java.util.concurrent.TimeUnit.SECONDS;\n"
+            "class Sleepy {\n"
+            "    void added() throws Exception {\n"
+            "        Thread.sleep(20);\n"
+            "        SECONDS.sleep(1);\n"
+            "    }\n"
+            "    void legacy() throws Exception {\n"
+            "        Thread.sleep(10);\n"
+            "    }\n"
+            "    void ok() {}\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("BLOCKER [blocking-sleep]"), 2, res.stdout)
+        self.assertIn("Sleepy.java:4: BLOCKER [blocking-sleep]", res.stdout)
+        self.assertIn("Sleepy.java:5: BLOCKER [blocking-sleep]", res.stdout)
+        self.assertNotIn("Sleepy.java:8: BLOCKER [blocking-sleep]", res.stdout)
+
     def test_dirties_context_remains_src_test_warning(self) -> None:
         self._write(
             "src/test/java/com/acme/ContextTest.java",
@@ -657,12 +703,24 @@ class JvmInvariantGateTests(unittest.TestCase):
             "class OrderController {\n"
             "    void create(@RequestBody CreateOrderRequest request) {}\n"
             "    void search(@ModelAttribute OrderFilter filter) {}\n"
+            "    void part(@RequestPart(\"meta\") CreateOrderRequest request) {}\n"
             "    void valid(@RequestBody @Valid CreateOrderRequest request) {}\n"
+            "    void raw(@RequestBody String payload) {}\n"
+            "    void scalar(@ModelAttribute(\"q\") String q) {}\n"
+            "    void upload(@RequestPart(\"file\") MultipartFile file) {}\n"
+            "    void ids(@RequestBody List<String> ids) {}\n"
+            "    void models(@RequestBody List<CreateOrderRequest> requests) {}\n"
             "}\n",
         )
         res = self._run()
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-        self.assertEqual(res.stdout.count("[missing-request-validation]"), 2, res.stdout)
+        self.assertEqual(res.stdout.count("[missing-request-validation]"), 4, res.stdout)
+        self.assertIn("OrderController.java:5: BLOCKER [missing-request-validation]", res.stdout)
+        self.assertIn("OrderController.java:11: BLOCKER [missing-request-validation]", res.stdout)
+        self.assertNotIn("OrderController.java:7:", res.stdout)
+        self.assertNotIn("OrderController.java:8:", res.stdout)
+        self.assertNotIn("OrderController.java:9:", res.stdout)
+        self.assertNotIn("OrderController.java:10:", res.stdout)
 
     def test_permit_all_default_blocks_and_authenticated_passes(self) -> None:
         java = "src/main/java/com/acme/SecurityConfig.java"
@@ -672,6 +730,8 @@ class JvmInvariantGateTests(unittest.TestCase):
             "class SecurityConfig {\n"
             "    void a() { authorizeHttpRequests(auth -> auth.anyRequest().permitAll()); }\n"
             "    void b() { authorizeExchange(auth -> auth.anyExchange().permitAll()); }\n"
+            "    void c() { authorizeHttpRequests(auth -> auth.requestMatchers(\"/**\").permitAll()); }\n"
+            "    void d() { authorizeHttpRequests(auth -> auth.requestMatchers(\"/public/**\").permitAll().anyRequest().authenticated()); }\n"
             "}\n",
         )
         self._write(
@@ -682,7 +742,7 @@ class JvmInvariantGateTests(unittest.TestCase):
         )
         res = self._run()
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-        self.assertEqual(res.stdout.count("[permit-all-default]"), 3, res.stdout)
+        self.assertEqual(res.stdout.count("[permit-all-default]"), 4, res.stdout)
 
         self._write(
             java,
@@ -708,12 +768,16 @@ class JvmInvariantGateTests(unittest.TestCase):
             "    Instant created = Instant.now();\n"
             "    long stamp = System.currentTimeMillis();\n"
             "    Clock clock = Clock.systemUTC();\n"
+            "    LocalDate zoned = LocalDate.now(ZoneOffset.UTC);\n"
+            "    Instant injected = Instant.now(clock);\n"
+            "    Date legacy = new Date();\n"
+            "    Calendar cal = Calendar.getInstance();\n"
             "}\n",
         )
         res = self._run()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertEqual(res.stdout.count("WARNING [domain-time-source]"), 3, res.stdout)
-        self.assertIn("JVM-INVARIANTS: PASS (0 blockers) (3 warnings)", res.stdout)
+        self.assertEqual(res.stdout.count("WARNING [domain-time-source]"), 6, res.stdout)
+        self.assertIn("JVM-INVARIANTS: PASS (0 blockers) (6 warnings)", res.stdout)
 
         self._write(
             path,
@@ -731,11 +795,15 @@ class JvmInvariantGateTests(unittest.TestCase):
             "class OrderService {\n"
             "    List<Order> all() { return repo.findAll(); }\n"
             "    List<Order> page() { return repo.findAll(PageRequest.of(0, 20)); }\n"
+            "    List<Order> spec(Specification<Order> s) { return repo.findAll(s); }\n"
+            "    List<Order> sorted() { return repo.findAll(Sort.by(\"id\")); }\n"
+            "    List<Order> specPage(Specification<Order> s) { return repo.findAll(s, PageRequest.of(0, 20)); }\n"
+            "    List<Order> unpaged() { return repo.findAll(Pageable.unpaged()); }\n"
             "}\n",
         )
         res = self._run()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertEqual(res.stdout.count("WARNING [unbounded-findall]"), 1, res.stdout)
+        self.assertEqual(res.stdout.count("WARNING [unbounded-findall]"), 4, res.stdout)
 
     def test_mixed_resilience_stack_blocks_and_single_stack_passes(self) -> None:
         path = "src/main/java/com/acme/PaymentService.java"
@@ -762,6 +830,71 @@ class JvmInvariantGateTests(unittest.TestCase):
         )
         res2 = self._run()
         self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+
+        self._write(
+            path,
+            "import org.springframework.retry.annotation.CircuitBreaker;\n"
+            "import org.springframework.retry.annotation.Retryable;\n"
+            "class PaymentService {\n"
+            "    @CircuitBreaker(maxAttempts = 3)\n"
+            "    @Retryable\n"
+            "    void charge() {}\n"
+            "}\n",
+        )
+        res3 = self._run()
+        self.assertEqual(res3.returncode, 0, res3.stdout + res3.stderr)
+
+        self._write(
+            path,
+            "import io.github.resilience4j.retry.annotation.Retry;\n"
+            "import org.springframework.retry.support.RetryTemplate;\n"
+            "class PaymentService {\n"
+            "    @Retry(name = \"payments\")\n"
+            "    void charge(RetryTemplate template) {}\n"
+            "}\n",
+        )
+        res4 = self._run()
+        self.assertEqual(res4.returncode, 1, res4.stdout + res4.stderr)
+        self.assertEqual(res4.stdout.count("BLOCKER [mixed-resilience-stack]"), 1, res4.stdout)
+
+    def test_mixed_resilience_stack_across_files_blocks_and_legacy_mix_stays_silent(self) -> None:
+        resilience = "src/main/java/com/acme/ResilienceService.java"
+        retry = "src/main/java/com/acme/RetryService.java"
+        self._write(
+            resilience,
+            "import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;\n"
+            "class ResilienceService {\n"
+            "    @CircuitBreaker(name = \"payments\") void charge() {}\n"
+            "}\n",
+        )
+        self._git("add", ".")
+        self._git("commit", "-q", "-m", "resilience4j base")
+
+        self._write(
+            retry,
+            "import org.springframework.retry.annotation.Retryable;\n"
+            "class RetryService {\n"
+            "    @Retryable void charge() {}\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("BLOCKER [mixed-resilience-stack]"), 1, res.stdout)
+        self.assertIn("RetryService.java:1: BLOCKER [mixed-resilience-stack]", res.stdout)
+
+        self._git("add", ".")
+        self._git("commit", "-q", "-m", "mixed legacy stack")
+        self._write(
+            retry,
+            "import org.springframework.retry.annotation.Retryable;\n"
+            "class RetryService {\n"
+            "    @Retryable void charge() {}\n"
+            "    int touched = 1;\n"
+            "}\n",
+        )
+        res2 = self._run()
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+        self.assertNotIn("mixed-resilience-stack", res2.stdout)
 
     def test_resttemplate_usage_warns_and_restclient_passes(self) -> None:
         path = "src/main/java/com/acme/HttpClientConfig.java"

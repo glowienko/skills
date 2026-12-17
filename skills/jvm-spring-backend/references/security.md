@@ -11,7 +11,7 @@ Record the answer via `agent-docs`.
 
 ## Rules
 
-- **Deny by default (BLOCKER):** configure `authorizeHttpRequests` so every unmatched path requires authentication (`anyRequest().authenticated()` or `.denyAll()`). Every new endpoint must have an explicit authorization rule. `jvm-invariant-gate.py` rejects the obvious `anyRequest().permitAll()`/`anyExchange().permitAll()` and Kotlin `authorize(anyRequest, permitAll)` patterns as rule `permit-all-default`.
+- **Deny by default (BLOCKER):** configure `authorizeHttpRequests` so every unmatched path requires authentication (`anyRequest().authenticated()` or `.denyAll()`). Every new endpoint must have an explicit authorization rule. `jvm-invariant-gate.py` rejects the obvious `anyRequest().permitAll()`/`anyExchange().permitAll()`, Kotlin `authorize(anyRequest, permitAll)`, and wildcard `requestMatchers("/**").permitAll()` patterns as rule `permit-all-default`.
 - **401 and 403 proof tests (BLOCKER):** every new or changed protected endpoint must have an integration test proving `401 Unauthorized` without credentials and `403 Forbidden` with a valid token lacking the required scope/role (not only the `200` happy path).
 - **OAuth2 JWT issuer AND audience validation (BLOCKER):** an OAuth2 resource server must validate both `iss` (issuer) and `aud` (audience) claims. Validating issuer alone accepts tokens minted for a completely different service in the same IdP.
 - **Method security for domain checks:** use `@PreAuthorize` or an explicit domain authorization policy for resource-ownership/tenant checks rather than relying solely on coarse URL patterns.
