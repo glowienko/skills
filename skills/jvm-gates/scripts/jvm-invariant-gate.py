@@ -24,11 +24,17 @@ via multiset diffing, matching static-gate.py):
  16. http-client-no-timeout        RestClient/WebClient/RestTemplate built without timeout configuration
  17. scheduled-without-lock        @Scheduled when Helm replicaCount > 1 without @SchedulerLock / db-scheduler
  18. kotlin-missing-allopen / kotlin-missing-jpa  Kotlin proxy/JPA annotations without compiler plugin
+ 19. blocking-sleep               Thread.sleep(...) / TimeUnit.<UNIT>.sleep(...) in any JVM source set
+ 20. missing-request-validation   @RequestBody/@ModelAttribute parameter without @Valid
+ 21. permit-all-default           anyRequest().permitAll()/anonymous in Spring Security config
+ 22. mixed-resilience-stack       Resilience4j and Spring Retry/@EnableResilientMethods in the same file
 
 Diff-scoped WARNINGs (never fail the gate by themselves):
- 19. dirties-context-in-test       New @DirtiesContext in src/test/
- 20. thread-sleep-in-test          New Thread.sleep( in src/test/
- 21. redundant-constructor-autowired  @Autowired on constructor parameter
+ 23. dirties-context-in-test       New @DirtiesContext in src/test/
+ 24. redundant-constructor-autowired  @Autowired on constructor parameter
+ 25. domain-time-source          Domain code calls the wall clock directly
+ 26. unbounded-findall           Production code calls findAll() without bounds
+ 27. resttemplate-usage          Production code uses maintenance-mode RestTemplate
 
 Exit codes:
   0  PASS (0 new blockers; warnings may be present)
@@ -118,7 +124,36 @@ BIGDECIMAL_FLOAT_CTOR_RE = re.compile(
     + r")\s*\)"
 )
 DIRTIES_CONTEXT_RE = re.compile(r"@(?:org\.springframework\.test\.annotation\.)?DirtiesContext\b")
-THREAD_SLEEP_RE = re.compile(r"\bThread\s*\.\s*sleep\s*\(")
+THREAD_SLEEP_RE = re.compile(
+    r"(?:\bjava\s*\.\s*lang\s*\.\s*)?\bThread\s*\.\s*sleep\s*\("
+)
+TIME_UNIT_SLEEP_RE = re.compile(
+    r"(?:\bjava\s*\.\s*util\s*\.\s*concurrent\s*\.\s*)?\bTimeUnit\s*\.\s*"
+    r"(?:NANOSECONDS|MICROSECONDS|MILLISECONDS|SECONDS|MINUTES|HOURS|DAYS)\s*\.\s*sleep\s*\("
+)
+CONTROLLER_ANNOTATION_RE = re.compile(r"@(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:RestController|Controller)\b")
+REQUEST_BODY_OR_MODEL_ATTRIBUTE_RE = re.compile(
+    r"@(?:org\.springframework\.web\.bind\.annotation\.)?(?:RequestBody|ModelAttribute)\b"
+)
+VALID_ANNOTATION_RE = re.compile(r"@(?:[A-Za-z_][A-Za-z0-9_]*\.)*Valid(?:ated)?\b")
+PERMIT_ALL_DEFAULT_RE = re.compile(
+    r"(?:\bany(?:Request|Exchange)\s*\(\s*\)\s*\.\s*(?:permitAll|anonymous)\s*\(|"
+    r"\bauthorize\s*\(\s*any(?:Request|Exchange)\s*,\s*(?:permitAll|anonymous)\s*\))"
+)
+DOMAIN_TIME_SOURCE_RE = re.compile(
+    r"(?:\b(?:Instant|LocalDate|LocalDateTime|ZonedDateTime|OffsetDateTime|LocalTime)\s*\.\s*now\s*\(\s*\)|"
+    r"\bSystem\s*\.\s*(?:currentTimeMillis|nanoTime)\s*\(\s*\)|"
+    r"\bClock\s*\.\s*system(?:UTC|DefaultZone)?\s*\()"
+)
+UNBOUNDED_FIND_ALL_RE = re.compile(r"\.\s*findAll\s*\(\s*\)")
+RESILIENCE4J_USAGE_RE = re.compile(
+    r"(?:\bio\s*\.\s*github\s*\.\s*resilience4j\s*\.|@(?:CircuitBreaker|Bulkhead|RateLimiter|TimeLimiter|Retry)\b)"
+)
+SPRING_RETRY_USAGE_RE = re.compile(
+    r"(?:\borg\s*\.\s*springframework\s*\.\s*(?:retry|resilience)\s*\.\s*annotation\s*\.|"
+    r"@(?:Retryable|ConcurrencyLimit)\b|\bEnableResilientMethods\b)"
+)
+RESTTEMPLATE_USAGE_RE = re.compile(r"\bRestTemplate\b")
 EAGER_COLLECTION_RE = re.compile(r"@(?:OneToMany|ManyToMany)\s*\([^)]*FetchType\s*\.\s*EAGER[^)]*\)", re.DOTALL)
 HTTP_CLIENT_BUILD_RE = re.compile(
     r"\b(?:RestClient\s*\.\s*builder\s*\(|WebClient\s*\.\s*builder\s*\(|new\s+RestTemplate\s*\(\s*\))"
@@ -131,7 +166,13 @@ HTTP_TIMEOUT_HINT_RE = re.compile(
 SCHEDULED_RE = re.compile(r"@Scheduled\b")
 SHEDLOCK_OR_DBSCHED_RE = re.compile(r"@SchedulerLock\b|\b(?:RecurringTask|OneTimeTask|Tasks\.recurring|SchedulerClient)\b")
 
-WARNING_RULES = {"dirties-context-in-test", "thread-sleep-in-test", "redundant-constructor-autowired"}
+WARNING_RULES = {
+    "dirties-context-in-test",
+    "redundant-constructor-autowired",
+    "domain-time-source",
+    "unbounded-findall",
+    "resttemplate-usage",
+}
 NEW_DECL_LINE_RE = re.compile(
     r"(?:(?:public|private|protected|internal|override|open|final|abstract|sealed|data|value|inline|suspend|companion)\s+)*"
     r"(?:fun|val|var|class|interface|object|typealias|constructor|init)\b"
@@ -703,6 +744,81 @@ def _paren_depth_at_line_starts(code_no_strings: str) -> list[int]:
     return depths
 
 
+def _enclosing_paren_span(code: str, pos: int) -> tuple[int, int] | None:
+    """Return the (open, close) positions of the innermost paren pair enclosing pos."""
+    depth = 0
+    open_pos = -1
+    i = pos - 1
+    while i >= 0:
+        ch = code[i]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            if depth == 0:
+                open_pos = i
+                break
+            depth -= 1
+        i -= 1
+    if open_pos < 0:
+        return None
+    depth = 0
+    i = open_pos
+    while i < len(code):
+        ch = code[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return open_pos, i
+        i += 1
+    return None
+
+
+def _parameter_segment(code: str, open_pos: int, close_pos: int, pos: int) -> str:
+    """Return the comma-separated parameter containing pos inside a parameter list."""
+    depth = 0
+    seg_start = open_pos + 1
+    i = open_pos + 1
+    while i < close_pos:
+        ch = code[i]
+        if ch in "([{<":
+            depth += 1
+        elif ch in ")]}>":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            if pos < i:
+                return code[seg_start:i]
+            seg_start = i + 1
+        i += 1
+    return code[seg_start:close_pos]
+
+
+def scan_request_validation(code: str) -> list[tuple[int, str, str]]:
+    """Flag controller request-body/model-attribute parameters missing @Valid."""
+    if not CONTROLLER_ANNOTATION_RE.search(code):
+        return []
+    out: list[tuple[int, str, str]] = []
+    for match in REQUEST_BODY_OR_MODEL_ATTRIBUTE_RE.finditer(code):
+        span = _enclosing_paren_span(code, match.start())
+        if span is None:
+            continue
+        open_pos, close_pos = span
+        segment = _parameter_segment(code, open_pos, close_pos, match.start())
+        if VALID_ANNOTATION_RE.search(segment):
+            continue
+        lineno = code.count("\n", 0, match.start()) + 1
+        out.append(
+            (
+                lineno,
+                "missing-request-validation",
+                "`@RequestBody`/`@ModelAttribute` parameter is missing `@Valid`; "
+                "Bean Validation annotations are ignored without it",
+            )
+        )
+    return out
+
+
 def scan_jvm_file(
     rel_path: str,
     content: str,
@@ -853,6 +969,52 @@ def scan_jvm_file(
     if not test_file and ext in {".java", ".kt"}:
         out.extend(scan_bigdecimal_float_ctor(code_no_strings))
         out.extend(scan_self_invocation(code_no_strings, is_kt=is_kt))
+        out.extend(scan_request_validation(code_no_strings))
+        if RESILIENCE4J_USAGE_RE.search(code_no_strings) and SPRING_RETRY_USAGE_RE.search(code_no_strings):
+            m = RESILIENCE4J_USAGE_RE.search(code_no_strings)
+            if m is not None:
+                lineno = code_no_strings.count("\n", 0, m.start()) + 1
+                out.append(
+                    (
+                        lineno,
+                        "mixed-resilience-stack",
+                        "Resilience4j and Spring Retry/@EnableResilientMethods are mixed in the same file; "
+                        "standardize on Resilience4j and remove the Spring retry stack from the call path",
+                    )
+                )
+        seen_resttemplate_lines: set[int] = set()
+        for m in RESTTEMPLATE_USAGE_RE.finditer(code_no_strings):
+            lineno = code_no_strings.count("\n", 0, m.start()) + 1
+            if lineno in seen_resttemplate_lines:
+                continue
+            seen_resttemplate_lines.add(lineno)
+            out.append(
+                (
+                    lineno,
+                    "resttemplate-usage",
+                    "RestTemplate is in maintenance mode; use RestClient or a declarative @HttpExchange interface instead",
+                )
+            )
+        for m in PERMIT_ALL_DEFAULT_RE.finditer(code_no_strings):
+            lineno = code_no_strings.count("\n", 0, m.start()) + 1
+            out.append(
+                    (
+                        lineno,
+                        "permit-all-default",
+                        "`anyRequest().permitAll()`/`anonymous()` (or the anyExchange equivalent) disables "
+                        "deny-by-default; require authentication/authorization or denyAll for unmatched paths",
+                    )
+                )
+        for m in UNBOUNDED_FIND_ALL_RE.finditer(code_no_strings):
+            lineno = code_no_strings.count("\n", 0, m.start()) + 1
+            out.append(
+                (
+                    lineno,
+                    "unbounded-findall",
+                    "unbounded `findAll()` in production code; use a bounded query, Pageable/Slice, "
+                    "or keyset pagination",
+                )
+            )
         for m in EAGER_COLLECTION_RE.finditer(code_no_strings):
             lineno = code_no_strings.count("\n", 0, m.start()) + 1
             out.append(
@@ -883,23 +1045,42 @@ def scan_jvm_file(
                     )
                 )
 
-    # 19-20. Fast Spring test-loop hygiene, restricted to conventional src/test/ sources.
+    if domain_file:
+        for m in DOMAIN_TIME_SOURCE_RE.finditer(code_no_strings):
+            lineno = code_no_strings.count("\n", 0, m.start()) + 1
+            out.append(
+                (
+                    lineno,
+                    "domain-time-source",
+                    "domain logic calls the wall clock directly; inject a Clock (or pass an Instant) "
+                    "so tests control time",
+                )
+            )
+
+    # 19. Blocking sleep is a BLOCKER in every JVM source set (production and tests).
+    sleep_message = (
+        "blocking sleep in test code; use Awaitility at external async boundaries "
+        "(Kafka consumers, outbox pollers, Testcontainers) with a bounded timeout, or "
+        "kotlinx-coroutines-test runTest/virtual time for coroutines"
+        if test_file
+        else "blocking sleep in production code; use a scheduler, bounded backoff, or event wait instead"
+    )
+    for pattern in (THREAD_SLEEP_RE, TIME_UNIT_SLEEP_RE):
+        for match in pattern.finditer(code_no_strings):
+            lineno = code_no_strings.count("\n", 0, match.start()) + 1
+            out.append((lineno, "blocking-sleep", sleep_message))
+
+    # 20. Fast Spring test-loop hygiene warning, restricted to conventional src/test/ sources.
     if is_src_test_path(rel_path):
-        for pattern, rule, message in (
-            (
-                DIRTIES_CONTEXT_RE,
-                "dirties-context-in-test",
-                "@DirtiesContext destroys the Spring TestContext cache; isolate the stateful test or fix the state leak",
-            ),
-            (
-                THREAD_SLEEP_RE,
-                "thread-sleep-in-test",
-                "Thread.sleep() slows and destabilizes tests; use Awaitility for external async boundaries or runTest for coroutines",
-            ),
-        ):
-            for match in pattern.finditer(code_no_strings):
-                lineno = code_no_strings.count("\n", 0, match.start()) + 1
-                out.append((lineno, rule, message))
+        for match in DIRTIES_CONTEXT_RE.finditer(code_no_strings):
+            lineno = code_no_strings.count("\n", 0, match.start()) + 1
+            out.append(
+                (
+                    lineno,
+                    "dirties-context-in-test",
+                    "@DirtiesContext destroys the Spring TestContext cache; isolate the stateful test or fix the state leak",
+                )
+            )
 
     return out
 

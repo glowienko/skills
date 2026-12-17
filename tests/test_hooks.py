@@ -112,6 +112,57 @@ class PostEditHookTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0)
         self.assertEqual(res.stdout, "")
 
+    def test_blocking_sleep_emits_one_line_blocker_in_prod_and_test(self) -> None:
+        prod = self.repo / "src" / "main" / "kotlin" / "OrderService.kt"
+        prod.parent.mkdir(parents=True)
+        prod.write_text(
+            "class OrderService {\n    fun waitFor() { Thread.sleep(10) }\n}\n",
+            encoding="utf-8",
+        )
+        test = self.repo / "src" / "test" / "kotlin" / "OrderServiceTest.kt"
+        test.parent.mkdir(parents=True)
+        test.write_text(
+            "class OrderServiceTest {\n"
+            "    @Test fun waits() { TimeUnit.SECONDS.sleep(1); assertEquals(1, 1) }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        for path, phrase in ((prod, "production code"), (test, "test code")):
+            res = self._run_hook(path)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stderr, "")
+            lines = res.stdout.strip().splitlines()
+            self.assertEqual(len(lines), 1, res.stdout)
+            data = json.loads(lines[0])
+            self.assertEqual(data["hookSpecificOutput"]["hookEventName"], "PostToolUse")
+            context = data["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("BLOCKER", context)
+            self.assertIn("blocking-sleep", context)
+            self.assertIn(phrase, context)
+
+    def test_legacy_blocking_sleep_in_head_is_silent_on_unrelated_edit(self) -> None:
+        prod = self.repo / "src" / "main" / "kotlin" / "LegacyService.kt"
+        prod.parent.mkdir(parents=True)
+        legacy_prod = "class LegacyService {\n    fun waitFor() { Thread.sleep(10) }\n}\n"
+        test = self.repo / "src" / "test" / "kotlin" / "LegacySlowTest.kt"
+        test.parent.mkdir(parents=True)
+        legacy_test = (
+            "class LegacySlowTest {\n"
+            "    @Test fun waits() { TimeUnit.SECONDS.sleep(1); assertEquals(1, 1) }\n"
+            "}\n"
+        )
+        for path, text in ((prod, legacy_prod), (test, legacy_test)):
+            path.write_text(text, encoding="utf-8")
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "legacy blocking sleeps")
+
+        for path, text in ((prod, legacy_prod), (test, legacy_test)):
+            path.write_text(text + "// harmless edit\n", encoding="utf-8")
+            res = self._run_hook(path)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stdout, "")
+            self.assertEqual(res.stderr, "")
+
     def test_spring_props_blocker_emits_one_line_blocker_and_local_is_silent(self) -> None:
         res_dir = self.repo / "src" / "main" / "resources"
         res_dir.mkdir(parents=True)

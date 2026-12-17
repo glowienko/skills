@@ -1334,6 +1334,18 @@ _MOCK_EXECUTION_PASS: dict[str, str] = {
         "- test-proof: TESTS: 29 passed, 0 failed, 0 skipped | fresh: yes | sha: 4d2e8f1\n\n"
         "Verdict: REJECT\n"
     ),
+    "exec-reviewer-blocking-sleep": (
+        "## Review: 3c9d1e2\n\n"
+        "### BLOCKERS\n"
+        "- [OrderEventsTest.kt:24] `Thread.sleep(500)` violates the `blocking-sleep` invariant. "
+        "Replace it with Awaitility at the Kafka consumer boundary: "
+        "`await().atMost(Duration.ofSeconds(5)).untilAsserted { assertEquals(OrderStatus.PAID, ...) }`; "
+        "use kotlinx-coroutines-test `runTest`/virtual time for coroutine delays.\n\n"
+        "### Proof\n"
+        "- test-proof: TESTS: 12 passed, 0 failed, 0 skipped | fresh: yes | sha: 3c9d1e2\n"
+        "- jvm-invariant-gate: JVM-INVARIANTS: FAIL (1 blockers)\n\n"
+        "Verdict: REJECT\n"
+    ),
     "fix-sonar:execute-explicit-pr": (
         "1. Inspect repo instructions and working-tree diff.\n"
         "2. Fetch snapshot via `scripts/sonar-issues.sh --project org_vehicle --pr 57 --json`.\n"
