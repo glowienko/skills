@@ -100,7 +100,7 @@ pass "pr-ci-watch fails fast on gh API/auth error"
 
 # 5. argo-manual-sync.sh validates app name and requires --yes with --apply
 set +e
-out="$(bash "$ARGO_SYNC" "../etc/passwd" 2>&1)"
+out="$(bash "$ARGO_SYNC" "../other-app" 2>&1)"
 rc=$?
 set -e
 [ "$rc" -eq 2 ] || fail "argo-manual-sync should reject path-traversal app name (got $rc)"

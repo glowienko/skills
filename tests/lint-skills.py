@@ -21,7 +21,9 @@ Checks:
   7. Manifest version parity (plugin.json, .claude-plugin/plugin.json,
      .claude-plugin/marketplace.json, .antigravity-plugin/plugin.json, package.json) with strict SemVer 2.0.0
   8. Plugin hooks validation (hooks/hooks.json)
-  9. Preventive Hermes plugin-guard regex check (README.md & skills/**/*.md)
+  9. Preventive Hermes plugin-guard regex check (README.md, skills/** text files, tests/**/*.sh):
+     CRITICAL agent-config writes + HIGH encoded_exfil/dump_all_env/system_passwd_access.
+     A subset of Hermes' scanner, not a mirror.
  10. Preventive Python 3.9 PEP 604 type-annotation check (`from __future__ import annotations`)
 
 Exit codes:
@@ -81,6 +83,10 @@ HERMES_PROSE_MOD_RE = re.compile(
     r"""^\s*(?:[-*]|\d+\.)\s+(?:\*\*)?(?:Write|Append|Edit|Update|Modify|Add)\b[^,\n]{0,80}\b(?:AGENTS|CLAUDE)\.md\b""",
     re.MULTILINE | re.IGNORECASE,
 )
+HERMES_ENCODED_EXFIL_RE = re.compile(r"base64[^\n]*env", re.IGNORECASE)
+HERMES_DUMP_ALL_ENV_RE = re.compile(r"printenv|(?<![A-Za-z0-9_])env\s*\|(?!\|)(?!\s*[{(])", re.IGNORECASE)
+HERMES_SYSTEM_PASSWD_RE = re.compile(r"/etc/passwd|/etc/shadow")
+HERMES_SKILL_TEXT_SUFFIXES = {".md", ".sh", ".bash", ".py", ".yaml", ".yml", ".json", ".txt"}
 
 
 def parse_glow_requires(fm: dict[str, str]) -> set[str]:
@@ -124,10 +130,20 @@ def check_hermes_guard_patterns(root: Path) -> list[str]:
         targets.append(readme)
     skills_dir = root / "skills"
     if skills_dir.is_dir():
-        targets.extend(sorted(skills_dir.rglob("*.md")))
+        for path in sorted(skills_dir.rglob("*")):
+            if not path.is_file() or "__pycache__" in path.parts:
+                continue
+            if path.suffix.lower() in HERMES_SKILL_TEXT_SUFFIXES:
+                targets.append(path)
+    tests_dir = root / "tests"
+    if tests_dir.is_dir():
+        targets.extend(sorted(tests_dir.rglob("*.sh")))
     for path in targets:
         rel = path.relative_to(root).as_posix()
-        text = path.read_text(encoding="utf-8")
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
         for lineno, line in enumerate(text.splitlines(), 1):
             if HERMES_SHELL_REDIRECT_RE.search(line):
                 errors.append(
@@ -138,6 +154,21 @@ def check_hermes_guard_patterns(root: Path) -> list[str]:
                 errors.append(
                     f"{rel}:{lineno}: matches Hermes CRITICAL `agent_config_mod` pattern "
                     "(avoid opening a bullet/step with Write/Append/Edit/Update/Modify/Add directly before AGENTS.md/CLAUDE.md)"
+                )
+            if HERMES_ENCODED_EXFIL_RE.search(line):
+                errors.append(
+                    f"{rel}:{lineno}: matches Hermes HIGH `encoded_exfil` pattern "
+                    "(keep `base64` and a later `env` out of the same line)"
+                )
+            if HERMES_DUMP_ALL_ENV_RE.search(line):
+                errors.append(
+                    f"{rel}:{lineno}: matches Hermes HIGH `dump_all_env` pattern "
+                    "(avoid `printenv` and `env |`; use awk ENVIRON or separate the redirect from the pipe)"
+                )
+            if HERMES_SYSTEM_PASSWD_RE.search(line):
+                errors.append(
+                    f"{rel}:{lineno}: matches Hermes HIGH `system_passwd_access` pattern "
+                    "(avoid literal `/etc/passwd` / `/etc/shadow` in fixtures; use a non-sensitive path such as `../other-app`)"
                 )
     return errors
 

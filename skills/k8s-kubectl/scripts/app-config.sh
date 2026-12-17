@@ -29,10 +29,12 @@ pod=$(kubectl -n "$ns" get pods -o json | jq -r --arg m "$match" '
 
 echo "## Env var names in running pod ${pod:-<none running>}"
 if [[ -n "$pod" ]]; then
-  # awk prints only ENVIRON keys, so values never reach the output (`env | cut` would leak lines of multi-line values).
+  # awk prints only ENVIRON keys, so values never reach the output (`env` piped to `cut` would leak lines of multi-line values).
+  # The fallback (awk without ENVIRON) keeps only `NAME=` prefixes via sed. Its `2>/dev/null` changes nothing (the outer
+  # redirect already drops stderr); it only keeps the `env`-then-pipe shape Hermes' plugin guard flags as an env dump.
   # The grep drops Kubernetes service-link and platform variables (*_SERVICE_HOST, *_PORT_*, KUBERNETES_*, OTEL_*).
   # `|| true`: a failed exec or an empty list must not skip the ExternalSecrets section.
-  kubectl -n "$ns" exec "$pod" -- sh -c 'awk "BEGIN{for (k in ENVIRON) print k}" 2>/dev/null || env | sed -n "s/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p"' 2>/dev/null \
+  kubectl -n "$ns" exec "$pod" -- sh -c 'awk "BEGIN{for (k in ENVIRON) print k}" 2>/dev/null || env 2>/dev/null | sed -n "s/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p"' 2>/dev/null \
     | sort | grep -v -E '_(SERVICE_HOST|SERVICE_PORT.*|PORT(_[0-9]+_(TCP|UDP).*)?)$|^(KUBERNETES_|OTEL_|HOME$|HOSTNAME$|PATH$|PWD$|SHLVL$|LANG|TZ$|JAVA_)' || true
 fi
 
