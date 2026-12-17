@@ -38,7 +38,7 @@ Loaded when `.kt` or `.kts` files are present or changed. Target the repo's pinn
 
 - Prefer fakes of owned ports over mocks; mock only unowned boundaries with `mockk<Port>()`.
 - Use `coEvery` / `coVerify` for `suspend` functions, and pair any `verify`/`coVerify` with behavioral assertions (mock-only `@Test` methods are a **BLOCKER**, enforced by `jvm-invariant-gate.py`).
-- Use `kotlinx-coroutines-test` (`runTest`) for virtual time and `Flow` assertions instead of `runBlocking` + `delay`/`Thread.sleep`; reserve `Awaitility` for external async boundaries (Kafka, outbox pollers, Testcontainers).
+- **Blocking sleeps are a BLOCKER** in every source set (`jvm-invariant-gate.py` rule `blocking-sleep`): use `kotlinx-coroutines-test` (`runTest`/virtual time) for coroutine delays and `Flow` assertions, and reserve Awaitility for external async boundaries (Kafka, outbox pollers, Testcontainers) with bounded timeouts.
 
 ## Versioned Docs (Context7)
 

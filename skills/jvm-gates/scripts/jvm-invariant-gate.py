@@ -24,11 +24,17 @@ via multiset diffing, matching static-gate.py):
  16. http-client-no-timeout        RestClient/WebClient/RestTemplate built without timeout configuration
  17. scheduled-without-lock        @Scheduled when Helm replicaCount > 1 without @SchedulerLock / db-scheduler
  18. kotlin-missing-allopen / kotlin-missing-jpa  Kotlin proxy/JPA annotations without compiler plugin
+ 19. blocking-sleep               Thread.sleep(...) / TimeUnit.<UNIT>.sleep(...) in any JVM source set
+ 20. missing-request-validation   @RequestBody/@ModelAttribute/@RequestPart request model without @Valid
+ 21. permit-all-default           anyRequest()/wildcard requestMatchers permitAll/anonymous in Spring Security config
+ 22. mixed-resilience-stack       Resilience4j and Spring Retry/@EnableResilientMethods mixed in a file or across changed files
 
 Diff-scoped WARNINGs (never fail the gate by themselves):
- 19. dirties-context-in-test       New @DirtiesContext in src/test/
- 20. thread-sleep-in-test          New Thread.sleep( in src/test/
- 21. redundant-constructor-autowired  @Autowired on constructor parameter
+ 23. dirties-context-in-test       New @DirtiesContext in src/test/
+ 24. redundant-constructor-autowired  @Autowired on constructor parameter
+ 25. domain-time-source          Domain code calls the wall clock directly
+ 26. unbounded-findall           Production code calls findAll() without bounds
+ 27. resttemplate-usage          Production code uses maintenance-mode RestTemplate
 
 Exit codes:
   0  PASS (0 new blockers; warnings may be present)
@@ -56,11 +62,6 @@ LIQUIBASE_MASTER_RE = re.compile(r"(?:^|[._-])master\.", re.IGNORECASE)
 
 # Mask Kotlin backtick identifiers (`doesn't save`) before stripping quotes/comments.
 KOTLIN_BACKTICK_RE = re.compile(r"`[^`\n]+`")
-
-# Strip comments while preserving line count and string literals.
-COMMENT_OR_STRING_RE = re.compile(
-    r'("""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*)'
-)
 
 TRANSACTIONAL_RE = re.compile(r"@Transactional\b")
 PROXY_ANNO_RE = re.compile(r"@(?:Transactional|Async|Cacheable)\b")
@@ -118,7 +119,80 @@ BIGDECIMAL_FLOAT_CTOR_RE = re.compile(
     + r")\s*\)"
 )
 DIRTIES_CONTEXT_RE = re.compile(r"@(?:org\.springframework\.test\.annotation\.)?DirtiesContext\b")
-THREAD_SLEEP_RE = re.compile(r"\bThread\s*\.\s*sleep\s*\(")
+THREAD_SLEEP_RE = re.compile(
+    r"(?:\bjava\s*\.\s*lang\s*\.\s*)?\bThread\s*\.\s*sleep\s*\("
+)
+TIME_UNIT_SLEEP_RE = re.compile(
+    r"(?:\bjava\s*\.\s*util\s*\.\s*concurrent\s*\.\s*)?\bTimeUnit\s*\.\s*"
+    r"(?:NANOSECONDS|MICROSECONDS|MILLISECONDS|SECONDS|MINUTES|HOURS|DAYS)\s*\.\s*sleep\s*\("
+)
+TIME_UNIT_STATIC_IMPORT_RE = re.compile(
+    r"^\s*import\s+(?:static\s+)?java\s*\.\s*util\s*\.\s*concurrent\s*\.\s*TimeUnit\s*\.\s*"
+    r"(?:NANOSECONDS|MICROSECONDS|MILLISECONDS|SECONDS|MINUTES|HOURS|DAYS|\*)",
+    re.MULTILINE,
+)
+TIME_UNIT_BARE_SLEEP_RE = re.compile(
+    r"(?<![\w.])(?:NANOSECONDS|MICROSECONDS|MILLISECONDS|SECONDS|MINUTES|HOURS|DAYS)"
+    r"\s*\.\s*sleep\s*\("
+)
+CONTROLLER_ANNOTATION_RE = re.compile(r"@(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:RestController|Controller)\b")
+REQUEST_BODY_OR_MODEL_ATTRIBUTE_RE = re.compile(
+    r"@(?:org\.springframework\.web\.bind\.annotation\.)?(?:RequestBody|ModelAttribute|RequestPart)\b"
+)
+VALID_ANNOTATION_RE = re.compile(r"@(?:[A-Za-z_][A-Za-z0-9_]*\.)*Valid(?:ated)?\b")
+ANNOTATION_NAME_RE = re.compile(
+    r"@[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)*(?::[A-Za-z_][A-Za-z0-9_]*)?"
+)
+STRING_LITERAL_RE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')
+MATCHER_CALL_RE = re.compile(r"\b(?:requestMatchers|pathMatchers|antMatchers)\s*\(")
+PERMIT_AFTER_RE = re.compile(r"\s*\.\s*(?:permitAll|anonymous)\s*\(")
+PERMIT_ALL_DEFAULT_RE = re.compile(
+    r"(?:\bany(?:Request|Exchange)\s*\(\s*\)\s*\.\s*(?:permitAll|anonymous)\s*\(|"
+    r"\bauthorize\s*\(\s*any(?:Request|Exchange)\s*,\s*(?:permitAll|anonymous)\s*\))"
+)
+DOMAIN_NOW_CALL_RE = re.compile(
+    r"\b(?:Instant|LocalDate|LocalDateTime|ZonedDateTime|OffsetDateTime|LocalTime|Year|YearMonth|MonthDay)"
+    r"\s*\.\s*now\s*\("
+)
+DOMAIN_TIME_OTHER_RE = re.compile(
+    r"(?:\bSystem\s*\.\s*(?:currentTimeMillis|nanoTime)\s*\(|"
+    r"\bClock\s*\.\s*system(?:UTC|DefaultZone)?\s*\(|"
+    r"\bnew\s+(?:java\s*\.\s*util\s*\.\s*)?Date\s*\(|"
+    r"\b(?:java\s*\.\s*util\s*\.\s*)?Calendar\s*\.\s*getInstance\s*\()"
+)
+FIND_ALL_CALL_RE = re.compile(r"\.\s*findAll\s*\(")
+FIND_ALL_PAGEABLE_HINT_RE = re.compile(
+    r"\b(?:Pageable|PageRequest|PageImpl|Slice|Limit)\b|\b\w*page\w*\b",
+    re.IGNORECASE,
+)
+FIND_ALL_UNPAGED_RE = re.compile(r"\bunpaged\s*\(")
+RESILIENCE4J_USAGE_RE = re.compile(
+    r"\bio\s*\.\s*github\s*\.\s*resilience4j\s*\."
+)
+SPRING_RETRY_USAGE_RE = re.compile(
+    r"\borg\s*\.\s*springframework\s*\.\s*(?:retry|resilience)\s*\."
+)
+RESILIENCE4J_GREP_RE = (
+    r"io[[:space:]]*\.[[:space:]]*github[[:space:]]*\.[[:space:]]*resilience4j[[:space:]]*\."
+)
+SPRING_RETRY_GREP_RE = (
+    r"org[[:space:]]*\.[[:space:]]*springframework[[:space:]]*\.[[:space:]]*"
+    r"(retry|resilience)[[:space:]]*\."
+)
+RESTTEMPLATE_USAGE_RE = re.compile(r"\bRestTemplate\b")
+NON_MODEL_REQUEST_TYPES = {
+    "boolean", "byte", "short", "int", "long", "float", "double", "char",
+    "Boolean", "Byte", "Short", "Integer", "Long", "Float", "Double", "Character",
+    "String", "CharSequence", "StringBuilder", "StringBuffer", "Number",
+    "BigInteger", "BigDecimal", "UUID", "URI", "URL", "Locale", "Currency",
+    "Instant", "LocalDate", "LocalDateTime", "LocalTime", "OffsetDateTime",
+    "OffsetTime", "ZonedDateTime", "Duration", "Period", "ZoneId", "ZoneOffset",
+    "Date", "Calendar", "Object", "Map", "HashMap", "LinkedHashMap", "TreeMap",
+    "ConcurrentHashMap", "MultiValueMap", "JsonNode", "ObjectNode", "ArrayNode",
+    "TextNode", "MultipartFile", "Part", "Resource", "InputStream", "Reader",
+    "HttpEntity", "HttpHeaders", "File", "Path",
+}
+COLLECTION_REQUEST_WRAPPERS = {"List", "Set", "Collection", "Iterable", "Optional", "Array"}
 EAGER_COLLECTION_RE = re.compile(r"@(?:OneToMany|ManyToMany)\s*\([^)]*FetchType\s*\.\s*EAGER[^)]*\)", re.DOTALL)
 HTTP_CLIENT_BUILD_RE = re.compile(
     r"\b(?:RestClient\s*\.\s*builder\s*\(|WebClient\s*\.\s*builder\s*\(|new\s+RestTemplate\s*\(\s*\))"
@@ -131,7 +205,13 @@ HTTP_TIMEOUT_HINT_RE = re.compile(
 SCHEDULED_RE = re.compile(r"@Scheduled\b")
 SHEDLOCK_OR_DBSCHED_RE = re.compile(r"@SchedulerLock\b|\b(?:RecurringTask|OneTimeTask|Tasks\.recurring|SchedulerClient)\b")
 
-WARNING_RULES = {"dirties-context-in-test", "thread-sleep-in-test", "redundant-constructor-autowired"}
+WARNING_RULES = {
+    "dirties-context-in-test",
+    "redundant-constructor-autowired",
+    "domain-time-source",
+    "unbounded-findall",
+    "resttemplate-usage",
+}
 NEW_DECL_LINE_RE = re.compile(
     r"(?:(?:public|private|protected|internal|override|open|final|abstract|sealed|data|value|inline|suspend|companion)\s+)*"
     r"(?:fun|val|var|class|interface|object|typealias|constructor|init)\b"
@@ -146,24 +226,72 @@ def _mask_backticks(text: str) -> str:
     return KOTLIN_BACKTICK_RE.sub(lambda m: "`" + ("_" * (len(m.group(0)) - 2)) + "`", text)
 
 
-def strip_comments(text: str, is_kt: bool = False) -> str:
+def _blank_non_newlines(segment: str) -> str:
+    return re.sub(r"[^\n]", " ", segment)
+
+
+def _strip_js_tokens(text: str, *, is_kt: bool, strip_strings: bool) -> str:
+    """Mask comments (and optionally string/char literals) while preserving offsets and newlines."""
     src = _mask_backticks(text) if is_kt else text
+    out: list[str] = []
+    i = 0
+    n = len(src)
 
-    def _repl(m: re.Match[str]) -> str:
-        tok = m.group(0)
-        if tok.startswith("//"):
-            return ""
-        if tok.startswith("/*"):
-            return "\n" * tok.count("\n")
-        return tok
+    while i < n:
+        ch = src[i]
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            end = src.find("\n", i)
+            if end == -1:
+                end = n
+            out.append(_blank_non_newlines(src[i:end]))
+            i = end
+        elif ch == "/" and i + 1 < n and src[i + 1] == "*":
+            depth = 1
+            end = i + 2
+            while end < n and depth > 0:
+                if is_kt and src.startswith("/*", end):
+                    depth += 1
+                    end += 2
+                elif src.startswith("*/", end):
+                    depth -= 1
+                    end += 2
+                else:
+                    end += 1
+            out.append(_blank_non_newlines(src[i:end]))
+            i = end
+        elif src.startswith('"""', i):
+            close = src.find('"""', i + 3)
+            end = n if close == -1 else close + 3
+            segment = src[i:end]
+            out.append(_blank_non_newlines(segment) if strip_strings else segment)
+            i = end
+        elif ch in {'"', "'"}:
+            quote = ch
+            end = i + 1
+            while end < n:
+                if src[end] == "\\":
+                    end += 2
+                elif src[end] == quote:
+                    end += 1
+                    break
+                else:
+                    end += 1
+            segment = src[i:end]
+            out.append(_blank_non_newlines(segment) if strip_strings else segment)
+            i = end
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
 
-    return COMMENT_OR_STRING_RE.sub(_repl, src)
+
+def strip_comments(text: str, is_kt: bool = False) -> str:
+    return _strip_js_tokens(text, is_kt=is_kt, strip_strings=False)
 
 
 def strip_comments_and_strings(text: str, is_kt: bool = False) -> str:
     """Replace comments and string/char literals with spaces while preserving line numbers."""
-    src = _mask_backticks(text) if is_kt else text
-    return COMMENT_OR_STRING_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), src)
+    return _strip_js_tokens(text, is_kt=is_kt, strip_strings=True)
 
 
 def _find_suspend_body_span(code: str, after_fun_pos: int) -> tuple[int, int] | None:
@@ -703,6 +831,265 @@ def _paren_depth_at_line_starts(code_no_strings: str) -> list[int]:
     return depths
 
 
+def _find_closing_paren(code: str, open_pos: int) -> int | None:
+    depth = 0
+    for i in range(open_pos, len(code)):
+        ch = code[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+    return None
+
+
+def _enclosing_paren_span(code: str, pos: int) -> tuple[int, int] | None:
+    """Return the (open, close) positions of the innermost paren pair enclosing pos."""
+    depth = 0
+    open_pos = -1
+    i = pos - 1
+    while i >= 0:
+        ch = code[i]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            if depth == 0:
+                open_pos = i
+                break
+            depth -= 1
+        i -= 1
+    if open_pos < 0:
+        return None
+    depth = 0
+    i = open_pos
+    while i < len(code):
+        ch = code[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return open_pos, i
+        i += 1
+    return None
+
+
+def _parameter_segment(code: str, open_pos: int, close_pos: int, pos: int) -> str:
+    """Return the comma-separated parameter containing pos inside a parameter list."""
+    depth = 0
+    seg_start = open_pos + 1
+    i = open_pos + 1
+    while i < close_pos:
+        ch = code[i]
+        if ch in "([{<":
+            depth += 1
+        elif ch in ")]}>":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            if pos < i:
+                return code[seg_start:i]
+            seg_start = i + 1
+        i += 1
+    return code[seg_start:close_pos]
+
+
+def _strip_parameter_annotations(segment: str) -> str:
+    out: list[str] = []
+    i = 0
+    while i < len(segment):
+        if segment[i] != "@":
+            out.append(segment[i])
+            i += 1
+            continue
+        match = ANNOTATION_NAME_RE.match(segment, i)
+        if match is None:
+            out.append(segment[i])
+            i += 1
+            continue
+        i = match.end()
+        while i < len(segment) and segment[i].isspace():
+            i += 1
+        if i < len(segment) and segment[i] == "(":
+            depth = 0
+            while i < len(segment):
+                if segment[i] == "(":
+                    depth += 1
+                elif segment[i] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        i += 1
+                        break
+                i += 1
+        out.append(" ")
+    return "".join(out)
+
+
+def _top_level_colon(text: str) -> int:
+    depth = 0
+    for index, ch in enumerate(text):
+        if ch in "<([":
+            depth += 1
+        elif ch in ">)]":
+            depth = max(0, depth - 1)
+        elif ch == ":" and depth == 0:
+            return index
+    return -1
+
+
+def _parameter_type(segment: str) -> str | None:
+    text = _strip_parameter_annotations(segment).strip()
+    text = re.sub(r"^(?:final|val|var)\s+", "", text)
+    colon = _top_level_colon(text)
+    if colon >= 0:
+        type_part = text[colon + 1 :]
+        equal = type_part.find("=")
+        if equal >= 0:
+            type_part = type_part[:equal]
+    else:
+        match = re.match(r"^(.*?)([A-Za-z_$][\w$]*)\s*$", text, re.DOTALL)
+        if match is None:
+            return None
+        type_part = match.group(1)
+    type_part = type_part.strip()
+    return type_part or None
+
+
+def _is_non_model_request_type(type_part: str | None) -> bool:
+    if type_part is None:
+        return False
+    text = type_part.strip().rstrip("?").strip()
+    while text.endswith("[]"):
+        text = text[:-2].strip()
+    if text.endswith("..."):
+        text = text[:-3].strip()
+    raw, _, generic = text.partition("<")
+    raw = raw.strip().split(".")[-1].strip()
+    if raw in COLLECTION_REQUEST_WRAPPERS:
+        if not generic:
+            return True
+        inner = generic.rsplit(">", 1)[0]
+        parts = _split_top_level(inner, ",")
+        return bool(parts) and all(_is_non_model_request_type(part) for part in parts)
+    return raw in NON_MODEL_REQUEST_TYPES
+
+
+def _split_top_level(text: str, separator: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for index, ch in enumerate(text):
+        if ch in "<([{":
+            depth += 1
+        elif ch in ">)]}":
+            depth = max(0, depth - 1)
+        elif ch == separator and depth == 0:
+            parts.append(text[start:index].strip())
+            start = index + 1
+    tail = text[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def scan_request_validation(code: str) -> list[tuple[int, str, str]]:
+    """Flag controller request-model parameters missing @Valid."""
+    if not CONTROLLER_ANNOTATION_RE.search(code):
+        return []
+    out: list[tuple[int, str, str]] = []
+    for match in REQUEST_BODY_OR_MODEL_ATTRIBUTE_RE.finditer(code):
+        span = _enclosing_paren_span(code, match.start())
+        if span is None:
+            continue
+        open_pos, close_pos = span
+        segment = _parameter_segment(code, open_pos, close_pos, match.start())
+        if VALID_ANNOTATION_RE.search(segment):
+            continue
+        if _is_non_model_request_type(_parameter_type(segment)):
+            continue
+        lineno = code.count("\n", 0, match.start()) + 1
+        out.append(
+            (
+                lineno,
+                "missing-request-validation",
+                "`@RequestBody`/`@ModelAttribute`/`@RequestPart` request model is missing `@Valid`; "
+                "Bean Validation annotations are ignored without it",
+            )
+        )
+    return out
+
+
+def scan_unbounded_findall(code: str) -> list[tuple[int, str, str]]:
+    """Flag production findAll calls without a Pageable/Slice bound."""
+    out: list[tuple[int, str, str]] = []
+    for match in FIND_ALL_CALL_RE.finditer(code):
+        open_pos = match.end() - 1
+        close_pos = _find_closing_paren(code, open_pos)
+        if close_pos is None:
+            continue
+        args = code[open_pos + 1 : close_pos].strip()
+        bounded = bool(args) and bool(FIND_ALL_PAGEABLE_HINT_RE.search(args))
+        if bounded and not FIND_ALL_UNPAGED_RE.search(args):
+            continue
+        lineno = code.count("\n", 0, match.start()) + 1
+        out.append(
+            (
+                lineno,
+                "unbounded-findall",
+                "unbounded `findAll` call in production code; use a bounded query, Pageable/Slice, "
+                "or keyset pagination",
+            )
+        )
+    return out
+
+
+def scan_wildcard_permit_all(code_no_strings: str, cleaned: str) -> list[tuple[int, str, str]]:
+    """Flag permitAll/anonymous on a wildcard-all requestMatchers/pathMatchers/antMatchers call."""
+    out: list[tuple[int, str, str]] = []
+    for match in MATCHER_CALL_RE.finditer(code_no_strings):
+        open_pos = match.end() - 1
+        close_pos = _find_closing_paren(code_no_strings, open_pos)
+        if close_pos is None or not PERMIT_AFTER_RE.match(code_no_strings, close_pos + 1):
+            continue
+        args = cleaned[open_pos + 1 : close_pos]
+        literals = [token[1:-1] for token in STRING_LITERAL_RE.findall(args)]
+        if not any(path in {"**", "/**"} for path in literals):
+            continue
+        lineno = code_no_strings.count("\n", 0, match.start()) + 1
+        out.append(
+            (
+                lineno,
+                "permit-all-default",
+                "wildcard-all `requestMatchers` with `permitAll()`/`anonymous()` disables "
+                "deny-by-default; allow explicit public paths and authenticate or deny unmatched paths",
+            )
+        )
+    return out
+
+
+def scan_domain_time_source(code: str) -> list[tuple[int, str, str]]:
+    """Flag direct wall-clock calls in domain files, allowing injected Clock arguments."""
+    message = (
+        "domain logic calls the wall clock directly; inject a Clock (or pass an Instant) "
+        "so tests control time"
+    )
+    out: list[tuple[int, str, str]] = []
+    for match in DOMAIN_NOW_CALL_RE.finditer(code):
+        open_pos = match.end() - 1
+        close_pos = _find_closing_paren(code, open_pos)
+        if close_pos is None:
+            continue
+        args = code[open_pos + 1 : close_pos]
+        if args.strip() and re.search(r"\b(?:clock|Clock)\b", args):
+            continue
+        lineno = code.count("\n", 0, match.start()) + 1
+        out.append((lineno, "domain-time-source", message))
+    for match in DOMAIN_TIME_OTHER_RE.finditer(code):
+        lineno = code.count("\n", 0, match.start()) + 1
+        out.append((lineno, "domain-time-source", message))
+    return out
+
+
 def scan_jvm_file(
     rel_path: str,
     content: str,
@@ -853,6 +1240,44 @@ def scan_jvm_file(
     if not test_file and ext in {".java", ".kt"}:
         out.extend(scan_bigdecimal_float_ctor(code_no_strings))
         out.extend(scan_self_invocation(code_no_strings, is_kt=is_kt))
+        out.extend(scan_request_validation(code_no_strings))
+        if RESILIENCE4J_USAGE_RE.search(code_no_strings) and SPRING_RETRY_USAGE_RE.search(code_no_strings):
+            m = RESILIENCE4J_USAGE_RE.search(code_no_strings)
+            if m is not None:
+                lineno = code_no_strings.count("\n", 0, m.start()) + 1
+                out.append(
+                    (
+                        lineno,
+                        "mixed-resilience-stack",
+                        "Resilience4j and Spring Retry/@EnableResilientMethods are mixed in the same file; "
+                        "standardize on Resilience4j and remove the Spring retry stack from the call path",
+                    )
+                )
+        seen_resttemplate_lines: set[int] = set()
+        for m in RESTTEMPLATE_USAGE_RE.finditer(code_no_strings):
+            lineno = code_no_strings.count("\n", 0, m.start()) + 1
+            if lineno in seen_resttemplate_lines:
+                continue
+            seen_resttemplate_lines.add(lineno)
+            out.append(
+                (
+                    lineno,
+                    "resttemplate-usage",
+                    "RestTemplate is in maintenance mode; use RestClient or a declarative @HttpExchange interface instead",
+                )
+            )
+        for m in PERMIT_ALL_DEFAULT_RE.finditer(code_no_strings):
+            lineno = code_no_strings.count("\n", 0, m.start()) + 1
+            out.append(
+                (
+                    lineno,
+                    "permit-all-default",
+                    "`anyRequest().permitAll()`/`anonymous()` (or the anyExchange equivalent) disables "
+                    "deny-by-default; require authentication/authorization or denyAll for unmatched paths",
+                )
+            )
+        out.extend(scan_wildcard_permit_all(code_no_strings, cleaned))
+        out.extend(scan_unbounded_findall(code_no_strings))
         for m in EAGER_COLLECTION_RE.finditer(code_no_strings):
             lineno = code_no_strings.count("\n", 0, m.start()) + 1
             out.append(
@@ -883,23 +1308,37 @@ def scan_jvm_file(
                     )
                 )
 
-    # 19-20. Fast Spring test-loop hygiene, restricted to conventional src/test/ sources.
+    if domain_file:
+        out.extend(scan_domain_time_source(code_no_strings))
+
+    # 19. Blocking sleep is a BLOCKER in every JVM source set (production and tests).
+    sleep_message = (
+        "blocking sleep in test code; use Awaitility at external async boundaries "
+        "(Kafka consumers, outbox pollers, Testcontainers) with a bounded timeout, or "
+        "kotlinx-coroutines-test runTest/virtual time for coroutines"
+        if test_file
+        else "blocking sleep in production code; use a scheduler, bounded backoff, or event wait instead"
+    )
+    for pattern in (THREAD_SLEEP_RE, TIME_UNIT_SLEEP_RE):
+        for match in pattern.finditer(code_no_strings):
+            lineno = code_no_strings.count("\n", 0, match.start()) + 1
+            out.append((lineno, "blocking-sleep", sleep_message))
+    if TIME_UNIT_STATIC_IMPORT_RE.search(code_no_strings):
+        for match in TIME_UNIT_BARE_SLEEP_RE.finditer(code_no_strings):
+            lineno = code_no_strings.count("\n", 0, match.start()) + 1
+            out.append((lineno, "blocking-sleep", sleep_message))
+
+    # 20. Fast Spring test-loop hygiene warning, restricted to conventional src/test/ sources.
     if is_src_test_path(rel_path):
-        for pattern, rule, message in (
-            (
-                DIRTIES_CONTEXT_RE,
-                "dirties-context-in-test",
-                "@DirtiesContext destroys the Spring TestContext cache; isolate the stateful test or fix the state leak",
-            ),
-            (
-                THREAD_SLEEP_RE,
-                "thread-sleep-in-test",
-                "Thread.sleep() slows and destabilizes tests; use Awaitility for external async boundaries or runTest for coroutines",
-            ),
-        ):
-            for match in pattern.finditer(code_no_strings):
-                lineno = code_no_strings.count("\n", 0, match.start()) + 1
-                out.append((lineno, rule, message))
+        for match in DIRTIES_CONTEXT_RE.finditer(code_no_strings):
+            lineno = code_no_strings.count("\n", 0, match.start()) + 1
+            out.append(
+                (
+                    lineno,
+                    "dirties-context-in-test",
+                    "@DirtiesContext destroys the Spring TestContext cache; isolate the stateful test or fix the state leak",
+                )
+            )
 
     return out
 
@@ -928,6 +1367,55 @@ def changed_files(base: str) -> tuple[dict[str, tuple[str, str]], set[str]]:
 def read_at_base(base: str, path: str) -> str | None:
     r = subprocess.run(["git", "show", f"{base}:{path}"], capture_output=True, text=True)
     return r.stdout if r.returncode == 0 else None
+
+
+def _base_stack_files(base: str, pattern: re.Pattern[str], grep_pattern: str) -> set[str]:
+    """Return production JVM files at `base` that reference the given resilience package."""
+    r = subprocess.run(
+        ["git", "grep", "-l", "-E", grep_pattern, base, "--", "*.java", "*.kt"],
+        capture_output=True,
+        text=True,
+    )
+    if r.returncode not in (0, 1):
+        return set()
+    files: set[str] = set()
+    for line in r.stdout.splitlines():
+        _ref, sep, path = line.partition(":")
+        if not sep or Path(path).suffix not in {".java", ".kt"} or is_test_path(path):
+            continue
+        content = read_at_base(base, path)
+        if content is None:
+            continue
+        code = strip_comments_and_strings(content, is_kt=path.endswith(".kt"))
+        if pattern.search(code):
+            files.add(path)
+    return files
+
+
+def _current_stack_files(
+    pattern: re.Pattern[str],
+    grep_pattern: str,
+    untracked: set[str],
+) -> set[str]:
+    """Return current production JVM files that reference the given resilience package."""
+    r = subprocess.run(
+        ["git", "grep", "-l", "-E", grep_pattern, "--", "*.java", "*.kt"],
+        capture_output=True,
+        text=True,
+    )
+    paths = set(r.stdout.splitlines()) if r.returncode in (0, 1) else set()
+    paths.update(p for p in untracked if Path(p).suffix in {".java", ".kt"})
+    files: set[str] = set()
+    for path in paths:
+        if Path(path).suffix not in {".java", ".kt"} or is_test_path(path):
+            continue
+        try:
+            content = Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if pattern.search(strip_comments_and_strings(content, is_kt=path.endswith(".kt"))):
+            files.add(path)
+    return files
 
 
 def _base_migration_versions(base: str) -> dict[str, set[tuple[int, ...]]]:
@@ -1025,6 +1513,49 @@ def _check_flyway_hygiene(
     return blockers
 
 
+def _fresh_finding_lines(
+    current_lines: list[int],
+    current_text: str,
+    base_lines: list[int],
+    base_text: str | None,
+    fresh: int,
+) -> list[int]:
+    """Pick the most likely newly introduced finding lines while preserving multiset suppression."""
+    current_source = current_text.splitlines()
+    base_source = base_text.splitlines() if base_text is not None else []
+
+    def source_line(source: list[str], lineno: int) -> str:
+        if 1 <= lineno <= len(source):
+            return source[lineno - 1].strip()
+        return ""
+
+    remaining_base = collections.Counter(source_line(base_source, line) for line in base_lines)
+    chosen: list[int] = []
+    for lineno in sorted(current_lines):
+        text = source_line(current_source, lineno)
+        if remaining_base[text] > 0:
+            remaining_base[text] -= 1
+        else:
+            chosen.append(lineno)
+
+    if len(chosen) < fresh:
+        chosen_set = set(chosen)
+        remaining = [line for line in sorted(current_lines) if line not in chosen_set]
+        base_line_numbers = set(base_lines)
+        for lineno in remaining:
+            if lineno not in base_line_numbers:
+                chosen.append(lineno)
+                if len(chosen) >= fresh:
+                    break
+        if len(chosen) < fresh:
+            for lineno in remaining:
+                if lineno not in chosen:
+                    chosen.append(lineno)
+                    if len(chosen) >= fresh:
+                        break
+    return sorted(chosen[:fresh])
+
+
 def _normalize_target_file(raw: str, root: Path) -> str:
     p = Path(raw)
     if not p.is_absolute():
@@ -1086,8 +1617,21 @@ def main() -> int:
 
     boot_major = detect_spring_boot_major(root_path, args.boot_version, target_files=all_jvm or None)
 
+    current_resilience4j: dict[str, int] = {}
+    current_spring_retry: dict[str, int] = {}
+
     for cur_path in all_jvm:
         cur_text = Path(cur_path).read_text(encoding="utf-8", errors="replace")
+        if not is_test_path(cur_path) and Path(cur_path).suffix in {".java", ".kt"}:
+            stack_code = strip_comments_and_strings(cur_text, is_kt=Path(cur_path).suffix == ".kt")
+            for pattern, bucket in (
+                (RESILIENCE4J_USAGE_RE, current_resilience4j),
+                (SPRING_RETRY_USAGE_RE, current_spring_retry),
+            ):
+                stack_match = pattern.search(stack_code)
+                if stack_match is not None:
+                    bucket[cur_path] = stack_code.count("\n", 0, stack_match.start()) + 1
+
         cur_findings = scan_jvm_file(
             cur_path,
             cur_text,
@@ -1099,12 +1643,13 @@ def main() -> int:
         if not cur_findings:
             continue
 
-        base_counts: collections.Counter[tuple[str, str]] = collections.Counter()
+        base_lines_by_key: dict[tuple[str, str], list[int]] = collections.defaultdict(list)
+        base_text: str | None = None
         if args.base:
             base_path = changed[cur_path][1] if cur_path in changed else cur_path
             base_text = read_at_base(args.base, base_path)
             if base_text is not None:
-                for _line, rule, msg in scan_jvm_file(
+                for line, rule, msg in scan_jvm_file(
                     base_path,
                     base_text,
                     boot_major,
@@ -1112,20 +1657,55 @@ def main() -> int:
                     helm_multi_replica=helm_multi_replica,
                     kotlin_plugins=kotlin_plugins,
                 ):
-                    base_counts[(rule, msg)] += 1
+                    base_lines_by_key[(rule, msg)].append(line)
 
         by_key: dict[tuple[str, str], list[int]] = collections.defaultdict(list)
         for line, rule, msg in cur_findings:
             by_key[(rule, msg)].append(line)
 
         for (rule, msg), lines in sorted(by_key.items()):
-            fresh = len(lines) - base_counts[(rule, msg)]
+            base_lines = base_lines_by_key[(rule, msg)]
+            fresh = len(lines) - len(base_lines)
             if fresh <= 0:
                 continue
-            for line in sorted(lines)[-fresh:]:
+            for line in _fresh_finding_lines(lines, cur_text, base_lines, base_text, fresh):
                 severity = "WARNING" if rule in WARNING_RULES else "BLOCKER"
                 target = warning_report if rule in WARNING_RULES else blocker_report
                 target.append(f"{cur_path}:{line}: {severity} [{rule}]: {msg}")
+
+    if args.base and (current_resilience4j or current_spring_retry):
+        base_resilience4j = _base_stack_files(args.base, RESILIENCE4J_USAGE_RE, RESILIENCE4J_GREP_RE)
+        base_spring_retry = _base_stack_files(args.base, SPRING_RETRY_USAGE_RE, SPRING_RETRY_GREP_RE)
+        current_all_resilience4j = _current_stack_files(
+            RESILIENCE4J_USAGE_RE, RESILIENCE4J_GREP_RE, untracked
+        )
+        current_all_spring_retry = _current_stack_files(
+            SPRING_RETRY_USAGE_RE, SPRING_RETRY_GREP_RE, untracked
+        )
+        base_mixed = bool(base_resilience4j and base_spring_retry)
+        current_mixed = bool(current_all_resilience4j and current_all_spring_retry)
+        same_file_mixed = any(
+            path in current_resilience4j and path in current_spring_retry
+            for path in current_resilience4j
+        )
+        if current_mixed and not base_mixed and not same_file_mixed:
+            if base_resilience4j:
+                new_paths = current_all_spring_retry - base_spring_retry
+            elif base_spring_retry:
+                new_paths = current_all_resilience4j - base_resilience4j
+            else:
+                new_paths = current_all_resilience4j | current_all_spring_retry
+            if args.file:
+                new_paths &= target_set
+            for path in sorted(new_paths):
+                line = current_spring_retry.get(path) or current_resilience4j.get(path)
+                if line is None:
+                    continue
+                blocker_report.append(
+                    f"{path}:{line}: BLOCKER [mixed-resilience-stack]: Resilience4j and Spring Retry/"
+                    "@EnableResilientMethods are mixed across production files; standardize on Resilience4j "
+                    "and remove the Spring retry stack from the call path"
+                )
 
     report = blocker_report + warning_report
     if report:

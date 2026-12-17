@@ -73,6 +73,7 @@ Apply proportionally to domain complexity (skip ceremony for trivial CRUD):
 
 - Test behavior through the public API or a port; prefer fakes of owned ports over mocks, mocking only unowned process boundaries.
 - Asserting only mock interactions with zero behavioral assertions is a **BLOCKER** (enforced per `@Test` method by `jvm-invariant-gate.py`).
+- Blocking sleeps (`Thread.sleep(...)`, `TimeUnit.<UNIT>.sleep(...)`, and fully-qualified variants) are a **BLOCKER** in every JVM source set, enforced by `jvm-invariant-gate.py` rule `blocking-sleep`: tests use Awaitility at external async boundaries or `kotlinx-coroutines-test` `runTest`/virtual time; production uses a scheduler, bounded backoff, or event wait.
 - Cover every new or changed endpoint, message consumer, scheduled job, or outbound integration from its real entry point to its observable outcome (`@SpringBootTest(webEnvironment = RANDOM_PORT)`, Testcontainers via `@Testcontainers`/`@Container`/`@ServiceConnection` verified against Context7, WireMock for owned HTTP boundaries). Narrow deltas may use slice tests (`@WebMvcTest`, `@DataJpaTest`). Missing coverage for a new entry point or integration is a **BLOCKER** unless impossibility is documented.
 
 ## Spring Boot & persistence

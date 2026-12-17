@@ -10,7 +10,7 @@ Loaded when touching JPA entities, repositories, SQL queries, or Flyway/Liquibas
   - Add `NOT NULL` to an existing large table by backfilling, adding `CHECK (col IS NOT NULL) NOT VALID`, and running `ALTER TABLE ... VALIDATE CONSTRAINT ...` (avoids an `ACCESS EXCLUSIVE` full-table scan lock).
   - Avoid `ALTER COLUMN TYPE` rewrites and lock-heavy defaults without verifying Postgres lock level for the pinned engine version.
 - **Immutable migrations (BLOCKER):** apply schema changes strictly as new forward migrations; editing, deleting, duplicating, or adding out-of-order `V<n>__` files is rejected by `jvm-invariant-gate.py`.
-- **Bounded queries & keyset pagination:** every list query on a growing table is bounded (`Pageable`, `Slice`, or explicit `LIMIT`). Prefer keyset (cursor) pagination (`WHERE (created_at, id) < (:ts, :id) ORDER BY created_at DESC, id DESC LIMIT :n`) over deep `OFFSET` on large tables.
+- **Bounded queries & keyset pagination:** every list query on a growing table is bounded (`Pageable`, `Slice`, or explicit `LIMIT`). Prefer keyset (cursor) pagination (`WHERE (created_at, id) < (:ts, :id) ORDER BY created_at DESC, id DESC LIMIT :n`) over deep `OFFSET` on large tables. `jvm-invariant-gate.py` flags production `findAll(...)` calls without a `Pageable`/`Slice` bound as WARNING rule `unbounded-findall`.
 - **Optimistic locking:** annotate concurrently updated aggregates with `@Version` and map `OptimisticLockException` / `ObjectOptimisticLockingFailureException` to HTTP `409 Conflict` (`ProblemDetail`), never `500`.
 
 ## Traps

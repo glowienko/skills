@@ -4,6 +4,17 @@ All notable changes to `glowienko/skills` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.10] - 2026-12-17
+
+### Added
+- **Blocking sleeps are now a diff-scoped BLOCKER in every JVM source set:** `jvm-invariant-gate.py` rule `blocking-sleep` rejects `Thread.sleep(...)`, fully-qualified `java.lang.Thread.sleep(...)`, and `TimeUnit.<UNIT>.sleep(...)` in `src/main`, `src/test`, `src/integrationTest`, `src/testFixtures`, and non-`src` layouts. Findings give Awaitility/`runTest` remediation for tests and scheduler/backoff/event-wait guidance for production, while pre-existing sleeps at `--base` stay ignored on unrelated edits.
+- Additional mechanical invariants: `missing-request-validation` (request models only, including `@RequestPart`), `permit-all-default` (including wildcard `requestMatchers("/**")`), and `mixed-resilience-stack` (same file or across changed production files), plus WARNINGs `domain-time-source`, `unbounded-findall`, and `resttemplate-usage`.
+- Reviewer execution eval case for blocking sleeps, requiring the reviewer to flag `Thread.sleep` and recommend Awaitility.
+
+### Changed
+- `testing.md`, `jvm-spring-backend/SKILL.md`, `jvm-implement` Step 5 self-audit, `jvm-review` Step 4, `kotlin.md`, and related references now state the blocking-sleep ban, the gate rule, and opinionated-library remediation (Awaitility, `kotlinx-coroutines-test` `runTest`/virtual time, Testcontainers, WireMock, AssertJ) verified through Context7.
+- Gate, hook, and `jvm-gates.sh` regressions now prove new sleeps fail as BLOCKERs in production and test files while legacy sleeps stay silent.
+
 ## [0.9.9] - 2026-12-17
 
 ### Fixed
