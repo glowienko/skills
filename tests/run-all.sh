@@ -118,12 +118,21 @@ SEC_TITLES=()
 SEC_PIDS=()
 SEC_LOGS=()
 
+kill_tree() {
+  local pid="$1"
+  local child
+  for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+    kill_tree "$child"
+  done
+  kill "$pid" 2>/dev/null || true
+}
+
 cleanup() {
   trap - EXIT INT TERM
   local pid
   for pid in "${SEC_PIDS[@]:-}"; do
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-      kill "$pid" 2>/dev/null || true
+      kill_tree "$pid"
     fi
   done
   for pid in "${SEC_PIDS[@]:-}"; do

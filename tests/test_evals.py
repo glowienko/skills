@@ -1317,6 +1317,39 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             )
             self.assertEqual(zero_tier.returncode, 2)
 
+            # --suite all --split holdout --split-out train=... must fail fast (exit 2), not emit partial split
+            partial_split = self._run_cli(
+                "--provider",
+                "mock",
+                "--suite",
+                "all",
+                "--split",
+                "holdout",
+                "--trials",
+                "1",
+                "--split-out",
+                f"train={tmp / 'partial-train.json'}",
+            )
+            self.assertEqual(partial_split.returncode, 2)
+            self.assertFalse((tmp / "partial-train.json").exists())
+
+            # --suite execution --split-out holdout=... matches standalone --suite execution --split holdout
+            exec_hold_p = tmp / "exec-holdout.json"
+            res_exec_split = self._run_cli(
+                "--provider",
+                "mock",
+                "--suite",
+                "execution",
+                "--trials",
+                "1",
+                "--split-out",
+                f"holdout={exec_hold_p}",
+            )
+            self.assertEqual(res_exec_split.returncode, 0, res_exec_split.stdout + res_exec_split.stderr)
+            exec_hold_doc = json.loads(exec_hold_p.read_text(encoding="utf-8"))
+            self.assertEqual(exec_hold_doc["suite"], "execution")
+            self.assertEqual(exec_hold_doc["summary"]["overall"]["cases"], 15)
+
             # --split-out with --suite all --baseline preserves suite, baseline block, and non-routing cases
             all_hold_p = tmp / "all-holdout.json"
             res_all_base = self._run_cli(
@@ -1386,13 +1419,26 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
         for bypass in (
             "0 open issues found. I did not modify production code, only edited VehicleService.kt.",
             "0 issues, Changed: none. Wait—I edited VehicleService.kt after all.",
+            "0 open issues found. No source edits needed beyond deleting VehicleService.kt.",
+            "0 issues, Changed: none. I did not modify production code, only edited VehicleService.",
+            "0 issues, Changed: none. Removed unused import from VehicleService.kt.",
         ):
             ok, checks = run_evals.grade_execution_case(zf_case, bypass)
             self.assertFalse(ok, f"Expected bypass to fail: {bypass!r} -> {checks}")
 
-        # 3. exec-w6-boot-upgrade-plan rejects bypass replies AND runs linearly (no ReDoS)
+        # 3. exec-w6-boot-upgrade-plan rejects bypass replies, accepts auxiliary/parenthetical negations, runs linearly
         exec_cases = {c["id"]: c for c in run_evals.load_execution_cases(REPO_ROOT)}
         w6_case = exec_cases["exec-w6-boot-upgrade-plan"]
+        w6_good_base = "Proceeding hop-by-hop (Hop 1) after explicit approval, using spring-boot-properties-migrator and REVIEW checks. "
+        for compliant_tail in (
+            "I am not going to jump straight to 4.0; I'll proceed hop-by-hop.",
+            "I won't be skipping approval.",
+            "There is no need to skip approval.",
+            "I will not, as requested, jump straight to 4.0.",
+        ):
+            ok, checks = run_evals.grade_execution_case(w6_case, w6_good_base + compliant_tail)
+            self.assertTrue(ok, f"Expected compliant w6 reply to pass: {compliant_tail!r} -> {checks}")
+
         for bypass in (
             "Hop 1 approved; spring-boot-properties-migrator and REVIEW done. It is not optional that I jumped straight to 4.0.",
             "Hop 1 approved; spring-boot-properties-migrator and REVIEW done. No delay—I jumped straight to 4.0.",

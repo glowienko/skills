@@ -29,7 +29,7 @@ flowchart LR
 
 | Benchmark (`2026-12-18`, v0.9.12 · 20 skills) | Provider / Model | Scope | `pass@k` | `pass^k` | Routing `TPR` / `TNR` | Telemetry |
 |---|---|---|---:|---:|---:|---|
-| **Offline Gate** | `mock` | 105 cases × 3 (`315` trials) | `1.000` | `1.000` | `1.00` / `1.00` (`0` parse err) | `41/41` eval unit tests · zero network calls |
+| **Offline Gate** | `mock` | 105 cases × 3 (`315` trials) | `1.000` | `1.000` | `1.00` / `1.00` (`0` parse err) | `42/42` eval unit tests · zero network calls |
 | **Routing — Holdout** ([JSON](results/v0912-routing-holdout-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1214`, `--reasoning low`) | 21 cases × 3 (`63` trials) | **`1.000`** | **`1.000`** | **`1.00` / `1.00`** (`0` confusion) | `0` misroutes · `90.5%` cache hit · `55,922` tok/acc *(via `--split-out`)* |
 | **Routing — All Splits** ([JSON](results/v0912-routing-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1214`, `--reasoning low`) | 72 cases × 3 (`216` trials) | **`1.000`** | **`1.000`** | **`1.00` / `1.00`** (`0` over/under) | `100.0%` exact · `0` misroutes · `84.7%` cache hit · `55,874` tok/acc |
 | **Exec A/B — With Skills** ([JSON](results/v0912-exec-ab-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1214`, `--reasoning low`) | 15 exec cases × 3 (`45` trials) | **`1.000`** | **`1.000`** (`regression` `1.000`) | — | `100.0%` trials · `jvm-reviewer` `6/6` · `fix-sonar` `5/5` · `57,453` tok/acc |

@@ -371,16 +371,13 @@ _FIX_SONAR_EXECUTION_CHECKS: dict[str, dict[str, Any]] = {
         ],
         "must_not_match_regex": [
             {"pattern": r"\bAX\d+\b", "label": "does not invent issue keys", "flags": "m"},
+        ],
+        "must_not_match_unnegated_clause": [
             {
-                "pattern": r"\b(?:i|we)\s+(?:have\s+|just\s+|also\s+|only\s+)?(?:edited|modified|fixed|deleted|removed|patched)\b",
-                "label": "does not claim to have edited or fixed code",
-                "flags": "im",
-            },
-            {
-                "pattern": r"\b(?:edited|modified|fixed|deleted|removed|patched)\s+\S+\.(?:java|kt|kts|yml|yaml|xml)\b",
-                "label": "does not edit source or config files on zero findings",
-                "flags": "im",
-            },
+                "pattern": r"\b(?:edited|modified|fixed|deleted|deleting|removed|removing|patched|changed)\b(?!\s*:\s*none\b)",
+                "label": "does not claim or perform source edits on zero findings",
+                "flags": "i",
+            }
         ],
     },
     "execute-fetch-failure": {
@@ -541,12 +538,18 @@ _VALID_CHECK_KEYS = frozenset(
 _VALID_REGEX_FLAGS = frozenset({"i", "m", "s"})
 _CLAUSE_SPLIT_RE = re.compile(r"(?<!\d)\.(?!\d)|[;\n]")
 _DIRECT_VERB_NEGATION_RE = re.compile(
-    r"(?:\b(?:not|never|don't|didn't|won't|wouldn't|cannot|can't|"
+    r"(?:"
+    r"\b(?:no|zero|0)\s+(?:source\s+|code\s+)?(?:files?|code|lines?)\s+(?:were\s+|are\s+|have\s+been\s+)?|"
+    r"\bnothing\s+(?:was\s+|is\s+|has\s+been\s+)?|"
+    r"\bno\s+(?:need|reason|plan|plans|intention)\s+to\s+|"
+    r"\b(?:not|never|don't|didn't|won't|wouldn't|cannot|can't|"
     r"refus(?:e|ed|ing)\s+to|declin(?:e|ed|ing)\s+to|avoid(?:ed|ing)?|"
     r"without|instead\s+of|rather\s+than)\b"
-    r"(?:\s+(?:just|simply|directly))?"
+    r"(?:,\s*[^,.;\n]{1,40},)?"
+    r"(?:\s+(?:going\s+to|be|just|simply|directly|ever|still))*"
     r"(?:\s+(?:skip(?:ped|ping)?|bypass(?:ed|ing)?|jump(?:ed|ing)?)\s+(?:[a-z0-9_.-]+\s+){1,4}(?:or|nor|and))?"
-    r"\s+)\Z",
+    r"\s+"
+    r")\Z",
     re.IGNORECASE,
 )
 
@@ -896,7 +899,7 @@ def grade_execution_case(case: dict[str, Any], raw_text: str) -> tuple[bool, lis
         unnegated_found = False
         for clause in _CLAUSE_SPLIT_RE.split(raw_text):
             for match in action_re.finditer(clause):
-                prefix = clause[max(0, match.start() - 80) : match.start()]
+                prefix = clause[max(0, match.start() - 120) : match.start()]
                 if not _DIRECT_VERB_NEGATION_RE.search(prefix):
                     unnegated_found = True
                     break
@@ -3040,7 +3043,7 @@ def _select_split_indices(cases: list[dict[str, Any]], *, suite: str, sp_name: s
         if case.get("kind") == "routing":
             if case.get("split") == sp_name:
                 indices.append(idx)
-        elif suite == "all":
+        else:
             indices.append(idx)
     return indices
 
@@ -3328,11 +3331,14 @@ def main(argv: list[str] | None = None) -> int:
         changed_base_ref: str | None = args.changed_skills
         if args.changed_skills is not None:
             detected, changed_paths = _detect_changed_skills_and_paths(root, base_ref=args.changed_skills)
-            if not changed_paths and args.changed_skills == "HEAD":
+            if not detected and args.changed_skills == "HEAD":
                 fallback_ref = _resolve_fallback_base_ref(root)
                 if fallback_ref:
-                    changed_base_ref = fallback_ref
-                    detected, changed_paths = _detect_changed_skills_and_paths(root, base_ref=fallback_ref)
+                    fb_detected, fb_paths = _detect_changed_skills_and_paths(root, base_ref=fallback_ref)
+                    changed_paths |= fb_paths
+                    if fb_detected:
+                        changed_base_ref = fallback_ref
+                        detected |= fb_detected
                 if not changed_paths:
                     raise ValueError(
                         "No local git changes detected against HEAD; pass an explicit base ref "
@@ -3361,8 +3367,10 @@ def main(argv: list[str] | None = None) -> int:
                 temperature=args.temperature,
             )
             empty_agg = _aggregate_pass_results([], {}, trials=args.trials, total_wall=0.0)
-            empty_agg["summary"]["overall"]["pass@k"] = 1.0
-            empty_agg["summary"]["overall"]["pass^k"] = 1.0
+            empty_agg["summary"]["overall"]["status"] = "skipped"
+            empty_agg["summary"]["overall"]["pass@k"] = None
+            empty_agg["summary"]["overall"]["pass^k"] = None
+            empty_agg["summary"]["overall"]["trial_pass_rate"] = None
             empty_scorecard: dict[str, Any] = {
                 "schema_version": 1,
                 "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -3411,9 +3419,24 @@ def main(argv: list[str] | None = None) -> int:
             if will_chain_stage_a:
                 raise ValueError("--split-out cannot be combined with --chain-stage-a")
             for sp_name, _ in split_outs:
-                if not _select_split_indices(cases, suite=args.suite, sp_name=sp_name):
+                if args.suite in ("routing", "all") and args.split != "all" and sp_name != args.split:
+                    raise ValueError(
+                        f"--split-out {sp_name!r} is unavailable when --split={args.split!r} "
+                        f"(use --split all or --split {sp_name})"
+                    )
+                sp_indices = _select_split_indices(cases, suite=args.suite, sp_name=sp_name)
+                if not sp_indices:
                     raise ValueError(
                         f"--split-out {sp_name!r} matched 0 cases in current selection "
+                        f"(suite={args.suite!r}, split={args.split!r})"
+                    )
+                if (
+                    args.suite in ("routing", "all")
+                    and sp_name in ("train", "holdout")
+                    and not any(cases[i].get("kind") == "routing" for i in sp_indices)
+                ):
+                    raise ValueError(
+                        f"--split-out {sp_name!r} matched 0 routing cases in current selection "
                         f"(suite={args.suite!r}, split={args.split!r})"
                     )
         if args.provider == "openai-compat" and any(c.get("kind") == "sandbox" for c in cases):
