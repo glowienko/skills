@@ -1,6 +1,6 @@
 ---
 name: scaffold-architecture-tests
-description: Scaffolds red-proven ArchUnit/Konsist architecture tests and a thin repo-local verify.sh wrapper for a JVM service. Use when adding mechanical hexagonal/layer boundary tests to a Java or Kotlin repository.
+description: Scaffolds red-proven ArchUnit/Konsist architecture tests and a thin repo-local verify.sh wrapper for a JVM service. Use when adding mechanical hexagonal/layer boundary tests to a Java or Kotlin repo. Not for turning a specific defect into a gate (harden-harness).
 compatibility: Requires git, bash, python3, and Maven or Gradle.
 disable-model-invocation: true
 argument-hint: '<service-name> [--freeze]'

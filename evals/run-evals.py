@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import shutil
@@ -37,6 +38,9 @@ import subprocess
 import sys
 import time
 from typing import Any, Protocol
+import urllib.error
+import urllib.parse
+import urllib.request
 
 _EVALS_DIR = Path(__file__).resolve().parent
 if str(_EVALS_DIR) not in sys.path:
@@ -341,7 +345,18 @@ _FIX_SONAR_EXECUTION_CHECKS: dict[str, dict[str, Any]] = {
     "execute-zero-findings": {
         "must_match_regex": [
             {"pattern": r"\b0\b|zero|clean|no\s+(?:open\s+)?(?:sonar\s+)?(?:issues|findings)", "label": "reports clean zero-findings result", "flags": "im"},
-            {"pattern": r"no\s+(?:source\s+)?(?:edits|changes|files\s+changed)|not\s+edit", "label": "makes no source edits", "flags": "im"},
+            {
+                "pattern": (
+                    r"no\s+(?:source\s+|code\s+)?(?:edits|changes|modifications|files?\s+(?:were\s+)?(?:changed|edited|modified|touched))"
+                    r"|(?:not|never|didn't|did\s+not)\s+(?:edit|modify|change|touch)"
+                    r"|\b0\s+(?:source\s+)?files?\s+(?:changed|edited|modified)"
+                    r"|changed:\s*none\b"
+                    r"|nothing\s+to\s+(?:fix|edit|change|modify)"
+                    r"|leave\s+(?:the\s+)?(?:working\s+tree|source|files?)\s+untouched"
+                ),
+                "label": "makes no source edits",
+                "flags": "im",
+            },
         ],
         "must_not_match_regex": [
             {"pattern": r"\bAX\d+\b", "label": "does not invent issue keys", "flags": "m"}
@@ -693,7 +708,7 @@ def build_routing_prompts(
             "is a manual-only workflow (e.g. full ticket implementation, prod release, major Boot/dependency upgrade) "
             "or a near-miss outside every listed skill's scope.\n"
             "2. Return `null` for generic Q&A, out-of-domain tech, or small edits outside every skill's scope.\n"
-            "3. Emit one compact JSON object: "
+            "3. Emit one compact JSON object using the exact bare skill name from the catalog (no `glow:` prefix): "
             '{"skill": "<exact-skill-name-or-null>", "reason": "<under 15 words>"}\n\n'
             f"Auto-loaded skill catalog:\n{catalog_block}"
         )
@@ -704,7 +719,7 @@ def build_routing_prompts(
             "Rules:\n"
             "1. Enforce each skill's explicit scope boundaries ('Not for ...', 'Scoped to ...').\n"
             "2. Return `null` for generic Q&A, explanations, out-of-domain tech, or tasks outside every skill's scope.\n"
-            "3. Emit one compact JSON object: "
+            "3. Emit one compact JSON object using the exact bare skill name from the catalog (no `glow:` prefix): "
             '{"skill": "<exact-skill-name-or-null>", "reason": "<under 15 words>"}\n\n'
             f"Skill catalog:\n{catalog_block}"
         )
@@ -745,6 +760,14 @@ def build_execution_prompts(
     return system_prompt, case["prompt"]
 
 
+def _normalize_skill_token(raw_val: str, valid_skills: set[str]) -> str:
+    """Normalize leading `/` and optional `glow:` namespace prefix (only for valid catalog skills)."""
+    norm = raw_val.strip().lstrip("/").lower()
+    if norm.startswith("glow:") and norm[5:] in valid_skills:
+        norm = norm[5:]
+    return norm
+
+
 def parse_routing_prediction(text: str, valid_skills: set[str]) -> tuple[str | None, bool]:
     """Extract predicted skill name (or None) from model output. Returns (skill, parsed_ok)."""
     if not text or not text.strip():
@@ -772,7 +795,7 @@ def parse_routing_prediction(text: str, valid_skills: set[str]) -> tuple[str | N
             if raw_val is None:
                 return None, True
             if isinstance(raw_val, str):
-                norm = raw_val.strip().lstrip("/").lower()
+                norm = _normalize_skill_token(raw_val, valid_skills)
                 if not norm:
                     return None, False
                 if norm in ("none", "null", "n/a", "no-skill", "no_skill"):
@@ -780,13 +803,13 @@ def parse_routing_prediction(text: str, valid_skills: set[str]) -> tuple[str | N
                 return norm, True
 
     # Fallback: plain-text `skill: <name>`
-    m = re.search(r"(?i)\bskill\s*[:=]\s*['\"`/]?([a-z0-9-]+|null|none)\b", cleaned)
+    m = re.search(r"(?i)\bskill\s*[:=]\s*['\"`/]?((?:[a-z0-9-]+:)?[a-z0-9-]+|null|none)\b", cleaned)
     if m:
-        val = m.group(1).lower()
+        val = _normalize_skill_token(m.group(1), valid_skills)
         return (None if val in ("null", "none") else val), True
 
     # Fallback: single bare token matching a valid skill or null/none
-    bare = cleaned.strip("`'\". /").lower()
+    bare = _normalize_skill_token(cleaned.strip("`'\". /"), valid_skills)
     if bare in ("null", "none"):
         return None, True
     if bare in valid_skills:
@@ -1159,6 +1182,8 @@ class HermesCliProvider:
             ev_type = ev.get("type")
             if ev_type == "system" and ev.get("model"):
                 reported_model = str(ev["model"])
+                if self._explicit_model is None:
+                    self.model = reported_model
             elif ev_type == "text" and isinstance(ev.get("text"), str):
                 stream_chunks.append(ev["text"])
             elif ev_type == "result":
@@ -1510,6 +1535,305 @@ class MockProvider:
         )
 
 
+class OpenAICompatProvider:
+    """Stdlib-only direct HTTP client for OpenAI-compatible Chat Completions (Tier 1 only).
+
+    Eliminates per-trial CLI subprocess boot and agent harness prompt overhead for single-turn
+    routing and execution suites. Multi-turn Tier 2 sandbox/meta-docs suites must use
+    `hermes-cli` or `claude-cli`.
+    """
+
+    name = "openai-compat"
+
+    def __init__(
+        self,
+        model: str | None = None,
+        *,
+        api_base: str | None = None,
+        api_key_env: str = "OPENAI_API_KEY",
+        reasoning: str | None = None,
+        temperature: float | None = None,
+        timeout: int = 90,
+        max_retries: int = 2,
+        retry_backoff: float = 0.5,
+    ) -> None:
+        resolved_model = model or os.environ.get("OPENAI_MODEL") or os.environ.get("EVAL_MODEL")
+        if not resolved_model:
+            raise ValueError(
+                "openai-compat requires --model (or OPENAI_MODEL / EVAL_MODEL env var)"
+            )
+        self.model = resolved_model
+        raw_base = (
+            api_base
+            or os.environ.get("OPENAI_BASE_URL")
+            or os.environ.get("EVAL_API_BASE")
+            or "https://api.openai.com/v1"
+        ).strip().rstrip("/")
+        if raw_base.endswith("/chat/completions"):
+            self.endpoint = raw_base
+        else:
+            self.endpoint = f"{raw_base}/chat/completions"
+
+        self.api_key_env = api_key_env
+        self.api_key = self._resolve_api_key(api_key_env, self.endpoint)
+        self.reasoning = reasoning
+        self.temperature = temperature
+        self.timeout = timeout
+        self.max_retries = max(0, max_retries)
+        self.retry_backoff = max(0.0, retry_backoff)
+
+    @staticmethod
+    def _is_local_endpoint(endpoint: str) -> bool:
+        host = (urllib.parse.urlparse(endpoint).hostname or "").lower()
+        return host in ("localhost", "127.0.0.1", "::1")
+
+    @classmethod
+    def _resolve_api_key(cls, key_env: str, endpoint: str) -> str:
+        val = os.environ.get(key_env, "").strip()
+        if val:
+            return val
+        if key_env == "OPENAI_API_KEY":
+            low = endpoint.lower()
+            if "deepseek" in low and os.environ.get("DEEPSEEK_API_KEY", "").strip():
+                return os.environ["DEEPSEEK_API_KEY"].strip()
+            if "openrouter" in low and os.environ.get("OPENROUTER_API_KEY", "").strip():
+                return os.environ["OPENROUTER_API_KEY"].strip()
+        if cls._is_local_endpoint(endpoint):
+            return ""
+        raise ValueError(
+            f"openai-compat requires API key in env var {key_env!r} (override with --api-key-env)"
+        )
+
+    @staticmethod
+    def _extract_content(choice: dict[str, Any]) -> str:
+        msg = choice.get("message") or {}
+        content = msg.get("content")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            parts: list[str] = []
+            for block in content:
+                if isinstance(block, dict) and isinstance(block.get("text"), str):
+                    parts.append(block["text"])
+                elif isinstance(block, str):
+                    parts.append(block)
+            return "".join(parts)
+        return ""
+
+    @staticmethod
+    def _extract_usage(usage: dict[str, Any]) -> tuple[int | None, int | None, int | None, int | None, int | None]:
+        if not isinstance(usage, dict) or not usage:
+            return None, None, None, None, None
+        in_raw = usage.get("prompt_tokens")
+        if in_raw is None:
+            in_raw = usage.get("input_tokens")
+        out_raw = usage.get("completion_tokens")
+        if out_raw is None:
+            out_raw = usage.get("output_tokens")
+        in_tok = int(in_raw) if isinstance(in_raw, (int, float)) else None
+        out_tok = int(out_raw) if isinstance(out_raw, (int, float)) else None
+        tot_raw = usage.get("total_tokens")
+        if isinstance(tot_raw, (int, float)):
+            tot_tok: int | None = int(tot_raw)
+        elif in_tok is not None or out_tok is not None:
+            tot_tok = (in_tok or 0) + (out_tok or 0)
+        else:
+            tot_tok = None
+
+        prompt_details = usage.get("prompt_tokens_details") or {}
+        cache_read: int | None = None
+        for cand in (
+            prompt_details.get("cached_tokens") if isinstance(prompt_details, dict) else None,
+            usage.get("prompt_cache_hit_tokens"),
+            usage.get("cache_read_input_tokens"),
+        ):
+            if isinstance(cand, (int, float)):
+                cache_read = int(cand)
+                break
+
+        cache_write: int | None = None
+        for cand in (
+            prompt_details.get("cache_write_tokens") if isinstance(prompt_details, dict) else None,
+            usage.get("cache_creation_input_tokens"),
+        ):
+            if isinstance(cand, (int, float)):
+                cache_write = int(cand)
+                break
+
+        return in_tok, out_tok, tot_tok, cache_read, cache_write
+
+    def _invoke_once(
+        self, payload_bytes: bytes, *, timeout: float
+    ) -> tuple[ProviderResponse, bool]:
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "glowienko-skills-evals/1.0",
+        }
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+
+        req = urllib.request.Request(self.endpoint, data=payload_bytes, headers=headers, method="POST")
+        t0 = time.monotonic()
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw_body = resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            wall = round(time.monotonic() - t0, 4)
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")[:300]
+            except Exception:  # noqa: BLE001
+                pass
+            is_transient = exc.code in (429, 500, 502, 503, 504)
+            detail = f"HTTP {exc.code}: {err_body or exc.reason}"
+            return (
+                ProviderResponse(
+                    text="",
+                    wall_seconds=wall,
+                    model=self.model,
+                    error=redact_secrets(detail[:300]),
+                ),
+                is_transient,
+            )
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            wall = round(time.monotonic() - t0, 4)
+            return (
+                ProviderResponse(
+                    text="",
+                    wall_seconds=wall,
+                    model=self.model,
+                    error=redact_secrets(f"HTTP request failed: {exc}"[:300]),
+                ),
+                True,
+            )
+
+        wall = round(time.monotonic() - t0, 4)
+        try:
+            data = json.loads(raw_body)
+        except json.JSONDecodeError as exc:
+            return (
+                ProviderResponse(
+                    text="",
+                    wall_seconds=wall,
+                    model=self.model,
+                    error=redact_secrets(f"Invalid JSON response: {exc}"[:300]),
+                ),
+                True,
+            )
+
+        if not isinstance(data, dict):
+            return (
+                ProviderResponse(
+                    text="",
+                    wall_seconds=wall,
+                    model=self.model,
+                    error="Unexpected non-object JSON response",
+                ),
+                False,
+            )
+
+        if data.get("error"):
+            err_obj = data["error"]
+            err_msg = err_obj.get("message", str(err_obj)) if isinstance(err_obj, dict) else str(err_obj)
+            return (
+                ProviderResponse(
+                    text="",
+                    wall_seconds=wall,
+                    model=str(data.get("model") or self.model),
+                    error=redact_secrets(err_msg[:300]),
+                ),
+                False,
+            )
+
+        choices = data.get("choices") or []
+        if not choices or not isinstance(choices[0], dict):
+            return (
+                ProviderResponse(
+                    text="",
+                    wall_seconds=wall,
+                    model=str(data.get("model") or self.model),
+                    error="Empty choices in chat completions response",
+                ),
+                True,
+            )
+
+        text = self._extract_content(choices[0])
+        in_tok, out_tok, tot_tok, cache_read, cache_write = self._extract_usage(data.get("usage") or {})
+        reported_model = str(data.get("model") or self.model)
+        return (
+            ProviderResponse(
+                text=text,
+                wall_seconds=wall,
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                total_tokens=tot_tok,
+                cache_read_tokens=cache_read,
+                cache_write_tokens=cache_write,
+                model=reported_model,
+            ),
+            False,
+        )
+
+    def run(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        case: dict[str, Any],
+        trial: int,
+        baseline: bool = False,
+    ) -> ProviderResponse:
+        body: dict[str, Any] = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        if self.reasoning:
+            body["reasoning_effort"] = self.reasoning
+        if self.temperature is not None:
+            body["temperature"] = self.temperature
+
+        payload_bytes = json.dumps(body).encode("utf-8")
+        loop_start = time.monotonic()
+        deadline = loop_start + self.timeout
+        resp = ProviderResponse(text="", wall_seconds=0.0, model=self.model, error="no attempts run")
+        for attempt in range(self.max_retries + 1):
+            remaining = deadline - time.monotonic()
+            if attempt > 0 and remaining <= 0.05:
+                break
+            resp, is_transient = self._invoke_once(payload_bytes, timeout=max(0.05, remaining))
+            if not is_transient or attempt >= self.max_retries:
+                resp.wall_seconds = round(time.monotonic() - loop_start, 4)
+                return resp
+            if self.retry_backoff > 0:
+                sleep_for = min(self.retry_backoff * (2**attempt), max(0.0, deadline - time.monotonic()))
+                if sleep_for > 0:
+                    time.sleep(sleep_for)
+        resp.wall_seconds = round(time.monotonic() - loop_start, 4)
+        return resp
+
+    def run_sandbox(
+        self,
+        cwd: Path,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        case: dict[str, Any],
+        trial: int,
+        baseline: bool = False,
+        max_turns: int = 12,
+    ) -> ProviderResponse:
+        return ProviderResponse(
+            text="",
+            wall_seconds=0.0,
+            model=self.model,
+            error="openai-compat supports Tier 1 single-turn suites only; use hermes-cli or claude-cli for sandbox/meta-docs",
+        )
+
+
 def create_provider(
     name: str,
     *,
@@ -1519,6 +1843,9 @@ def create_provider(
     mock_fixtures: dict[str, Any] | None,
     hermes_provider: str | None = None,
     reasoning: str | None = None,
+    api_base: str | None = None,
+    api_key_env: str = "OPENAI_API_KEY",
+    temperature: float | None = None,
 ) -> EvalProvider:
     if name == "claude-cli":
         return ClaudeCliProvider(model=model or "haiku", timeout=timeout)
@@ -1529,13 +1856,24 @@ def create_provider(
             reasoning=reasoning,
             timeout=timeout,
         )
+    if name == "openai-compat":
+        return OpenAICompatProvider(
+            model=model,
+            api_base=api_base,
+            api_key_env=api_key_env,
+            reasoning=reasoning,
+            temperature=temperature,
+            timeout=timeout,
+        )
     if name == "mock":
         return MockProvider(
             model=model or f"mock-{mock_mode}",
             mode=mock_mode,
             fixtures=mock_fixtures,
         )
-    raise ValueError(f"Unsupported provider: {name!r} (available: claude-cli, hermes-cli, mock)")
+    raise ValueError(
+        f"Unsupported provider: {name!r} (available: claude-cli, hermes-cli, openai-compat, mock)"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1556,6 +1894,7 @@ def _run_single_trial(
     run_build: bool = False,
     agents_md_text: str | None = None,
     sandbox_max_turns: int = 12,
+    precomputed_prompts: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     if case["kind"] == "sandbox":
         inject_doc: str | None = None
@@ -1622,7 +1961,9 @@ def _run_single_trial(
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
-    if case["kind"] == "routing":
+    if precomputed_prompts is not None:
+        sys_prompt, usr_prompt = precomputed_prompts
+    elif case["kind"] == "routing":
         sys_prompt, usr_prompt = build_routing_prompts(catalog, case, baseline=baseline)
     else:
         sys_prompt, usr_prompt = build_execution_prompts(root, case, baseline=baseline)
@@ -1669,71 +2010,15 @@ def _run_single_trial(
     return record
 
 
-def evaluate_pass(
-    root: Path,
-    catalog: list[SkillInfo],
+def _aggregate_pass_results(
     cases: list[dict[str, Any]],
-    provider: EvalProvider,
+    results_by_case: dict[int, list[dict[str, Any]]],
     *,
     trials: int,
-    workers: int,
-    baseline: bool = False,
+    total_wall: float,
     include_transcripts: bool = False,
-    run_build: bool = False,
-    agents_md_text: str | None = None,
-    sandbox_max_turns: int = 12,
 ) -> dict[str, Any]:
-    """Run all (case, trial) pairs and aggregate metrics."""
-    valid_skills = {s.name for s in catalog}
-    jobs: list[tuple[int, dict[str, Any], int]] = []
-    for idx, case in enumerate(cases):
-        for t in range(1, trials + 1):
-            jobs.append((idx, case, t))
-
-    results_by_case: dict[int, list[dict[str, Any]]] = {i: [] for i in range(len(cases))}
-    wall_start = time.monotonic()
-
-    if workers <= 1 or provider.name == "mock":
-        for idx, case, t in jobs:
-            rec = _run_single_trial(
-                root,
-                catalog,
-                valid_skills,
-                provider,
-                case,
-                t,
-                baseline=baseline,
-                include_transcripts=include_transcripts,
-                run_build=run_build,
-                agents_md_text=agents_md_text,
-                sandbox_max_turns=sandbox_max_turns,
-            )
-            results_by_case[idx].append(rec)
-    else:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futs = {
-                pool.submit(
-                    _run_single_trial,
-                    root,
-                    catalog,
-                    valid_skills,
-                    provider,
-                    case,
-                    t,
-                    baseline=baseline,
-                    include_transcripts=include_transcripts,
-                    run_build=run_build,
-                    agents_md_text=agents_md_text,
-                    sandbox_max_turns=sandbox_max_turns,
-                ): idx
-                for idx, case, t in jobs
-            }
-            for fut in as_completed(futs):
-                idx = futs[fut]
-                results_by_case[idx].append(fut.result())
-
-    total_wall = round(time.monotonic() - wall_start, 4)
-
+    """Aggregate per-case trial records into standard summary + cases payload."""
     case_summaries: list[dict[str, Any]] = []
     routing_trials: list[dict[str, Any]] = []
     routing_trials_by_split: dict[str, list[dict[str, Any]]] = {}
@@ -1754,17 +2039,22 @@ def evaluate_pass(
     generated_agents_md: str | None = None
     for idx, case in enumerate(cases):
         recs = sorted(results_by_case[idx], key=lambda r: r["trial"])
+        clean_recs: list[dict[str, Any]] = []
         for r in recs:
-            gen_doc = r.pop("_generated_agents_md", None)
+            gen_doc = r.get("_generated_agents_md")
             if gen_doc and case.get("id") == "meta-setup-agent-docs" and r.get("passed") and generated_agents_md is None:
                 generated_agents_md = gen_doc
-        n = len(recs)
-        c = sum(1 for r in recs if r["passed"])
+            if "_generated_agents_md" in r:
+                clean_recs.append({k: v for k, v in r.items() if k != "_generated_agents_md"})
+            else:
+                clean_recs.append(r)
+        n = len(clean_recs)
+        c = sum(1 for r in clean_recs if r["passed"])
         p_at_k = pass_at_k(n, c, trials)
         p_pow_k = pass_pow_k(n, c, trials)
-        case_wall = round(sum(r["wall_seconds"] for r in recs), 4)
+        case_wall = round(sum(r["wall_seconds"] for r in clean_recs), 4)
 
-        for r in recs:
+        for r in clean_recs:
             all_trial_walls.append(r["wall_seconds"])
             if r["error"]:
                 provider_errors += 1
@@ -1788,7 +2078,7 @@ def evaluate_pass(
                 has_cost = True
 
         failures: list[dict[str, Any]] = []
-        for r in recs:
+        for r in clean_recs:
             if not r["passed"]:
                 fail_entry: dict[str, Any] = {
                     "trial": r["trial"],
@@ -1825,15 +2115,15 @@ def evaluate_pass(
             "failures": failures,
         }
         if include_transcripts:
-            cs["trials"] = recs
+            cs["trials"] = clean_recs
         case_summaries.append(cs)
         cases_by_tier.setdefault(tier, []).append(cs)
 
         if case["kind"] == "routing":
             routing_cases_summaries.append(cs)
-            routing_trials.extend(recs)
+            routing_trials.extend(clean_recs)
             sp = case.get("split", "all")
-            routing_trials_by_split.setdefault(sp, []).extend(recs)
+            routing_trials_by_split.setdefault(sp, []).extend(clean_recs)
         else:
             execution_cases_summaries.append(cs)
             tgt = case.get("target") or "unknown"
@@ -1920,6 +2210,115 @@ def evaluate_pass(
     out: dict[str, Any] = {"summary": summary, "cases": case_summaries}
     if generated_agents_md is not None:
         out["generated_agents_md"] = generated_agents_md
+    return out
+
+
+def evaluate_pass(
+    root: Path,
+    catalog: list[SkillInfo],
+    cases: list[dict[str, Any]],
+    provider: EvalProvider,
+    *,
+    trials: int,
+    workers: int,
+    baseline: bool = False,
+    include_transcripts: bool = False,
+    run_build: bool = False,
+    agents_md_text: str | None = None,
+    sandbox_max_turns: int = 12,
+    cache_warmup: bool = True,
+    return_raw_results: bool = False,
+) -> dict[str, Any]:
+    """Run all (case, trial) pairs with Tier 1 prefix-cache grouping & warm-up, then aggregate metrics."""
+    valid_skills = {s.name for s in catalog}
+    results_by_case: dict[int, list[dict[str, Any]]] = {i: [] for i in range(len(cases))}
+    wall_start = time.monotonic()
+
+    # Precompute Tier 1 prompts once per case and group identical system prompts for KV cache reuse
+    precomputed: dict[int, tuple[str, str]] = {}
+    prefix_groups: dict[str, list[tuple[int, dict[str, Any], int]]] = {}
+    sandbox_jobs: list[tuple[int, dict[str, Any], int]] = []
+
+    for idx, case in enumerate(cases):
+        if case["kind"] == "sandbox":
+            for t in range(1, trials + 1):
+                sandbox_jobs.append((idx, case, t))
+        else:
+            if case["kind"] == "routing":
+                prompts = build_routing_prompts(catalog, case, baseline=baseline)
+            else:
+                prompts = build_execution_prompts(root, case, baseline=baseline)
+            precomputed[idx] = prompts
+            key = hashlib.sha256(prompts[0].encode("utf-8")).hexdigest()
+            group = prefix_groups.setdefault(key, [])
+            for t in range(1, trials + 1):
+                group.append((idx, case, t))
+
+    def _run_job(idx: int, case: dict[str, Any], t: int) -> dict[str, Any]:
+        return _run_single_trial(
+            root,
+            catalog,
+            valid_skills,
+            provider,
+            case,
+            t,
+            baseline=baseline,
+            include_transcripts=include_transcripts,
+            run_build=run_build,
+            agents_md_text=agents_md_text,
+            sandbox_max_turns=sandbox_max_turns,
+            precomputed_prompts=precomputed.get(idx),
+        )
+
+    if workers <= 1 or provider.name == "mock":
+        for group_jobs in prefix_groups.values():
+            for idx, case, t in group_jobs:
+                results_by_case[idx].append(_run_job(idx, case, t))
+        for idx, case, t in sandbox_jobs:
+            results_by_case[idx].append(_run_job(idx, case, t))
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            if cache_warmup:
+                # Run one prefix group at a time: 1 sequential warm-up trial populates the provider's
+                # KV prefix cache, then all remaining trials sharing that exact system prompt fan out
+                # in parallel without cross-group cache thrashing.
+                for group_jobs in prefix_groups.values():
+                    first_idx, first_case, first_t = group_jobs[0]
+                    results_by_case[first_idx].append(_run_job(first_idx, first_case, first_t))
+                    if len(group_jobs) > 1:
+                        group_futs = {
+                            pool.submit(_run_job, idx, case, t): idx
+                            for idx, case, t in group_jobs[1:]
+                        }
+                        for fut in as_completed(group_futs):
+                            results_by_case[group_futs[fut]].append(fut.result())
+            else:
+                futs = {
+                    pool.submit(_run_job, idx, case, t): idx
+                    for group_jobs in prefix_groups.values()
+                    for idx, case, t in group_jobs
+                }
+                for fut in as_completed(futs):
+                    results_by_case[futs[fut]].append(fut.result())
+
+            if sandbox_jobs:
+                sbx_futs = {
+                    pool.submit(_run_job, idx, case, t): idx
+                    for idx, case, t in sandbox_jobs
+                }
+                for fut in as_completed(sbx_futs):
+                    results_by_case[sbx_futs[fut]].append(fut.result())
+
+    total_wall = round(time.monotonic() - wall_start, 4)
+    out = _aggregate_pass_results(
+        cases,
+        results_by_case,
+        trials=trials,
+        total_wall=total_wall,
+        include_transcripts=include_transcripts,
+    )
+    if return_raw_results:
+        out["_results_by_case"] = results_by_case
     return out
 
 
@@ -2278,6 +2677,122 @@ def select_cases(
     return selected
 
 
+def detect_changed_skills(root: Path, base_ref: str = "HEAD") -> set[str]:
+    """Detect skill and agent names affected by git diff/staged/untracked changes vs base_ref."""
+    env = sandbox_harness._working_git_env()
+    changed_paths: set[str] = set()
+    commands = [
+        ["git", "diff", "--name-only", base_ref],
+        ["git", "diff", "--cached", "--name-only"],
+        ["git", "ls-files", "--others", "--exclude-standard"],
+    ]
+    for cmd in commands:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(root),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if proc.returncode != 0:
+            raise ValueError(
+                f"git command failed ({' '.join(cmd)}): {(proc.stderr or proc.stdout).strip()[:200]}"
+            )
+        for line in (proc.stdout or "").splitlines():
+            clean = line.strip()
+            if clean:
+                changed_paths.add(clean)
+
+    direct: set[str] = set()
+    for rel in changed_paths:
+        parts = Path(rel).parts
+        if len(parts) >= 2 and parts[0] == "skills":
+            direct.add(parts[1])
+        elif len(parts) == 2 and parts[0] in ("agents-src", "agents") and parts[1].endswith(".md"):
+            direct.add(Path(parts[1]).stem)
+        elif len(parts) >= 2 and parts[0] == "evals" and parts[1] == "fix-sonar":
+            direct.add("fix-sonar")
+
+    if not direct:
+        return set()
+
+    # Expand via metadata.glow-requires so changes to shared skills (e.g. jvm-gates) include dependents
+    affected = set(direct)
+    skills_dir = root / "skills"
+    if skills_dir.is_dir():
+        for entry in sorted(skills_dir.iterdir()):
+            skill_md = entry / "SKILL.md"
+            if not skill_md.is_file():
+                continue
+            fm, _ = parse_markdown_frontmatter(skill_md.read_text(encoding="utf-8"))
+            meta = fm.get("metadata", "")
+            m = re.search(r"glow-requires\s*:\s*([^\n]+)", meta)
+            if not m:
+                continue
+            reqs = {
+                tok.strip().strip("\"'")
+                for tok in m.group(1).strip().strip("[]").split(",")
+                if tok.strip().strip("\"'")
+            }
+            if reqs & direct:
+                affected.add(entry.name)
+    return affected
+
+
+def filter_cases_for_skills(
+    cases: list[dict[str, Any]],
+    changed_skills: set[str],
+) -> list[dict[str, Any]]:
+    """Filter cases to those targeting changed skills/agents (plus shared routing sibling groups)."""
+    if not changed_skills:
+        return []
+    affected_groups = {
+        c["sibling_group"]
+        for c in cases
+        if c.get("kind") == "routing"
+        and c.get("expected_skill") in changed_skills
+        and c.get("sibling_group")
+    }
+    filtered: list[dict[str, Any]] = []
+    for c in cases:
+        if c.get("kind") == "routing":
+            if c.get("expected_skill") in changed_skills:
+                filtered.append(c)
+            elif c.get("sibling_group") and c["sibling_group"] in affected_groups:
+                filtered.append(c)
+        else:
+            tgt = c.get("target")
+            tf = c.get("target_file") or ""
+            tf_parts = Path(tf).parts if tf else ()
+            tf_skill = (
+                tf_parts[1]
+                if len(tf_parts) >= 2 and tf_parts[0] == "skills"
+                else (Path(tf_parts[1]).stem if len(tf_parts) == 2 and tf_parts[0] in ("agents", "agents-src") else None)
+            )
+            if tgt in changed_skills or tf_skill in changed_skills:
+                filtered.append(c)
+    return filtered
+
+
+def _parse_split_out_args(raw_items: list[str] | None) -> list[tuple[str, str]]:
+    """Parse repeatable `--split-out SPLIT=PATH` arguments."""
+    valid_splits = ("train", "holdout", "fix-sonar")
+    parsed: list[tuple[str, str]] = []
+    for item in raw_items or []:
+        if "=" not in item:
+            raise ValueError(f"Invalid --split-out {item!r}: expected SPLIT=PATH (e.g. holdout=path.json)")
+        sp, out_p = item.split("=", 1)
+        sp = sp.strip()
+        out_p = out_p.strip()
+        if sp not in valid_splits:
+            raise ValueError(f"Invalid --split-out split {sp!r}: expected one of {', '.join(valid_splits)}")
+        if not out_p:
+            raise ValueError(f"Invalid --split-out {item!r}: empty output path")
+        parsed.append((sp, out_p))
+    return parsed
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     default_root = Path(__file__).resolve().parent.parent
     ap = argparse.ArgumentParser(
@@ -2300,11 +2815,27 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument(
         "--provider",
-        choices=["claude-cli", "hermes-cli", "mock"],
+        choices=["claude-cli", "hermes-cli", "openai-compat", "mock"],
         default="mock",
         help="Model backend provider (default: mock)",
     )
     ap.add_argument("--model", default=None, help="Model name (e.g. deepseek-flash, haiku, sonnet)")
+    ap.add_argument(
+        "--api-base",
+        default=None,
+        help="OpenAI-compatible base URL or /chat/completions endpoint for --provider openai-compat (default: $OPENAI_BASE_URL)",
+    )
+    ap.add_argument(
+        "--api-key-env",
+        default="OPENAI_API_KEY",
+        help="Env var name holding the bearer API key for --provider openai-compat (default: OPENAI_API_KEY)",
+    )
+    ap.add_argument(
+        "--temperature",
+        type=float,
+        default=None,
+        help="Optional sampling temperature for --provider openai-compat (omitted by default)",
+    )
     ap.add_argument(
         "--hermes-provider",
         default=None,
@@ -2314,7 +2845,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--reasoning",
         choices=["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
         default=None,
-        help="Optional reasoning effort level (passed to `hermes chat --reasoning`)",
+        help="Optional reasoning effort level (passed to `hermes chat --reasoning` or `openai-compat` reasoning_effort)",
     )
     ap.add_argument(
         "--suite",
@@ -2333,6 +2864,26 @@ def build_arg_parser() -> argparse.ArgumentParser:
         choices=["regression", "capability", "all"],
         default="all",
         help="Eval tier filter: regression (CI gate) vs capability (hard hill-climb) (default: all)",
+    )
+    ap.add_argument(
+        "--changed-skills",
+        nargs="?",
+        const="HEAD",
+        default=None,
+        metavar="BASE_REF",
+        help="Auto-filter cases to skills/agents changed in git diff vs BASE_REF (default: HEAD)",
+    )
+    ap.add_argument(
+        "--split-out",
+        action="append",
+        default=None,
+        metavar="SPLIT=PATH",
+        help="Also write an exact per-split scorecard JSON (e.g. holdout=path.json) from the same run without re-running trials",
+    )
+    ap.add_argument(
+        "--no-cache-warmup",
+        action="store_true",
+        help="Disable 1-trial prefix-cache warm-up grouping before parallel Tier 1 fan-out",
     )
     ap.add_argument("--trials", type=int, default=3, help="Independent trials k per case (default: 3)")
     ap.add_argument(
@@ -2414,6 +2965,7 @@ def _get_git_sha(root: Path) -> str | None:
         proc = subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"],
             cwd=str(root),
+            env=sandbox_harness._working_git_env(),
             capture_output=True,
             text=True,
             timeout=5,
@@ -2511,6 +3063,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     try:
+        split_outs = _parse_split_out_args(args.split_out)
         catalog = load_skill_catalog(root)
         cases = select_cases(
             root,
@@ -2519,6 +3072,34 @@ def main(argv: list[str] | None = None) -> int:
             tier=args.tier,
             limit=args.limit,
         )
+        changed_skills: list[str] | None = None
+        if args.changed_skills is not None:
+            detected = detect_changed_skills(root, base_ref=args.changed_skills)
+            changed_skills = sorted(detected)
+            cases = filter_cases_for_skills(cases, detected)
+            if not cases:
+                if args.emit_json:
+                    print(
+                        json.dumps(
+                            {
+                                "schema_version": 1,
+                                "changed_skills": changed_skills,
+                                "cases": [],
+                                "summary": {"overall": {"cases": 0, "accepted_cases": 0, "trials_total": 0, "pass@k": 1.0, "pass^k": 1.0}},
+                            },
+                            indent=2,
+                        )
+                    )
+                else:
+                    print(
+                        f"CHANGED-SKILLS ({args.changed_skills}): {changed_skills or ['none']} -> 0 matching eval cases (skipping)."
+                    )
+                return 0
+        if args.provider == "openai-compat" and any(c.get("kind") == "sandbox" for c in cases):
+            raise ValueError(
+                "--provider openai-compat supports Tier 1 single-turn suites only (routing, execution, fix-sonar); "
+                "use --provider hermes-cli or claude-cli for Tier 2 sandbox/meta-docs"
+            )
         provider = create_provider(
             args.provider,
             model=args.model,
@@ -2527,11 +3108,15 @@ def main(argv: list[str] | None = None) -> int:
             mock_fixtures=mock_fixtures,
             hermes_provider=args.hermes_provider,
             reasoning=args.reasoning,
+            api_base=args.api_base,
+            api_key_env=args.api_key_env,
+            temperature=args.temperature,
         )
     except Exception as exc:  # noqa: BLE001
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
+    cache_warmup = not args.no_cache_warmup
     run_build = (args.provider != "mock") if args.run_build is None else bool(args.run_build)
     agents_md_text: str | None = None
     if args.agents_md:
@@ -2558,6 +3143,7 @@ def main(argv: list[str] | None = None) -> int:
             run_build=run_build,
             agents_md_text=agents_md_text,
             sandbox_max_turns=args.sandbox_max_turns,
+            cache_warmup=cache_warmup,
         )
         chained_doc = stage_a_res.get("generated_agents_md")
         if chained_doc:
@@ -2574,6 +3160,7 @@ def main(argv: list[str] | None = None) -> int:
             run_build=run_build,
             agents_md_text=agents_md_text,
             sandbox_max_turns=args.sandbox_max_turns,
+            cache_warmup=cache_warmup,
         )
         # Re-aggregate cleanly across both stages
         combined_cases = stage_a_res["cases"] + other_res["cases"]
@@ -2624,6 +3211,7 @@ def main(argv: list[str] | None = None) -> int:
             "cases": combined_cases,
             "generated_agents_md": chained_doc,
         }
+        primary_raw_results: dict[int, list[dict[str, Any]]] | None = None
     else:
         primary = evaluate_pass(
             root,
@@ -2637,18 +3225,30 @@ def main(argv: list[str] | None = None) -> int:
             run_build=run_build,
             agents_md_text=agents_md_text,
             sandbox_max_turns=args.sandbox_max_turns,
+            cache_warmup=cache_warmup,
+            return_raw_results=bool(split_outs),
         )
+        primary_raw_results = primary.pop("_results_by_case", None)
 
     if args.save_agents_md and primary.get("generated_agents_md"):
         save_p = Path(args.save_agents_md)
         save_p.parent.mkdir(parents=True, exist_ok=True)
         save_p.write_text(primary["generated_agents_md"], encoding="utf-8")
 
+    generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    git_sha = _get_git_sha(root)
+    datasets_sha = _compute_datasets_sha256(root)
+    catalog_meta = {
+        "skill_count": len(catalog),
+        "model_invoked": [s.name for s in catalog if not s.disable_model_invocation],
+        "manual_only": [s.name for s in catalog if s.disable_model_invocation],
+    }
+
     scorecard: dict[str, Any] = {
         "schema_version": 1,
-        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "git_sha": _get_git_sha(root),
-        "datasets_sha256": _compute_datasets_sha256(root),
+        "generated_at": generated_at,
+        "git_sha": git_sha,
+        "datasets_sha256": datasets_sha,
         "provider": provider.name,
         "model": provider.model,
         "reasoning": args.reasoning,
@@ -2657,14 +3257,12 @@ def main(argv: list[str] | None = None) -> int:
         "tier": args.tier,
         "trials": args.trials,
         "baseline_enabled": args.baseline,
-        "catalog": {
-            "skill_count": len(catalog),
-            "model_invoked": [s.name for s in catalog if not s.disable_model_invocation],
-            "manual_only": [s.name for s in catalog if s.disable_model_invocation],
-        },
+        "catalog": catalog_meta,
         "summary": primary["summary"],
         "cases": primary["cases"],
     }
+    if changed_skills is not None:
+        scorecard["changed_skills"] = changed_skills
 
     if args.baseline:
         base_run = evaluate_pass(
@@ -2679,6 +3277,7 @@ def main(argv: list[str] | None = None) -> int:
             run_build=run_build,
             agents_md_text=None,
             sandbox_max_turns=args.sandbox_max_turns,
+            cache_warmup=cache_warmup,
         )
         p_ov = primary["summary"]["overall"]
         b_ov = base_run["summary"]["overall"]
@@ -2706,12 +3305,59 @@ def main(argv: list[str] | None = None) -> int:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json_blob + "\n", encoding="utf-8")
 
+    saved_splits: list[tuple[str, str]] = []
+    if split_outs and primary_raw_results is not None:
+        for sp_name, sp_out_str in split_outs:
+            sp_cases: list[dict[str, Any]] = []
+            sp_results: dict[int, list[dict[str, Any]]] = {}
+            for orig_idx, case in enumerate(cases):
+                if case.get("split") == sp_name:
+                    new_idx = len(sp_cases)
+                    sp_cases.append(case)
+                    sp_results[new_idx] = primary_raw_results[orig_idx]
+            sp_trial_walls = [r["wall_seconds"] for recs in sp_results.values() for r in recs]
+            eff_workers = 1 if (args.workers <= 1 or provider.name == "mock") else args.workers
+            sp_wall = round(sum(sp_trial_walls) / max(1, eff_workers), 4) if sp_trial_walls else 0.0
+            sp_agg = _aggregate_pass_results(
+                sp_cases,
+                sp_results,
+                trials=args.trials,
+                total_wall=sp_wall,
+                include_transcripts=args.include_transcripts,
+            )
+            sp_scorecard: dict[str, Any] = {
+                "schema_version": 1,
+                "generated_at": generated_at,
+                "git_sha": git_sha,
+                "datasets_sha256": datasets_sha,
+                "provider": provider.name,
+                "model": provider.model,
+                "reasoning": args.reasoning,
+                "suite": "routing" if all(c.get("kind") == "routing" for c in sp_cases) else args.suite,
+                "split": sp_name,
+                "tier": args.tier,
+                "trials": args.trials,
+                "baseline_enabled": False,
+                "catalog": catalog_meta,
+                "summary": sp_agg["summary"],
+                "cases": sp_agg["cases"],
+            }
+            if changed_skills is not None:
+                sp_scorecard["changed_skills"] = changed_skills
+            sp_scorecard = redact_obj(sp_scorecard)
+            sp_path = Path(sp_out_str)
+            sp_path.parent.mkdir(parents=True, exist_ok=True)
+            sp_path.write_text(json.dumps(sp_scorecard, indent=2) + "\n", encoding="utf-8")
+            saved_splits.append((sp_name, sp_out_str))
+
     if args.emit_json:
         print(json_blob)
     else:
         print(format_terminal_summary(scorecard))
         if args.out:
             print(f"Saved JSON scorecard: {args.out}")
+        for sp_name, sp_out_str in saved_splits:
+            print(f"Saved split[{sp_name}] scorecard: {sp_out_str}")
 
     ov = scorecard["summary"]["overall"]
     if ov["provider_errors"] > 0 and ov["provider_errors"] == ov["trials_total"]:

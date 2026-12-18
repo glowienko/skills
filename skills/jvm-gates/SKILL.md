@@ -1,6 +1,6 @@
 ---
 name: jvm-gates
-description: Runs deterministic JVM verification gates (test freshness, invariant checks, Spring config metadata, Kotlin static analysis, formal-model drift, and diff API surface) on a git diff. Use when verifying JVM/Spring changes before committing, handing off, or reviewing. Not for implementing features (jvm-implement) or full code review (jvm-review).
+description: Runs deterministic JVM verification gates (test freshness, invariants, Spring config, Kotlin static, drift, API surface) on a git diff. Use when verifying JVM/Spring changes before committing, handing off, or reviewing. Not for implementing features (jvm-implement) or code review (jvm-review).
 compatibility: Requires git, bash, and python3 (optional detekt/ktlint for Kotlin).
 allowed-tools: Bash("${CLAUDE_SKILL_DIR}/scripts/*" *)
 ---

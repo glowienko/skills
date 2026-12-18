@@ -5,4 +5,5 @@ __pycache__/
 .scratch/
 evals/EVALS-PLAN.md
 dist/
+ai-harness-knowledge/
 

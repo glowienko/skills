@@ -1,6 +1,6 @@
 ---
 name: k8s-kubectl
-description: Runs read-only kubectl diagnostics and Ingress, Cilium network-policy, and Spring Security exposure reviews on Kubernetes workloads. Use when checking deploys, inspecting pod logs, diagnosing CrashLoopBackOff or Cilium egress drops, or reviewing service exposure. Not for Argo CD sync/drift (argocd-inspect).
+description: Runs read-only kubectl diagnostics and Helm/Ingress, Cilium network-policy, and Spring Security exposure reviews on Kubernetes workloads. Use when checking deploys, inspecting pod logs, diagnosing CrashLoopBackOff or Cilium egress drops, or reviewing service exposure. Not for Argo CD sync/drift (argocd-inspect).
 compatibility: Requires kubectl and jq.
 allowed-tools: Bash("${CLAUDE_SKILL_DIR}/scripts/*" *)
 ---

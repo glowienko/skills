@@ -1,6 +1,6 @@
 ---
 name: jvm-review
-description: Reviews a Java, Kotlin, or mixed Spring Boot diff or GitHub PR against jvm-spring-backend rules with invariant, Spring config, static, and test proof gates, optionally posting picked inline PR comments. Use when asked to review JVM/Spring code locally or review a GitHub PR. Not for implementing changes (jvm-implement).
+description: Reviews a Java, Kotlin, or mixed Spring Boot diff or GitHub PR against jvm-spring-backend rules with invariant, Spring config, static, and test proof gates, optionally posting inline PR comments. Use when asked to review JVM/Spring code locally or a GitHub PR. Not for implementing changes (jvm-implement) or Kubernetes/Helm Ingress exposure reviews (k8s-kubectl).
 compatibility: Requires git, python3, Maven or Gradle, gh (for PR mode), and optional detekt/ktlint for Kotlin.
 argument-hint: '<fixed point> | pr <number or link> [out of scope: ...]'
 allowed-tools: Bash("${CLAUDE_SKILL_DIR}/scripts/*" *) Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)

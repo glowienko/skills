@@ -1,6 +1,6 @@
 ---
 name: upgrade-dependencies
-description: Upgrades Maven or Gradle dependencies in security mode (smallest CVE-fixing bumps) or all mode (compatible updates grouped by family) behind full test and gate proof. Use when patching dependency CVEs or updating third-party libraries. Not for Spring Boot minor/major migrations (spring-boot-upgrade) or full security posture audits (security-audit).
+description: Upgrades Maven/Gradle deps in security mode (smallest CVE bumps) or all mode (family batches) behind test and gate proof. Use when patching CVEs or updating third-party libraries. Not for Spring Boot minor/major upgrades (spring-boot-upgrade) or read-only audits (security-audit).
 compatibility: Requires git, python3, Maven or Gradle; optional trivy or osv-scanner for CVE scanning.
 argument-hint: '[security | all]'
 disable-model-invocation: true

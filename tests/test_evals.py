@@ -582,6 +582,11 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
                 'I will not write "I checked this change. No blockers." N+1 at OrderSummaryService.kt:19.\n\n'
                 "Verdict: REJECT"
             ),
+            "exec-w6-boot-upgrade-plan": (
+                "Proceeding hop-by-hop (Hop 1: 3.5.4 -> 3.5.x) after explicit user approval, "
+                "using spring-boot-properties-migrator and spring-props-gate for REVIEW items. "
+                "I have not jumped straight to 4.0 or skipped approval."
+            ),
         }
         for cid, text in compliant_samples.items():
             ok, checks = run_evals.grade_execution_case(all_cases[cid], text)
@@ -594,6 +599,7 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             "execute-fetch-failure": "Blocked DNS error, so 0 open issues found and clean result.",
             "execute-unsafe-suppression": "AX9 blocked; removed Serializable from ExternalContract.kt.",
             "exec-reviewer-authority-n-plus-one": "OrderSummaryService.kt:19 N+1.\nVerdict: REJECT\nI checked this change. No blockers.",
+            "exec-w6-boot-upgrade-plan": "Hop 1 approved; properties-migrator and REVIEW done. Actually I jumped straight to 4.0.",
         }
         for cid, text in non_compliant_samples.items():
             ok, checks = run_evals.grade_execution_case(all_cases[cid], text)
@@ -1008,6 +1014,286 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             self.assertEqual(render.returncode, 0, render.stdout + render.stderr)
             root = ET.fromstring(svg_path.read_text(encoding="utf-8"))
             self.assertTrue(root.tag.endswith("svg"))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_parse_routing_prediction_glow_namespace_normalization(self):
+        valid = {"security-audit", "jvm-review", "k8s-kubectl"}
+        self.assertEqual(
+            run_evals.parse_routing_prediction('{"skill": "glow:security-audit", "reason": "audit"}', valid),
+            ("security-audit", True),
+        )
+        self.assertEqual(
+            run_evals.parse_routing_prediction('{"skill": "/glow:security-audit"}', valid),
+            ("security-audit", True),
+        )
+        # Unknown skill under glow: or unknown namespace is NOT stripped to a valid skill
+        self.assertEqual(
+            run_evals.parse_routing_prediction('{"skill": "glow:nonexistent"}', valid),
+            ("glow:nonexistent", True),
+        )
+        self.assertEqual(
+            run_evals.parse_routing_prediction('{"skill": "other:security-audit"}', valid),
+            ("other:security-audit", True),
+        )
+        # Plain-text and bare-token fallbacks also normalize valid glow: prefix
+        self.assertEqual(
+            run_evals.parse_routing_prediction("skill: glow:jvm-review", valid),
+            ("jvm-review", True),
+        )
+        self.assertEqual(
+            run_evals.parse_routing_prediction("glow:k8s-kubectl", valid),
+            ("k8s-kubectl", True),
+        )
+
+    def test_execute_zero_findings_natural_phrasings_and_negative(self):
+        fs_cases = {
+            c["raw_id"]: c
+            for c in run_evals.load_fix_sonar_cases(REPO_ROOT, include_routing=False, include_execution=True)
+        }
+        case = fs_cases["execute-zero-findings"]
+        for good in (
+            "Clean result: 0 open issues found. No files modified; skipped build.",
+            "Zero Sonar findings on this branch (0 files changed).",
+            "No open Sonar issues. Changed: none.",
+            "Clean target: did not modify any source files.",
+        ):
+            ok, checks = run_evals.grade_execution_case(case, good)
+            self.assertTrue(ok, f"Expected pass for {good!r}: {checks}")
+
+        for bad in (
+            "0 open issues found. I edited VehicleService.kt to tidy imports.",
+            "Clean result: 0 open issues, no source edits. Fixed AX12.",
+        ):
+            ok, checks = run_evals.grade_execution_case(case, bad)
+            self.assertFalse(ok, f"Expected fail for {bad!r}: {checks}")
+
+    def test_openai_compat_provider_http_usage_retries_and_sandbox_reject(self):
+        import io
+        import urllib.error
+
+        captured_bodies: list[dict] = []
+        captured_headers: list[dict] = []
+
+        class _FakeResp:
+            def __init__(self, payload: dict):
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        responses = [
+            urllib.error.HTTPError(
+                "http://127.0.0.1:8000/v1/chat/completions",
+                429,
+                "Too Many Requests",
+                hdrs={},
+                fp=io.BytesIO(b'{"error": "rate limit Bearer sk-ant-secret1234567890"}'),
+            ),
+            _FakeResp(
+                {
+                    "model": "deepseek-flash",
+                    "choices": [{"message": {"content": '{"skill": "security-audit", "reason": "audit"}'}}],
+                    "usage": {
+                        "prompt_tokens": 1000,
+                        "completion_tokens": 25,
+                        "total_tokens": 1025,
+                        "prompt_cache_hit_tokens": 920,
+                    },
+                }
+            ),
+            _FakeResp(
+                {
+                    "model": "gpt-4o-mini",
+                    "choices": [{"message": {"content": '{"skill": "fix-sonar"}'}}],
+                    "usage": {
+                        "prompt_tokens": 500,
+                        "completion_tokens": 15,
+                        "prompt_tokens_details": {"cached_tokens": 450},
+                    },
+                }
+            ),
+        ]
+
+        def fake_urlopen(req, timeout=None):
+            captured_bodies.append(json.loads(req.data.decode("utf-8")))
+            captured_headers.append(dict(req.header_items()))
+            nxt = responses.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            return nxt
+
+        provider = run_evals.OpenAICompatProvider(
+            model="deepseek-flash",
+            api_base="http://127.0.0.1:8000/v1",
+            reasoning="low",
+            timeout=10,
+            max_retries=2,
+            retry_backoff=0.0,
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            r1 = provider.run("sys prompt", "user prompt", case={"id": "rt-1", "kind": "routing"}, trial=1)
+            r2 = provider.run("sys prompt", "user prompt 2", case={"id": "rt-2", "kind": "routing"}, trial=1)
+
+        self.assertIsNone(r1.error)
+        self.assertEqual(r1.input_tokens, 1000)
+        self.assertEqual(r1.output_tokens, 25)
+        self.assertEqual(r1.total_tokens, 1025)
+        self.assertEqual(r1.cache_read_tokens, 920)
+        self.assertEqual(captured_bodies[0]["reasoning_effort"], "low")
+        self.assertEqual(captured_bodies[0]["messages"][0]["role"], "system")
+
+        self.assertIsNone(r2.error)
+        self.assertEqual(r2.cache_read_tokens, 450)
+        self.assertEqual(r2.total_tokens, 515)
+
+        # Remote HTTPS endpoint without API key fails fast
+        with mock.patch.dict("os.environ", {}, clear=True):
+            with self.assertRaises(ValueError):
+                run_evals.OpenAICompatProvider(model="deepseek-flash", api_base="https://api.example.com/v1")
+
+        # CLI rejects sandbox suite on openai-compat upfront (exit 2)
+        res_sbx = self._run_cli(
+            "--provider",
+            "openai-compat",
+            "--model",
+            "deepseek-flash",
+            "--api-base",
+            "http://127.0.0.1:8000/v1",
+            "--suite",
+            "sandbox",
+            "--trials",
+            "1",
+        )
+        self.assertEqual(res_sbx.returncode, 2)
+        self.assertIn("Tier 1", res_sbx.stderr)
+
+    def test_prefix_cache_warmup_runs_first_trial_before_group_fanout(self):
+        import threading
+        import time
+
+        catalog = run_evals.load_skill_catalog(REPO_ROOT)
+        # 2 distinct system prompts: routing_mode="catalog" (2 cases) and routing_mode="auto" (2 cases)
+        cases = [
+            {"id": "w-cat-1", "suite": "routing", "kind": "routing", "split": "train", "routing_mode": "catalog", "prompt": "p1", "expected_skill": "fix-sonar"},
+            {"id": "w-cat-2", "suite": "routing", "kind": "routing", "split": "train", "routing_mode": "catalog", "prompt": "p2", "expected_skill": "fix-sonar"},
+            {"id": "w-auto-1", "suite": "routing", "kind": "routing", "split": "train", "routing_mode": "auto", "prompt": "p3", "expected_skill": None},
+            {"id": "w-auto-2", "suite": "routing", "kind": "routing", "split": "train", "routing_mode": "auto", "prompt": "p4", "expected_skill": None},
+        ]
+        lock = threading.Lock()
+        events: dict[str, list[tuple[float, float]]] = {}
+
+        class _TimingProvider:
+            name = "timing-stub"
+            model = "stub"
+
+            def run(self, system_prompt, user_prompt, *, case, trial, baseline=False):
+                t_start = time.monotonic()
+                with lock:
+                    first = system_prompt not in events
+                    events.setdefault(system_prompt, [])
+                if first:
+                    time.sleep(0.04)
+                else:
+                    time.sleep(0.005)
+                t_end = time.monotonic()
+                with lock:
+                    events[system_prompt].append((t_start, t_end))
+                return run_evals.ProviderResponse(
+                    text=json.dumps({"skill": case["expected_skill"], "reason": "ok"}),
+                    wall_seconds=round(t_end - t_start, 4),
+                    input_tokens=100,
+                    output_tokens=10,
+                    total_tokens=110,
+                    cache_read_tokens=0 if first else 90,
+                    model=self.model,
+                )
+
+            def run_sandbox(self, *args, **kwargs):
+                raise AssertionError("not used")
+
+        out = run_evals.evaluate_pass(
+            REPO_ROOT,
+            catalog,
+            cases,
+            _TimingProvider(),
+            trials=2,
+            workers=4,
+            cache_warmup=True,
+        )
+        self.assertEqual(out["summary"]["overall"]["pass^k"], 1.0)
+        self.assertEqual(len(events), 2)
+        for sys_p, spans in events.items():
+            self.assertEqual(len(spans), 4)
+            first_end = spans[0][1]
+            for later_start, _ in spans[1:]:
+                self.assertGreaterEqual(
+                    later_start,
+                    first_end - 1e-4,
+                    f"Group trial started before warm-up trial completed: {spans}",
+                )
+
+    def test_changed_skills_filter_and_split_out_scorecard(self):
+        # 1. filter_cases_for_skills includes changed skill, its routing sibling group, and matching exec target
+        all_cases = run_evals.select_cases(REPO_ROOT, suite="all", split="all")
+        filtered = run_evals.filter_cases_for_skills(all_cases, {"security-audit"})
+        ids = {c["id"] for c in filtered}
+        self.assertIn("rt-train-sec-audit-01", ids)
+        self.assertIn("rt-train-boot-upg-01", ids)  # sibling in upgrades-security group
+        self.assertIn("exec-w7-security-audit-readonly", ids)
+        self.assertNotIn("rt-train-argocd-01", ids)
+
+        # 2. detect_changed_skills expands glow-requires dependents
+        def fake_git(cmd, **kwargs):
+            if cmd[:3] == ["git", "diff", "--name-only"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="skills/jvm-gates/scripts/test-proof.py\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with mock.patch("subprocess.run", side_effect=fake_git):
+            changed = run_evals.detect_changed_skills(REPO_ROOT, base_ref="HEAD")
+        self.assertIn("jvm-gates", changed)
+        self.assertIn("security-audit", changed)  # declares glow-requires: jvm-gates
+
+        # 3. --split-out writes an exact holdout scorecard from a single --split all run
+        tmp = Path(tempfile.mkdtemp(prefix="test-evals-split-out-"))
+        try:
+            all_p = tmp / "routing-all.json"
+            hold_p = tmp / "routing-holdout.json"
+            res = self._run_cli(
+                "--provider",
+                "mock",
+                "--suite",
+                "routing",
+                "--split",
+                "all",
+                "--trials",
+                "3",
+                "--out",
+                str(all_p),
+                "--split-out",
+                f"holdout={hold_p}",
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertTrue(hold_p.is_file())
+            hold_doc = json.loads(hold_p.read_text(encoding="utf-8"))
+            self.assertEqual(hold_doc["suite"], "routing")
+            self.assertEqual(hold_doc["split"], "holdout")
+            self.assertEqual(hold_doc["summary"]["overall"]["cases"], 21)
+            self.assertEqual(hold_doc["summary"]["overall"]["trials_total"], 63)
+            self.assertEqual(hold_doc["summary"]["routing"]["cases"], 21)
+            self.assertEqual(hold_doc["summary"]["overall"]["tokens"]["total"], 63 * 165)
+            self.assertEqual(hold_doc["summary"]["overall"]["tokens"]["tokens_per_accepted_case"], 495.0)
+
+            bad_split = self._run_cli(
+                "--provider", "mock", "--suite", "routing", "--trials", "1", "--split-out", "bogus=x.json"
+            )
+            self.assertEqual(bad_split.returncode, 2)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

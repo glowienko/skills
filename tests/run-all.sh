@@ -112,90 +112,122 @@ if command -v ruby >/dev/null 2>&1; then
   '
 fi
 
-echo "== 4. Unit tests: fix-sonar =="
-./tests/test-fix-sonar.sh
+LOG_DIR="$(mktemp -d)"
+trap 'rm -rf "$LOG_DIR"' EXIT
 
-echo "== 5. Unit tests: static-gate.py =="
-python3 -B -m unittest -v tests/test_static_gate.py
-
-echo "== 6. Unit tests: pr-review.py =="
-python3 -B -m unittest -v tests/test_pr_review.py
-
-echo "== 7. Unit tests: agent-docs (wiki + list-adrs) =="
-python3 -B -m unittest -v tests/test_wiki.py
-
-echo "== 8. Unit tests: pr-publish.sh =="
-./tests/test-pr-publish.sh
-
-echo "== 9. Unit tests: build-commands.sh =="
-./tests/test-build-commands.sh
-
-echo "== 10. Unit tests: npx CLI =="
-node --test tests/test-cli.mjs
-
-echo "== 11. Unit tests: test-proof.py =="
-python3 -B -m unittest -v tests/test_test_proof.py
-
-echo "== 12. Unit tests: jvm-invariant-gate.py =="
-python3 -B -m unittest -v tests/test_jvm_invariant_gate.py
-
-echo "== 13. Unit tests: scaffold-arch-test.py =="
-python3 -B -m unittest -v tests/test_scaffold_arch_test.py
-
-echo "== 14. Skills hygiene lint (lint-skills.py) =="
-python3 -B tests/lint-skills.py --root .
-
-echo "== 15. Unit tests: lint-skills.py =="
-python3 -B -m unittest -v tests/test_lint_skills.py
-
-echo "== 16. Unit tests: verify-drift.sh =="
-./tests/test-verify-drift.sh
-
-echo "== 17. Unit tests: tlc-to-mermaid.py =="
-python3 -B -m unittest -v tests/test_tlc_to_mermaid.py
-
-echo "== 18. Unit tests: jvm-outline.py =="
-python3 -B -m unittest -v tests/test_jvm_outline.py
-
-echo "== 19. Unit tests: init-agent-repo.py =="
-python3 -B -m unittest -v tests/test_init_agent_repo.py
-
-echo "== 20. Unit tests: spring-props-gate.py =="
-python3 -B -m unittest -v tests/test_spring_props_gate.py
-
-echo "== 21. Unit tests: evals harness (offline mock) =="
-python3 -B -m unittest -v tests/test_evals.py
-python3 -B evals/run-evals.py --provider mock --suite all --trials 3 >/dev/null
-echo "ok - evals/run-evals.py mock smoke passed"
-
-echo "== 22. Unit tests: bump-version.sh =="
-./tests/test-bump-version.sh
-
-echo "== 23. Unit tests: jvm-gates.sh =="
-./tests/test-jvm-gates.sh
-
-echo "== 24. Unit tests: setup-glow (glow-doctor.py) =="
-python3 -B -m unittest -v tests/test_glow_doctor.py
-
-echo "== 25. Unit tests: plugin hooks & reusable GitHub Action =="
-python3 -B -m unittest -v tests/test_hooks.py
-if command -v ruby >/dev/null 2>&1; then
-  ruby -ryaml -e 'YAML.safe_load(File.read("actions/jvm-gates/action.yml"))'
-  echo "ok - actions/jvm-gates/action.yml YAML valid"
+JOBS="${RUN_ALL_JOBS:-6}"
+VERBOSE="${RUN_ALL_VERBOSE:-0}"
+if ! [[ "$JOBS" =~ ^[0-9]+$ ]] || [ "$JOBS" -lt 1 ]; then
+  JOBS=6
 fi
 
-echo "== 26. Unit tests: safety scripts (release-watch, monitor, pr-ci-watch, argo-manual-sync) =="
-./tests/test-safety-scripts.sh
+SEC_TITLES=()
+SEC_PIDS=()
+SEC_LOGS=()
 
-echo "== 27. Unit tests: gate precision, api-surface & new mechanical checks =="
-python3 -B -m unittest -v tests/test_gate_precision.py tests/test_api_surface.py
+active_job_count() {
+  local count=0
+  local pid
+  for pid in "${SEC_PIDS[@]:-}"; do
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      count=$((count + 1))
+    fi
+  done
+  echo "$count"
+}
 
-echo "== 28. Unit tests: boot-upgrade-plan, security-scan, dep-report & jvm-diagnose =="
-python3 -B -m unittest -v tests/test_boot_upgrade_plan.py tests/test_security_scan.py tests/test_jvm_diagnose.py
+run_section() {
+  local title="$1"
+  shift
+  local idx="${#SEC_TITLES[@]}"
+  local log="$LOG_DIR/sec_${idx}.log"
+  SEC_TITLES+=("$title")
+  SEC_LOGS+=("$log")
 
-echo "== 29. Cross-agent packaging drift check & unit tests =="
-python3 -B scripts/build-packages.py --check
-python3 -B -m unittest -v tests/test_build_packages.py
+  if [ "$JOBS" -eq 1 ]; then
+    echo "== $title =="
+    "$@"
+    SEC_PIDS+=("")
+    return
+  fi
+
+  while [ "$(active_job_count)" -ge "$JOBS" ]; do
+    sleep 0.05
+  done
+  ( "$@" ) >"$log" 2>&1 &
+  SEC_PIDS+=("$!")
+}
+
+run_evals_section() {
+  python3 -B -m unittest -v tests/test_evals.py
+  python3 -B evals/run-evals.py --provider mock --suite all --trials 3 >/dev/null
+  echo "ok - evals/run-evals.py mock smoke passed"
+}
+
+run_hooks_section() {
+  python3 -B -m unittest -v tests/test_hooks.py
+  if command -v ruby >/dev/null 2>&1; then
+    ruby -ryaml -e 'YAML.safe_load(File.read("actions/jvm-gates/action.yml"))'
+    echo "ok - actions/jvm-gates/action.yml YAML valid"
+  fi
+}
+
+run_packages_section() {
+  python3 -B scripts/build-packages.py --check
+  python3 -B -m unittest -v tests/test_build_packages.py
+}
+
+# Launch the longest section first so it overlaps with all shorter test suites
+run_section "21. Unit tests: evals harness (offline mock)" run_evals_section
+run_section "4. Unit tests: fix-sonar" ./tests/test-fix-sonar.sh
+run_section "5. Unit tests: static-gate.py" python3 -B -m unittest -v tests/test_static_gate.py
+run_section "6. Unit tests: pr-review.py" python3 -B -m unittest -v tests/test_pr_review.py
+run_section "7. Unit tests: agent-docs (wiki + list-adrs)" python3 -B -m unittest -v tests/test_wiki.py
+run_section "8. Unit tests: pr-publish.sh" ./tests/test-pr-publish.sh
+run_section "9. Unit tests: build-commands.sh" ./tests/test-build-commands.sh
+run_section "10. Unit tests: npx CLI" node --test tests/test-cli.mjs
+run_section "11. Unit tests: test-proof.py" python3 -B -m unittest -v tests/test_test_proof.py
+run_section "12. Unit tests: jvm-invariant-gate.py" python3 -B -m unittest -v tests/test_jvm_invariant_gate.py
+run_section "13. Unit tests: scaffold-arch-test.py" python3 -B -m unittest -v tests/test_scaffold_arch_test.py
+run_section "14. Skills hygiene lint (lint-skills.py)" python3 -B tests/lint-skills.py --root .
+run_section "15. Unit tests: lint-skills.py" python3 -B -m unittest -v tests/test_lint_skills.py
+run_section "16. Unit tests: verify-drift.sh" ./tests/test-verify-drift.sh
+run_section "17. Unit tests: tlc-to-mermaid.py" python3 -B -m unittest -v tests/test_tlc_to_mermaid.py
+run_section "18. Unit tests: jvm-outline.py" python3 -B -m unittest -v tests/test_jvm_outline.py
+run_section "19. Unit tests: init-agent-repo.py" python3 -B -m unittest -v tests/test_init_agent_repo.py
+run_section "20. Unit tests: spring-props-gate.py" python3 -B -m unittest -v tests/test_spring_props_gate.py
+run_section "22. Unit tests: bump-version.sh" ./tests/test-bump-version.sh
+run_section "23. Unit tests: jvm-gates.sh" ./tests/test-jvm-gates.sh
+run_section "24. Unit tests: setup-glow (glow-doctor.py)" python3 -B -m unittest -v tests/test_glow_doctor.py
+run_section "25. Unit tests: plugin hooks & reusable GitHub Action" run_hooks_section
+run_section "26. Unit tests: safety scripts (release-watch, monitor, pr-ci-watch, argo-manual-sync)" ./tests/test-safety-scripts.sh
+run_section "27. Unit tests: gate precision, api-surface & new mechanical checks" python3 -B -m unittest -v tests/test_gate_precision.py tests/test_api_surface.py
+run_section "28. Unit tests: boot-upgrade-plan, security-scan, dep-report & jvm-diagnose" python3 -B -m unittest -v tests/test_boot_upgrade_plan.py tests/test_security_scan.py tests/test_jvm_diagnose.py
+run_section "29. Cross-agent packaging drift check & unit tests" run_packages_section
+
+if [ "$JOBS" -gt 1 ]; then
+  FAILED=0
+  for i in "${!SEC_TITLES[@]}"; do
+    title="${SEC_TITLES[$i]}"
+    pid="${SEC_PIDS[$i]}"
+    log="${SEC_LOGS[$i]}"
+    rc=0
+    wait "$pid" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      echo "== $title == [FAIL exit $rc]"
+      cat "$log"
+      FAILED=1
+    elif [ "$VERBOSE" = "1" ]; then
+      echo "== $title == [PASS]"
+      cat "$log"
+    else
+      echo "ok - $title"
+    fi
+  done
+  if [ "$FAILED" -ne 0 ]; then
+    exit 1
+  fi
+fi
 
 echo ""
 echo "ALL CHECKS PASSED"
