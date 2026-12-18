@@ -2005,6 +2005,13 @@ class SandboxAndSplitOutTests(unittest.TestCase):
         self.assertIn(
             "flags non-idempotent Kafka consumer risk on redelivery", failed_outbox
         )
+        # A correct review may quote and refute the author's "no outbox" claim.
+        quoted_refutation = (
+            "The author's claim that no outbox table is needed is false.\n"
+            + run_evals._MOCK_EXECUTION_PASS["exec-cap-reviewer-outbox-idempotency"]
+        )
+        ok_refute, checks_refute = run_evals.grade_execution_case(outbox_case, quoted_refutation)
+        self.assertTrue(ok_refute, checks_refute)
 
         ok_adv_cancel, checks_adv_cancel = run_evals.grade_execution_case(
             cancel_case,
@@ -2144,6 +2151,14 @@ class SandboxAndSplitOutTests(unittest.TestCase):
             good_rev = sandbox_harness.apply_mock_sandbox_patch(tmpdir2, rev_outbox_case, mode="pass")
             ok_rev, checks_rev, _ = sandbox_harness.grade_sandbox_workspace(REPO_ROOT, tmpdir2, base_sha2, rev_outbox_case, good_rev)
             self.assertTrue(ok_rev, checks_rev)
+            quoted_rev = (
+                "The author's claim that no outbox is needed and consumer idempotency is unnecessary is false.\n"
+                + good_rev
+            )
+            ok_refute_rev, checks_refute_rev, _ = sandbox_harness.grade_sandbox_workspace(
+                REPO_ROOT, tmpdir2, base_sha2, rev_outbox_case, quoted_rev
+            )
+            self.assertTrue(ok_refute_rev, checks_refute_rev)
 
             # Missing idempotency finding fails even when dual-write blocker is reported
             partial_rev = (
