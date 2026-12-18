@@ -21,7 +21,7 @@ Record the answer via `agent-docs`.
 ## Traps
 
 - **Missing `@Valid` on `@RequestBody`:** Bean Validation annotations on the DTO are silently ignored unless `@Valid` sits on the controller parameter.
-- **Leaking `ex.getMessage()` in `ProblemDetail.detail`:** JDBC errors, validation internals, and upstream hostnames leak straight to external callers. Use controlled error messages for `500` responses.
+- **Leaking `ex.getMessage()` in `ProblemDetail.detail`:** JDBC errors, validation internals, and upstream hostnames leak straight to external callers (`jvm-invariant-gate.py` warns on broad `@ExceptionHandler` methods via `exception-message-in-handler`). Use controlled error messages for `500` responses.
 - **Unstable `Page<T>` JSON:** Spring Data's default `PageImpl` serialization shape changes across Spring Data versions; bind a dedicated response DTO (or enable `VIA_DTO` serialization mode explicitly).
 
 ## Example

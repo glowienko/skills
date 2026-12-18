@@ -4,11 +4,11 @@ Loaded when touching metrics, structured logging, distributed tracing, or Kubern
 
 ## Rules
 
-- **Bounded metric tag cardinality (BLOCKER):** every Micrometer tag/label must have a small, bounded value set (enum, status class, normalized route template like `/orders/{id}`). Never put user IDs, order IDs, raw URLs, or exception messages in metric tags — unbounded cardinality exhausts memory in both the service and Prometheus.
+- **Bounded metric tag cardinality (BLOCKER):** every Micrometer tag/label must have a small, bounded value set (enum, status class, normalized route template like `/orders/{id}`). Never put user IDs, order IDs, raw URLs, or exception messages in metric tags — unbounded cardinality exhausts memory in both the service and Prometheus (`jvm-invariant-gate.py` flags obvious unbounded ID/URI/exception tags as WARNING rule `high-cardinality-metric-tag`).
 - **Micrometer Observation API for custom instrumentation:** instrument business operations with `Observation.createNotStarted("orders.place", registry)` (or `@Observed`) using `lowCardinalityKeyValue` for metrics/spans and `highCardinalityKeyValue` strictly for traces, keeping metrics and tracing unified.
 - **Structured JSON logging in deployed profiles:** configure Spring Boot's built-in structured logging (`logging.structured.format.console: ecs | logstash | gelf` on Boot 3.4+/4.0; verify exact support via Context7). Attach structured fields via MDC or SLF4J fluent `log.atInfo().addKeyValue(...)` — never log PII or tokens.
 - **Trace & MDC propagation across async boundaries:** propagate observation/trace and MDC context explicitly across Kotlin coroutines (`MDCContext()`, `PropagationContextElement`), `@Async` executors (`ContextPropagatingTaskDecorator`), and virtual-thread executors so logs and spans stay correlated.
-- **Separate liveness and readiness health groups (BLOCKER):** enable Kubernetes probes (`management.endpoint.health.probes.enabled: true`). Include critical backing stores (e.g., `db`) in **readiness** only; keep **liveness** strictly internal (`livenessState` / `ping`) so a downstream or DB outage never triggers cascading pod restart loops.
+- **Separate liveness and readiness health groups (BLOCKER):** enable Kubernetes probes (`management.endpoint.health.probes.enabled: true`). Include critical backing stores (e.g., `db`) in **readiness** only; keep **liveness** strictly internal (`livenessState` / `ping`) so a downstream or DB outage never triggers cascading pod restart loops (enforced by `spring-props-gate.py` rule `liveness-external-dependency`).
 
 ## Traps
 

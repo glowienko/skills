@@ -31,7 +31,7 @@ Loaded when `.kt` or `.kts` files are present or changed. Target the repo's pinn
 - **MVC vs WebFlux:** in Spring MVC, `suspend` controller methods dispatch onto async servlet threads — wrap blocking JDBC/JPA calls with `withContext(Dispatchers.IO)` (or a Java 21+ virtual-thread dispatcher). In WebFlux, blocking calls on Netty event-loop threads stall the whole server; avoid blocking JPA in WebFlux or isolate it on a bounded blocking dispatcher.
 - **Never block the caller:** adding `suspend` does not make blocking code non-blocking. Encapsulate blocking I/O inside the `suspend` function with an injected `CoroutineDispatcher` so tests stay deterministic.
 - **Parallel decomposition:** run independent suspending calls concurrently with eager `async` inside `coroutineScope { ... }` and `await()` them; avoid `CoroutineStart.LAZY` unless `.start()` is called on all deferreds before awaiting.
-- **Cancellation:** in `suspend` code, `runCatching` or `catch (e: Exception)` swallows `CancellationException` — always rethrow it.
+- **Cancellation:** in `suspend` code, `runCatching` or `catch (e: Exception)`/`catch (t: Throwable)` swallows `CancellationException` — always rethrow it (enforced by `jvm-invariant-gate.py` rules `run-catching-in-suspend` and `catch-swallows-cancellation`).
 - **Context propagation:** coroutines hop threads and drop raw `ThreadLocal` state (`MDC`, tracing, security). Propagate with `MDCContext()`, Micrometer / Spring Boot 3.4+/4.0 `PropagationContextElement`, or `ThreadLocal.asContextElement()`.
 
 ## Testing & MockK

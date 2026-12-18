@@ -32,7 +32,7 @@ Read-only review for Java, Kotlin, and Spring Boot changes in **local mode** (wo
 
 2. **Deterministic gates & API surface.**
    - Local: run `python3 ../jvm-gates/scripts/jvm-invariant-gate.py --base $FIXED_POINT`, `python3 ../jvm-gates/scripts/spring-props-gate.py --base $FIXED_POINT`, `python3 ../jvm-gates/scripts/api-surface.py --base $FIXED_POINT`, and `python3 ../jvm-gates/scripts/static-gate.py --base $FIXED_POINT` when `.kt`/`.kts` changed.
-   - PR: run `python3 scripts/pr-review.py gate <PR>` plus `jvm-invariant-gate.py`, `spring-props-gate.py`, and `api-surface.py` against `$MERGE_BASE` when checked out at PR head.
+   - PR: run `python3 scripts/pr-review.py gate <PR>` (runs `jvm-invariant-gate.py`, `spring-props-gate.py`, `static-gate.py`, and `api-surface.py` against `$MERGE_BASE` in a detached worktree at PR head).
    Every gate BLOCKER/WARNING becomes a finding verbatim. Done when all applicable gates completed.
 
 3. **Test evidence.**

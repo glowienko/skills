@@ -92,6 +92,31 @@ class SecurityScanTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_dockerfile_memory_flags_high_ram_fails_and_xmx_warns(self):
+        tmp = Path(tempfile.mkdtemp(prefix="glow-sec-docker-"))
+        try:
+            df = tmp / "Dockerfile"
+            df.write_text(
+                'FROM eclipse-temurin:21-jre\nUSER 1000\nENTRYPOINT ["java", "-XX:MaxRAMPercentage=90.0", "-jar", "/app.jar"]\n',
+                encoding="utf-8",
+            )
+            res_fail = self._run_sec("--root", str(tmp), "--config", "--json")
+            self.assertEqual(res_fail.returncode, 1, res_fail.stdout + res_fail.stderr)
+            cfg = json.loads(res_fail.stdout)["results"][0]
+            self.assertTrue(any(f["rule"] == "dockerfile-high-ram-pct" for f in cfg["findings"]))
+
+            df.write_text(
+                'FROM eclipse-temurin:21-jre\nUSER 1000\nENTRYPOINT ["java", "-Xmx512m", "-jar", "/app.jar"]\n',
+                encoding="utf-8",
+            )
+            res_warn = self._run_sec("--root", str(tmp), "--config", "--json")
+            self.assertEqual(res_warn.returncode, 0, res_warn.stdout + res_warn.stderr)
+            cfg_w = json.loads(res_warn.stdout)["results"][0]
+            self.assertEqual(cfg_w["status"], "PASS")
+            self.assertTrue(any(f["rule"] == "dockerfile-hardcoded-xmx" and f.get("severity") == "warning" for f in cfg_w["findings"]))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_dep_report_classifies_bumps_and_boot_crossing(self):
         sample_repo = REPO_ROOT / "evals" / "fixtures" / "spring-boot-upgrade" / "sample-repo"
         res = subprocess.run(

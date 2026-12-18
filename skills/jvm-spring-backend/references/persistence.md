@@ -5,7 +5,7 @@ Loaded when touching JPA entities, repositories, SQL queries, or Flyway/Liquibas
 ## Rules
 
 - **Zero-downtime schema evolution (expand → migrate → contract):** add nullable columns or new tables first (expand), backfill and dual-read/write (migrate), and drop old columns/constraints only in a later release after all running replicas stop referencing them (contract).
-- **Lock-safe DDL on Postgres (BLOCKER for destructive locks on hot tables):**
+- **Lock-safe DDL on Postgres (BLOCKER for destructive locks on hot tables; `jvm-invariant-gate.py` flags non-`CONCURRENTLY` indexes and locking `SET NOT NULL` on existing tables in new SQL migrations as WARNING rule `lock-unsafe-ddl`):**
   - Build indexes with `CREATE INDEX CONCURRENTLY` inside a non-transactional migration (`executeInTransaction = false` / Liquibase `runInTransaction="false"`).
   - Add `NOT NULL` to an existing large table by backfilling, adding `CHECK (col IS NOT NULL) NOT VALID`, and running `ALTER TABLE ... VALIDATE CONSTRAINT ...` (avoids an `ACCESS EXCLUSIVE` full-table scan lock).
   - Avoid `ALTER COLUMN TYPE` rewrites and lock-heavy defaults without verifying Postgres lock level for the pinned engine version.

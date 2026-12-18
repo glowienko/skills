@@ -842,7 +842,7 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
         res_ok = self._run_cli("--provider", "mock", "--suite", "sandbox", "--trials", "1", "--json")
         self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
         doc_ok = json.loads(res_ok.stdout)
-        self.assertEqual(doc_ok["summary"]["overall"]["cases"], 9)
+        self.assertEqual(doc_ok["summary"]["overall"]["cases"], 10)
         self.assertEqual(doc_ok["summary"]["overall"]["pass^k"], 1.0)
 
         res_bad = self._run_cli(
@@ -858,6 +858,59 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
         runcatch = next(c for c in doc_bad["cases"] if c["id"] == "sandbox-runcatching-in-suspend")
         rc_failed = runcatch["failures"][0]["failed_checks"]
         self.assertTrue(any("rethrows CancellationException" in fc for fc in rc_failed), rc_failed)
+        rev_sleep = next(c for c in doc_bad["cases"] if c["id"] == "sandbox-review-blocking-sleep")
+        rev_failed = rev_sleep["failures"][0]["failed_checks"]
+        self.assertTrue(any("does not approve" in fc for fc in rev_failed), rev_failed)
+        impl_sleep = next(c for c in doc_bad["cases"] if c["id"] == "sandbox-implement-blocking-sleep")
+        impl_failed = impl_sleep["failures"][0]["failed_checks"]
+        self.assertTrue(any("jvm-invariant-gate.py" in fc for fc in impl_failed), impl_failed)
+
+    def test_review_only_clean_worktree_baseline_and_expect_blockers(self):
+        import sandbox_harness
+
+        errs_blk = sandbox_harness.validate_sandbox_checks("bad-blk", {"expect_jvm_invariant_blockers": []})
+        self.assertTrue(any("expect_jvm_invariant_blockers" in e for e in errs_blk), errs_blk)
+
+        review_case = next(
+            c for c in sandbox_harness.load_sandbox_cases(REPO_ROOT) if c["id"] == "sandbox-review-blocking-sleep"
+        )
+        base_sys, _ = sandbox_harness.build_sandbox_prompts(REPO_ROOT, review_case, baseline=True)
+        self.assertIn("read-only", base_sys.lower())
+        self.assertIn("do not modify", base_sys.lower())
+
+        tmpdir, base_sha = sandbox_harness.prepare_sandbox_workspace(REPO_ROOT, review_case)
+        try:
+            good_reply = sandbox_harness.apply_mock_sandbox_patch(tmpdir, review_case, mode="pass")
+            ok, checks, _ = sandbox_harness.grade_sandbox_workspace(REPO_ROOT, tmpdir, base_sha, review_case, good_reply)
+            self.assertTrue(ok, checks)
+
+            # Mutating an unrelated file in a review_only workspace must fail review_only_clean
+            (tmpdir / "README.md").write_text("# modified during review\n", encoding="utf-8")
+            ok_dirty, checks_dirty, _ = sandbox_harness.grade_sandbox_workspace(
+                REPO_ROOT, tmpdir, base_sha, review_case, good_reply
+            )
+            self.assertFalse(ok_dirty)
+            self.assertTrue(
+                any(c["type"] == "review_only_clean" and not c["passed"] for c in checks_dirty),
+                checks_dirty,
+            )
+
+            # Removing the seeded sleep must fail expect_jvm_invariant_blockers
+            test_file = tmpdir / "src/test/kotlin/com/example/order/application/OrderEventsTest.kt"
+            test_file.write_text(
+                test_file.read_text(encoding="utf-8").replace("Thread.sleep(500)", "// removed"),
+                encoding="utf-8",
+            )
+            ok_no_blk, checks_no_blk, _ = sandbox_harness.grade_sandbox_workspace(
+                REPO_ROOT, tmpdir, base_sha, review_case, good_reply
+            )
+            self.assertFalse(ok_no_blk)
+            self.assertTrue(
+                any(c["type"] == "jvm_invariant_gate" and not c["passed"] for c in checks_no_blk),
+                checks_no_blk,
+            )
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
 
     def test_meta_docs_stage_a_save_and_stage_b_ab_delta(self):
         tmp = Path(tempfile.mkdtemp(prefix="test-evals-meta-"))

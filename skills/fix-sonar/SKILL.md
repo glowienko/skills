@@ -34,7 +34,7 @@ Record every `key`, `rule`, `component:line`, and status before editing. In sour
 
 ## 4. Verify and report
 
-After any source edit, run the full build/test command once. Report every fetched key without re-fetching stale server state:
+After any source edit, run the full build/test command once; when `BUILD_TOOL != none`, also run `../jvm-gates/scripts/jvm-gates.sh --base HEAD` (or `--base $FIXED_POINT` if committed) so fixes stay gate-clean. Report every fetched key without re-fetching stale server state:
 
 ```markdown
 | Issue | Rule | Outcome | Evidence |

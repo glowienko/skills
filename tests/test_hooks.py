@@ -359,6 +359,47 @@ class PrePushHookTests(unittest.TestCase):
         self.assertIn("BLOCKER [pre-push]:", strict.stderr)
         self.assertIn("verify-drift:", strict.stderr)
 
+    def test_pre_push_catches_blocking_sleep_and_spring_props_blockers_even_when_tests_pass(self) -> None:
+        (self.repo / "pom.xml").write_text("<project/>", encoding="utf-8")
+        _git(self.repo, "add", "pom.xml")
+        _git(self.repo, "commit", "-m", "base pom")
+        base_sha = _git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        _git(self.repo, "update-ref", "refs/remotes/origin/main", base_sha)
+
+        test_kt = self.repo / "src" / "test" / "kotlin" / "SlowTest.kt"
+        test_kt.parent.mkdir(parents=True)
+        test_kt.write_text(
+            "class SlowTest {\n    @Test fun slow() { Thread.sleep(250); assertEquals(1, 1) }\n}\n",
+            encoding="utf-8",
+        )
+        app_yml = self.repo / "src" / "main" / "resources" / "application.yml"
+        app_yml.parent.mkdir(parents=True)
+        app_yml.write_text("spring:\n  jpa:\n    open-in-view: true\n", encoding="utf-8")
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "add sleep and open-in-view")
+
+        # Fresh passing JUnit report so test-proof passes and only invariant + spring-props fail
+        rpt_dir = self.repo / "target" / "surefire-reports"
+        rpt_dir.mkdir(parents=True)
+        (rpt_dir / "TEST-SlowTest.xml").write_text(
+            '<testsuite name="SlowTest" tests="1" failures="0" errors="0" skipped="0">'
+            '<testcase classname="SlowTest" name="slow"/></testsuite>\n',
+            encoding="utf-8",
+        )
+
+        warn = self._run_hook("git push origin feat")
+        self.assertEqual(warn.returncode, 0, warn.stderr)
+        msg = json.loads(warn.stdout)["systemMessage"]
+        self.assertIn("jvm-invariant:", msg)
+        self.assertIn("blocking-sleep", msg)
+        self.assertIn("spring-props:", msg)
+        self.assertIn("open-in-view-enabled", msg)
+
+        strict = self._run_hook("git push origin feat", extra_env={"GLOW_STRICT_PRE_PUSH": "1"})
+        self.assertEqual(strict.returncode, 2)
+        self.assertIn("blocking-sleep", strict.stderr)
+        self.assertIn("open-in-view-enabled", strict.stderr)
+
 
 class ReusableActionTests(unittest.TestCase):
     def test_action_yml_valid_and_runs_against_clean_jvm_repo(self) -> None:

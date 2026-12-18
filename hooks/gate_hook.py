@@ -11,9 +11,9 @@ scripts under `skills/jvm-gates/scripts/`:
     `spring-props-gate.py` on `application*.yml`/`.yaml`, `bootstrap*.yml`/`.yaml`,
     and `*.properties` files.
   - `pre-push`: detects non-benign `git push` invocations via `shlex`, then runs
-    `test-proof.py` (for JVM repos with JVM/build/config changes) and
-    `verify-drift.sh --all`. Warn-only by default; set `GLOW_STRICT_PRE_PUSH=1`
-    to enforce hard blocking.
+    `test-proof.py`, `jvm-invariant-gate.py`, and `spring-props-gate.py` (for JVM repos
+    with JVM/build/config changes) plus `verify-drift.sh --all`. Warn-only by default;
+    set `GLOW_STRICT_PRE_PUSH=1` to enforce hard blocking.
 """
 from __future__ import annotations
 
@@ -415,8 +415,8 @@ def _is_jvm_relevant_path(rel_path: str) -> bool:
     return False
 
 
-def _has_jvm_changes_to_push(repo_root: Path) -> bool:
-    """Return False only when we can prove the outgoing push has zero JVM/build/Spring changes."""
+def _jvm_push_context(repo_root: Path) -> tuple[bool, str | None]:
+    """Return (has_jvm_changes, base_sha_or_none) for outgoing commits."""
     for base_ref in ("@{u}", "origin/main", "origin/master"):
         mb = subprocess.run(
             ["git", "-C", str(repo_root), "merge-base", base_ref, "HEAD"],
@@ -435,9 +435,22 @@ def _has_jvm_changes_to_push(repo_root: Path) -> bool:
             if diff.returncode == 0:
                 changed = [ln.strip() for ln in diff.stdout.splitlines() if ln.strip()]
                 if not changed:
-                    return False
-                return any(_is_jvm_relevant_path(path) for path in changed)
-    return True
+                    return False, base_sha
+                return any(_is_jvm_relevant_path(path) for path in changed), base_sha
+    prev = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--verify", "HEAD~1"],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    fallback_base = prev.stdout.strip() if prev.returncode == 0 and prev.stdout.strip() else None
+    return True, fallback_base
+
+
+def _has_jvm_changes_to_push(repo_root: Path) -> bool:
+    """Return False only when we can prove the outgoing push has zero JVM/build/Spring changes."""
+    has_changes, _ = _jvm_push_context(repo_root)
+    return has_changes
 
 
 def _first_detail(proc: subprocess.CompletedProcess[str], prefix: str) -> str:
@@ -529,8 +542,12 @@ def _handle_pre_push(payload: dict[str, Any], fmt: str) -> int:
             continue
         checked_repos.add(repo_root)
 
+        push_base: str | None = None
         try:
-            has_jvm = _is_jvm_project(repo_root) and _has_jvm_changes_to_push(repo_root)
+            if _is_jvm_project(repo_root):
+                has_jvm, push_base = _jvm_push_context(repo_root)
+            else:
+                has_jvm = False
         except subprocess.TimeoutExpired:
             failures.append("git diff check timed out")
             has_jvm = False
@@ -552,6 +569,27 @@ def _handle_pre_push(payload: dict[str, Any], fmt: str) -> int:
                         failures.append(f"test-proof: {_first_detail(tp, 'TESTS:')}")
                 except subprocess.TimeoutExpired:
                     failures.append(f"test-proof: timed out after {timeout_s:g}s")
+
+            if push_base:
+                for label, script_name in (
+                    ("jvm-invariant", "jvm-invariant-gate.py"),
+                    ("spring-props", "spring-props-gate.py"),
+                ):
+                    gate_script = scripts_dir / script_name
+                    if not gate_script.is_file():
+                        continue
+                    try:
+                        gp = subprocess.run(
+                            [sys.executable, str(gate_script), "--base", push_base],
+                            cwd=str(repo_root),
+                            capture_output=True,
+                            text=True,
+                            timeout=timeout_s,
+                        )
+                        if gp.returncode != 0:
+                            failures.append(f"{label}: {_first_blocker_line(gp)}")
+                    except subprocess.TimeoutExpired:
+                        failures.append(f"{label}: timed out after {timeout_s:g}s")
 
         verify_drift_script = scripts_dir / "verify-drift.sh"
         if not verify_drift_script.is_file():

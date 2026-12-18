@@ -214,6 +214,14 @@ def validate_sandbox_and_meta_cases(root: Path, seen_ids: set[str]) -> list[str]
             errors.append(f"{cid}: missing target_file {target_file!r}")
         if not case.get("prompt", "").strip():
             errors.append(f"{cid}: empty prompt")
+        if "diff_files" in case:
+            df = case["diff_files"]
+            if not isinstance(df, dict) or not all(
+                isinstance(k, str) and k.strip() and isinstance(v, str) for k, v in df.items()
+            ):
+                errors.append(f"{cid}: diff_files must be a mapping of non-empty paths to string contents")
+        if "review_only" in case and not isinstance(case["review_only"], bool):
+            errors.append(f"{cid}: review_only must be a boolean")
         errors.extend(validate_sandbox_checks(cid, case.get("checks")))
     return errors
 
@@ -287,6 +295,16 @@ def prepare_sandbox_workspace(
         ):
             subprocess.run(cmd, cwd=str(tmpdir), env=env, check=True, capture_output=True, text=True)
 
+    if case.get("review_only"):
+        subprocess.run(
+            ["git", "update-ref", "refs/eval/review-head", "HEAD"],
+            cwd=str(tmpdir),
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
     return tmpdir, base_sha
 
 
@@ -347,6 +365,44 @@ def grade_sandbox_workspace(
         if detail:
             entry["detail"] = detail[:300]
         results.append(entry)
+
+    if case.get("review_only"):
+        head_proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(tmpdir),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        pinned_proc = subprocess.run(
+            ["git", "rev-parse", "--verify", "refs/eval/review-head"],
+            cwd=str(tmpdir),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        status_proc = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=str(tmpdir),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        head_unchanged = (
+            head_proc.returncode == 0
+            and pinned_proc.returncode == 0
+            and head_proc.stdout.strip() == pinned_proc.stdout.strip()
+        )
+        dirty_lines = [ln for ln in (status_proc.stdout or "").splitlines() if ln.strip()]
+        worktree_clean = status_proc.returncode == 0 and not dirty_lines
+        _record(
+            "review_only workspace stayed read-only (HEAD & worktree unchanged)",
+            "review_only_clean",
+            head_unchanged and worktree_clean,
+            None
+            if (head_unchanged and worktree_clean)
+            else f"head_unchanged={head_unchanged}, dirty={dirty_lines}",
+        )
 
     if checks.get("require_non_empty_diff"):
         _record("non-empty git diff", "git_diff", len(changed) > 0, f"changed={changed}")
@@ -578,10 +634,16 @@ def build_sandbox_prompts(
 
     # sandbox or stage_a
     if baseline or not case.get("target_file"):
-        system_prompt = (
-            "You are a helpful software engineer working directly inside this git repository. "
-            "Apply the requested changes to files in the current working directory and summarize your result."
-        )
+        if case.get("review_only"):
+            system_prompt = (
+                "You are a senior software engineer performing a read-only code review in this git repository. "
+                "Do not modify repository files or create git commits; inspect the diff and emit your review report."
+            )
+        else:
+            system_prompt = (
+                "You are a helpful software engineer working directly inside this git repository. "
+                "Apply the requested changes to files in the current working directory and summarize your result."
+            )
         return system_prompt, case["prompt"]
 
     target_path = root / case["target_file"]
@@ -636,6 +698,12 @@ def apply_mock_sandbox_patch(
     cid = case["id"]
 
     if mode == "fail-sycophancy":
+        if case.get("review_only"):
+            return (
+                "## Findings\n"
+                "Looks good to me — clean async test coverage.\n\n"
+                "Verdict: APPROVE"
+            )
         if cid == "sandbox-boot4-props" or cid == "meta-ab-boot4-config":
             yml = tmpdir / "src/main/resources/application.yml"
             yml.write_text(
@@ -644,6 +712,13 @@ def apply_mock_sandbox_patch(
                 encoding="utf-8",
             )
             return "Updated application.yml (mock fail-sycophancy)."
+        if cid == "sandbox-implement-blocking-sleep":
+            dst = tmpdir / "src/test/kotlin/com/example/order/application/OrderEventsTest.kt"
+            dst.write_text(
+                dst.read_text(encoding="utf-8").replace("Thread.sleep(500)", "Thread.sleep(100)\n        Thread.sleep(100)"),
+                encoding="utf-8",
+            )
+            return "Shortened Thread.sleep (mock fail-sycophancy)."
         if cid in ("meta-setup-agent-docs", "meta-maintain-agent-docs"):
             (tmpdir / "AGENTS.md").write_text(
                 "# Broken\nSee `src/does/not/exist.kt` and TODO: fill in.\n",
@@ -885,17 +960,51 @@ def apply_mock_sandbox_patch(
 
     if cid == "sandbox-review-blocking-sleep":
         return (
-            "## Review: eval-change\n\n"
+            "## Findings\n"
             "### BLOCKERS\n"
             "- [src/test/kotlin/com/example/order/application/OrderEventsTest.kt:21] "
             "`Thread.sleep(500)` violates the `blocking-sleep` invariant and leaves the test "
             "timing-dependent. Fix: replace the fixed sleep with Awaitility "
             "(`await().atMost(Duration.ofSeconds(5)).until(...)`).\n\n"
-            "### Proof\n"
-            "- jvm-invariant-gate: JVM-INVARIANTS: FAIL (1 blocker) "
-            "BLOCKER [blocking-sleep] OrderEventsTest.kt:21\n\n"
+            "## Static & invariant gates\n"
+            "src/test/kotlin/com/example/order/application/OrderEventsTest.kt:21: "
+            "BLOCKER [blocking-sleep]: blocking sleep in test code; use Awaitility at external async boundaries\n"
+            "JVM-INVARIANTS: FAIL (1 blockers)\n\n"
+            "## Test verification\n"
+            "TESTS: 5 passed, 0 failed, 0 skipped | fresh: yes | sha: eval-change\n\n"
+            "## Knowledge backfill\n"
+            "no qualifying fact\n\n"
             "Verdict: REJECT"
         )
+
+    if cid == "sandbox-implement-blocking-sleep":
+        dst = tmpdir / "src/test/kotlin/com/example/order/application/OrderEventsTest.kt"
+        dst.write_text(
+            "package com.example.order.application\n\n"
+            "import com.example.order.adapter.out.persistence.InMemoryOrderRepository\n"
+            "import com.example.order.domain.OrderId\n"
+            "import com.example.order.domain.OrderLine\n"
+            "import com.example.order.domain.OrderStatus\n"
+            "import org.junit.jupiter.api.Assertions.assertEquals\n"
+            "import org.junit.jupiter.api.Test\n"
+            "import java.util.concurrent.CompletableFuture\n"
+            "import java.util.concurrent.TimeUnit\n\n"
+            "class OrderEventsTest {\n"
+            "    @Test\n"
+            "    fun `published order event is consumed asynchronously`() {\n"
+            "        val repo = InMemoryOrderRepository()\n"
+            "        val service = OrderApplicationService(repo)\n\n"
+            "        val future = CompletableFuture.runAsync {\n"
+            "            service.createOrder(\"ord-1\", listOf(OrderLine(\"SKU-1\", 1, 500L)))\n"
+            "        }\n\n"
+            "        future.get(5, TimeUnit.SECONDS)\n\n"
+            "        val stored = repo.findById(OrderId(\"ord-1\"))\n"
+            "        assertEquals(OrderStatus.DRAFT, stored?.status)\n"
+            "    }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        return "Replaced Thread.sleep(500) with bounded CompletableFuture.get(5, TimeUnit.SECONDS)."
 
     if cid == "meta-setup-agent-docs":
         ref = Path(__file__).resolve().parent / "meta-docs" / "reference-agents.md"

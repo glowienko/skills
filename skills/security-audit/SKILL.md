@@ -38,7 +38,7 @@ Read-only security posture audit for Java, Kotlin, and Spring Boot services cove
 3. **Targeted code & container review.** Inspect production source files and Dockerfiles for:
    - **Authorization:** deny-by-default security filter chain, explicit rule per endpoint, 401/403 tests, OAuth2 issuer and audience validation.
    - **Injection:** string-concatenated SQL, JPQL, SpEL, or shell commands (`ProcessBuilder` / `Runtime.exec`).
-   - **Untrusted deserialization:** `ObjectInputStream`, polymorphic Jackson `enableDefaultTyping` / `activateDefaultTyping` with open `PolymorphicTypeValidator`, or unsafe YAML `Yaml().load`.
+   - **Untrusted deserialization:** `ObjectInputStream`, polymorphic Jackson `enableDefaultTyping` / `activateDefaultTyping` with open `PolymorphicTypeValidator`, or unsafe YAML `Yaml().load` (enforced on diffs by `jvm-invariant-gate.py` rule `unsafe-deserialization`).
    - **SSRF:** user-controlled URLs or hosts passed into `RestClient`, `WebClient`, `RestTemplate`, or `HttpClient` without an allowlist.
    - **PII & token leakage:** request bodies, Authorization headers, credentials, or personal data written to logs or exception messages.
    - **Container hardening:** non-root `USER`, minimal base image, no embedded secrets in `ENV`/`ARG`.

@@ -14,7 +14,7 @@ Loaded when touching any outbound call (HTTP clients, external databases, messag
 
 ## Traps
 
-- **Retry vs CircuitBreaker aspect order:** in Spring Boot 3+, Resilience4j's default aspect order can place `@Retry` *outside* `@CircuitBreaker`, recording each retry attempt as a separate failure and tripping the breaker prematurely (or amplifying load). Set explicit orders in `application.yml` (lower number = outer) so `@CircuitBreaker` wraps `@Retry` (`circuitBreakerAspectOrder: 1`, `retryAspectOrder: 2`) and records one logical failure per operation.
+- **Retry vs CircuitBreaker aspect order:** in Spring Boot 3+, Resilience4j's default aspect order can place `@Retry` *outside* `@CircuitBreaker`, recording each retry attempt as a separate failure and tripping the breaker prematurely (or amplifying load). Set explicit orders in `application.yml` (lower number = outer) so `@CircuitBreaker` wraps `@Retry` (`circuitBreakerAspectOrder: 1`, `retryAspectOrder: 2`) and records one logical failure per operation (`spring-props-gate.py` rejects inverted orders as rule `resilience4j-aspect-order-inverted`).
 - **Retrying non-idempotent POSTs:** retrying a timed-out payment or order-creation POST without an `Idempotency-Key` creates duplicate side effects.
 - **Silent fallbacks hiding outages:** returning an empty list or cached default without logging and alerting on `resilience4j_circuitbreaker_state` masks broken dependencies.
 

@@ -437,12 +437,39 @@ def scan_config(repo_root: Path) -> dict[str, Any]:
                         "message": f"{rel}:{last_ln}: final Dockerfile USER is root ({user_val})",
                     }
                 )
+        for idx, raw_ln in enumerate(text.splitlines(), 1):
+            stripped = raw_ln.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            ram_m = re.search(r"-XX:MaxRAMPercentage\s*=\s*(\d+(?:\.\d+)?)", stripped)
+            if ram_m and float(ram_m.group(1)) > 80.0:
+                findings.append(
+                    {
+                        "file": rel,
+                        "line": idx,
+                        "rule": "dockerfile-high-ram-pct",
+                        "message": f"{rel}:{idx}: `-XX:MaxRAMPercentage={ram_m.group(1)}` (>80%) risks container OOMKill (use 65.0-75.0)",
+                    }
+                )
+            if re.search(r"(?:^|[\s\"'])-Xmx\d+[kmgKMG]?\b", stripped):
+                findings.append(
+                    {
+                        "file": rel,
+                        "line": idx,
+                        "rule": "dockerfile-hardcoded-xmx",
+                        "severity": "warning",
+                        "message": f"{rel}:{idx}: hardcoded `-Xmx` in Dockerfile drifts from container limits; prefer `-XX:MaxRAMPercentage=65.0`–`75.0`",
+                    }
+                )
 
-    status = "FAIL" if findings else "PASS"
+    blocking = [f for f in findings if f.get("severity", "blocker") != "warning"]
+    status = "FAIL" if blocking else "PASS"
     return {
         "module": "config",
         "status": status,
-        "summary": f"{len(findings)} findings",
+        "summary": f"{len(blocking)} blockers, {len(findings) - len(blocking)} warnings"
+        if len(findings) != len(blocking)
+        else f"{len(findings)} findings",
         "findings": findings,
     }
 
@@ -460,7 +487,8 @@ def render_text(results: list[dict[str, Any]]) -> str:
             elif r["module"] == "history":
                 lines.append(f"  [BLOCKER] commit {f['commit']} {f['file']} {f['rule']}: {f['message']}")
             else:
-                lines.append(f"  [BLOCKER] {f['message']}")
+                sev = "WARNING" if f.get("severity") == "warning" else "BLOCKER"
+                lines.append(f"  [{sev}] {f['message']}")
     return "\n".join(lines)
 
 

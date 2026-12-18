@@ -24,17 +24,25 @@ via multiset diffing, matching static-gate.py):
  16. http-client-no-timeout        RestClient/WebClient/RestTemplate built without timeout configuration
  17. scheduled-without-lock        @Scheduled when Helm replicaCount > 1 without @SchedulerLock / db-scheduler
  18. kotlin-missing-allopen / kotlin-missing-jpa  Kotlin proxy/JPA annotations without compiler plugin
- 19. blocking-sleep               Thread.sleep(...) / TimeUnit.<UNIT>.sleep(...) in any JVM source set
+ 19. blocking-sleep               Thread.sleep(...) / TimeUnit.<UNIT>.sleep(...) / LockSupport.park* in any JVM source set
  20. missing-request-validation   @RequestBody/@ModelAttribute/@RequestPart request model without @Valid
  21. permit-all-default           anyRequest()/wildcard requestMatchers permitAll/anonymous in Spring Security config
  22. mixed-resilience-stack       Resilience4j and Spring Retry/@EnableResilientMethods mixed in a file or across changed files
+ 23. catch-swallows-cancellation  catch (Exception/Throwable) inside Kotlin suspend fun without CancellationException rethrow
+ 24. unsafe-deserialization       ObjectInputStream, Jackson default typing, or unsafe SnakeYAML load in prod code
+ 25. network-io-in-transaction    Direct broker/HTTP client call inside a @Transactional method body
 
 Diff-scoped WARNINGs (never fail the gate by themselves):
- 23. dirties-context-in-test       New @DirtiesContext in src/test/
- 24. redundant-constructor-autowired  @Autowired on constructor parameter
- 25. domain-time-source          Domain code calls the wall clock directly
- 26. unbounded-findall           Production code calls findAll() without bounds
- 27. resttemplate-usage          Production code uses maintenance-mode RestTemplate
+ 26. dirties-context-in-test       New @DirtiesContext in src/test/
+ 27. redundant-constructor-autowired  @Autowired on constructor parameter
+ 28. domain-time-source          Domain code calls the wall clock directly
+ 29. unbounded-findall           Production code calls findAll() without bounds
+ 30. resttemplate-usage          Production code uses maintenance-mode RestTemplate
+ 31. jpa-implicit-eager          @ManyToOne/@OneToOne without explicit FetchType.LAZY
+ 32. exception-message-in-handler  Broad @ExceptionHandler leaks raw exception message in response
+ 33. high-cardinality-metric-tag Unbounded ID/URI/exception message used in Micrometer metric tag
+ 34. non-static-testcontainer    @Container field is not static / in companion object under @Testcontainers
+ 35. lock-unsafe-ddl             New SQL migration runs non-CONCURRENTLY index or locking SET NOT NULL on existing table
 
 Exit codes:
   0  PASS (0 new blockers; warnings may be present)
@@ -135,6 +143,63 @@ TIME_UNIT_BARE_SLEEP_RE = re.compile(
     r"(?<![\w.])(?:NANOSECONDS|MICROSECONDS|MILLISECONDS|SECONDS|MINUTES|HOURS|DAYS)"
     r"\s*\.\s*sleep\s*\("
 )
+THREAD_SLEEP_STATIC_IMPORT_RE = re.compile(
+    r"^\s*import\s+(?:static\s+)?java\s*\.\s*lang\s*\.\s*Thread\s*\.\s*(?:sleep|\*)",
+    re.MULTILINE,
+)
+BARE_SLEEP_CALL_RE = re.compile(r"(?<![\w.])\bsleep\s*\(")
+LOCK_SUPPORT_PARK_RE = re.compile(
+    r"(?:\bjava\s*\.\s*util\s*\.\s*concurrent\s*\.\s*locks\s*\.\s*)?\bLockSupport\s*\.\s*park(?:Nanos|Until)\s*\("
+)
+CATCH_BROAD_KT_RE = re.compile(
+    r"\bcatch\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s*:\s*(?:kotlin\s*\.\s*|java\s*\.\s*lang\s*\.\s*)?(?:Exception|Throwable)\s*\)\s*\{"
+)
+OBJECT_INPUT_STREAM_RE = re.compile(r"\b(?:java\s*\.\s*io\s*\.\s*)?ObjectInputStream\s*\(")
+JACKSON_DEFAULT_TYPING_RE = re.compile(
+    r"\.\s*enableDefaultTyping(?:AsProperty)?\s*\(|\bLaissezFaireSubTypeValidator\b"
+)
+SNAKEYAML_UNSAFE_RE = re.compile(r"\bYaml\s*\(\s*\)\s*\.\s*load(?:All|As)?\s*\(")
+TX_NETWORK_IO_RE = re.compile(
+    r"\b[A-Za-z0-9_]*(?:[Kk]afkaTemplate|[Rr]abbitTemplate|[Jj]msTemplate)\s*\.\s*(?:send|convertAndSend)\s*\("
+    r"|\b[A-Za-z0-9_]*(?:[Rr]estClient|[Ww]ebClient|[Rr]estTemplate)\s*\.\s*"
+    r"(?:get|post|put|patch|delete|head|options|method|exchange|"
+    r"getForObject|getForEntity|postForObject|postForEntity)\s*\("
+)
+JPA_ENTITY_TYPE_RE = re.compile(r"@(?:Entity|Embeddable|MappedSuperclass)\b")
+JPA_TO_ONE_RE = re.compile(r"@(?:jakarta\s*\.\s*persistence\s*\.\s*)?(?:ManyToOne|OneToOne)\b")
+FETCH_LAZY_RE = re.compile(r"\bFetchType\s*\.\s*LAZY\b")
+CONTROLLER_ADVICE_RE = re.compile(r"@(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:RestControllerAdvice|ControllerAdvice)\b")
+EXCEPTION_HANDLER_RE = re.compile(r"@(?:[A-Za-z_][A-Za-z0-9_]*\.)*ExceptionHandler\b")
+BROAD_EXCEPTION_TYPE_RE = re.compile(r"\b(?:Exception|Throwable|RuntimeException)\b")
+EXCEPTION_MSG_ACCESS_RE = re.compile(
+    r"\b[A-Za-z_][A-Za-z0-9_]*\s*\.\s*(?:getMessage\s*\(\s*\)|message\b)"
+)
+ERROR_RESPONSE_HINT_RE = re.compile(r"\b(?:ProblemDetail|ResponseEntity|Map\s*\.\s*of|mapOf)\b")
+METRIC_TAG_CALL_RE = re.compile(
+    r"(?:\b[A-Za-z0-9_]*[Mm]eterRegistry\s*\.\s*(?:counter|timer|summary|gauge)|\bTags\s*\.\s*of|\.\s*lowCardinalityKeyValue)\s*\("
+)
+HIGH_CARDINALITY_TAG_KEY_RE = re.compile(
+    r"""["'](?:user[_.]?id|order[_.]?id|customer[_.]?id|trace[_.]?id|request[_.]?id|account[_.]?id|email|ssn)["']""",
+    re.IGNORECASE,
+)
+HIGH_CARDINALITY_EXPR_RE = re.compile(
+    r"\.\s*(?:getRequestURI\s*\(\s*\)|requestURI\b|getMessage\s*\(\s*\))"
+)
+TESTCONTAINERS_ANNO_RE = re.compile(r"@(?:[A-Za-z_][A-Za-z0-9_]*\.)*Testcontainers\b")
+CONTAINER_ANNO_RE = re.compile(r"@(?:[A-Za-z_][A-Za-z0-9_]*\.)*Container\b")
+COMPANION_OBJECT_RE = re.compile(r"\bcompanion\s+object\b[^{]*\{")
+SQL_CREATE_TABLE_RE = re.compile(
+    r"\bCREATE\s+(?:TEMP(?:ORARY)?\s+|UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:[\w\"`]+\.)?([\w\"`]+)",
+    re.IGNORECASE,
+)
+SQL_CREATE_INDEX_UNSAFE_RE = re.compile(
+    r"\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?!CONCURRENTLY\b)(?:IF\s+NOT\s+EXISTS\s+)?[\w\"`]+\s+ON\s+(?:ONLY\s+)?(?:[\w\"`]+\.)?([\w\"`]+)",
+    re.IGNORECASE,
+)
+SQL_SET_NOT_NULL_RE = re.compile(
+    r"\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:[\w\"`]+\.)?([\w\"`]+)\s+ALTER\s+(?:COLUMN\s+)?[\w\"`]+\s+SET\s+NOT\s+NULL\b",
+    re.IGNORECASE,
+)
 CONTROLLER_ANNOTATION_RE = re.compile(r"@(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:RestController|Controller)\b")
 REQUEST_BODY_OR_MODEL_ATTRIBUTE_RE = re.compile(
     r"@(?:org\.springframework\.web\.bind\.annotation\.)?(?:RequestBody|ModelAttribute|RequestPart)\b"
@@ -211,6 +276,11 @@ WARNING_RULES = {
     "domain-time-source",
     "unbounded-findall",
     "resttemplate-usage",
+    "jpa-implicit-eager",
+    "exception-message-in-handler",
+    "high-cardinality-metric-tag",
+    "non-static-testcontainer",
+    "lock-unsafe-ddl",
 }
 NEW_DECL_LINE_RE = re.compile(
     r"(?:(?:public|private|protected|internal|override|open|final|abstract|sealed|data|value|inline|suspend|companion)\s+)*"
@@ -408,8 +478,58 @@ def _kotlin_statement_span(code: str, start: int, limit: int) -> tuple[int, int]
     return start, pos
 
 
+def _preceding_catch_handles_cancellation(code: str, catch_pos: int, limit_start: int) -> bool:
+    """Return True if an earlier catch clause on the same try block handles CancellationException."""
+    pos = catch_pos
+    while pos > limit_start:
+        i = pos - 1
+        while i >= limit_start and code[i].isspace():
+            i -= 1
+        if i < limit_start or code[i] != "}":
+            return False
+        depth = 1
+        i -= 1
+        while i >= limit_start and depth > 0:
+            if code[i] == "}":
+                depth += 1
+            elif code[i] == "{":
+                depth -= 1
+            i -= 1
+        if depth != 0:
+            return False
+        # i now points just before '{'; expect ') ... catch'
+        while i >= limit_start and code[i].isspace():
+            i -= 1
+        if i < limit_start or code[i] != ")":
+            return False
+        close_paren = i
+        p_depth = 1
+        i -= 1
+        while i >= limit_start and p_depth > 0:
+            if code[i] == ")":
+                p_depth += 1
+            elif code[i] == "(":
+                p_depth -= 1
+            i -= 1
+        if p_depth != 0:
+            return False
+        open_paren = i + 1
+        j = i
+        while j >= limit_start and code[j].isspace():
+            j -= 1
+        kw_start = j - 4
+        if kw_start < limit_start or code[kw_start : j + 1] != "catch":
+            return False
+        if kw_start > limit_start and (code[kw_start - 1].isalnum() or code[kw_start - 1] == "_"):
+            return False
+        if CANCELLATION_RETHROW_RE.search(code, open_paren, close_paren + 1):
+            return True
+        pos = kw_start
+    return False
+
+
 def scan_kotlin_coroutines(content: str) -> list[tuple[int, str, str]]:
-    """Scan non-test Kotlin source for GlobalScope, runBlocking inside suspend fun, and cancelling runCatching."""
+    """Scan non-test Kotlin source for GlobalScope, runBlocking, runCatching, and broad catch in suspend fun."""
     code = strip_comments_and_strings(content, is_kt=True)
     out: list[tuple[int, str, str]] = []
 
@@ -425,6 +545,7 @@ def scan_kotlin_coroutines(content: str) -> list[tuple[int, str, str]]:
 
     seen_rb: set[int] = set()
     seen_rc: set[int] = set()
+    seen_catch: set[int] = set()
     for fm in SUSPEND_FUN_RE.finditer(code):
         span = _find_suspend_body_span(code, fm.end())
         if span is None:
@@ -459,6 +580,28 @@ def scan_kotlin_coroutines(content: str) -> list[tuple[int, str, str]]:
                     "run-catching-in-suspend",
                     "runCatching inside a suspend function swallows CancellationException and breaks structured "
                     "cancellation; use try/catch and rethrow CancellationException (or close with .getOrThrow())",
+                )
+            )
+
+        for cm in CATCH_BROAD_KT_RE.finditer(code, body_start, body_end):
+            if cm.start() in seen_catch:
+                continue
+            seen_catch.add(cm.start())
+            c_span = _extract_brace_block(code, cm.end() - 1)
+            if c_span is None:
+                continue
+            c_start, c_end = c_span
+            if CANCELLATION_RETHROW_RE.search(code, c_start, c_end):
+                continue
+            if _preceding_catch_handles_cancellation(code, cm.start(), body_start):
+                continue
+            lineno = code.count("\n", 0, cm.start()) + 1
+            out.append(
+                (
+                    lineno,
+                    "catch-swallows-cancellation",
+                    "catching Exception/Throwable inside a suspend function swallows CancellationException; "
+                    "catch and rethrow CancellationException first",
                 )
             )
 
@@ -1090,6 +1233,297 @@ def scan_domain_time_source(code: str) -> list[tuple[int, str, str]]:
     return out
 
 
+def _line_start_offsets(code: str) -> list[int]:
+    offsets = [0]
+    for idx, ch in enumerate(code):
+        if ch == "\n":
+            offsets.append(idx + 1)
+    return offsets
+
+
+def _method_body_span_from_offset(code: str, start_offset: int, *, is_kt: bool) -> tuple[int, int] | None:
+    """Locate the body span ({ ... } or Kotlin '= ...') of a method declaration starting at start_offset."""
+    n = len(code)
+    pos = start_offset
+    paren_depth = 0
+    seen_paren = False
+    while pos < n:
+        ch = code[pos]
+        if ch == "(":
+            paren_depth += 1
+            seen_paren = True
+        elif ch == ")":
+            paren_depth -= 1
+            if seen_paren and paren_depth == 0:
+                pos += 1
+                break
+        elif not seen_paren and ch in "{};":
+            return None
+        pos += 1
+    else:
+        return None
+
+    while pos < n:
+        ch = code[pos]
+        if ch == "{":
+            return _extract_brace_block(code, pos)
+        if is_kt and ch == "=":
+            return _kotlin_statement_span(code, pos + 1, n)
+        if ch in "};":
+            return None
+        pos += 1
+    return None
+
+
+def scan_unsafe_deserialization(code: str) -> list[tuple[int, str, str]]:
+    """Flag ObjectInputStream, Jackson default typing, and unsafe SnakeYAML load in production code."""
+    out: list[tuple[int, str, str]] = []
+    checks = (
+        (OBJECT_INPUT_STREAM_RE, "`ObjectInputStream` performs unsafe Java deserialization; use JSON/Protobuf with an explicit DTO"),
+        (JACKSON_DEFAULT_TYPING_RE, "Jackson default typing (`enableDefaultTyping` / `LaissezFaireSubTypeValidator`) enables polymorphic RCE; use explicit `@JsonSubTypes` or a restricted `PolymorphicTypeValidator`"),
+        (SNAKEYAML_UNSAFE_RE, "SnakeYAML `new Yaml().load(...)` instantiates arbitrary classes; pass `SafeConstructor` / `LoaderOptions`"),
+    )
+    for pattern, msg in checks:
+        for match in pattern.finditer(code):
+            lineno = code.count("\n", 0, match.start()) + 1
+            out.append((lineno, "unsafe-deserialization", msg))
+    return out
+
+
+def scan_network_io_in_transaction(code: str, *, is_kt: bool) -> list[tuple[int, str, str]]:
+    """Flag direct broker or HTTP client calls inside a method-level @Transactional body."""
+    lines = code.splitlines()
+    offsets = _line_start_offsets(code)
+    out: list[tuple[int, str, str]] = []
+    seen_hits: set[int] = set()
+
+    for i, raw in enumerate(lines):
+        if not TRANSACTIONAL_RE.search(raw):
+            continue
+        stripped = raw.strip()
+        same_line_decl = strip_leading_annotations(stripped)
+        target_line = (i, same_line_decl) if same_line_decl else next_declaration_line(lines, i)
+        if target_line is None:
+            continue
+        t_idx, t_decl = target_line
+        if re.search(r"\b(?:class|interface|object|record|enum)\b", t_decl):
+            continue
+        if is_kt and not re.search(r"\bfun\b", t_decl):
+            continue
+        decl_offset = offsets[t_idx] if t_idx < len(offsets) else len(code)
+        span = _method_body_span_from_offset(code, decl_offset, is_kt=is_kt)
+        if span is None:
+            continue
+        b_start, b_end = span
+        for m in TX_NETWORK_IO_RE.finditer(code, b_start, b_end):
+            if m.start() in seen_hits:
+                continue
+            seen_hits.add(m.start())
+            lineno = code.count("\n", 0, m.start()) + 1
+            out.append(
+                (
+                    lineno,
+                    "network-io-in-transaction",
+                    "direct broker/HTTP network I/O inside `@Transactional` pins the DB connection and risks dual-write loss; "
+                    "use an outbox or perform remote calls outside the transaction",
+                )
+            )
+    return out
+
+
+def scan_jpa_implicit_eager(code: str) -> list[tuple[int, str, str]]:
+    """Warn on @ManyToOne/@OneToOne without explicit FetchType.LAZY (JPA defaults both to EAGER)."""
+    if not JPA_ENTITY_TYPE_RE.search(code):
+        return []
+    out: list[tuple[int, str, str]] = []
+    for match in JPA_TO_ONE_RE.finditer(code):
+        pos = match.end()
+        while pos < len(code) and code[pos].isspace():
+            pos += 1
+        is_lazy = False
+        if pos < len(code) and code[pos] == "(":
+            close_pos = _find_closing_paren(code, pos)
+            if close_pos is not None and FETCH_LAZY_RE.search(code, pos, close_pos + 1):
+                is_lazy = True
+        if not is_lazy:
+            lineno = code.count("\n", 0, match.start()) + 1
+            out.append(
+                (
+                    lineno,
+                    "jpa-implicit-eager",
+                    "`@ManyToOne`/`@OneToOne` defaults to `FetchType.EAGER`; declare `fetch = FetchType.LAZY` explicitly",
+                )
+            )
+    return out
+
+
+def scan_exception_message_in_handler(code: str, *, is_kt: bool) -> list[tuple[int, str, str]]:
+    """Warn when a broad @ExceptionHandler returns raw exception message text in the HTTP error body."""
+    if not CONTROLLER_ADVICE_RE.search(code):
+        return []
+    lines = code.splitlines()
+    offsets = _line_start_offsets(code)
+    out: list[tuple[int, str, str]] = []
+    seen: set[int] = set()
+
+    for i, raw in enumerate(lines):
+        if not EXCEPTION_HANDLER_RE.search(raw):
+            continue
+        stripped = raw.strip()
+        same_line_decl = strip_leading_annotations(stripped)
+        target_line = (i, same_line_decl) if same_line_decl else next_declaration_line(lines, i)
+        if target_line is None:
+            continue
+        t_idx, t_decl = target_line
+        header = raw + "\n" + t_decl
+        if not BROAD_EXCEPTION_TYPE_RE.search(header):
+            continue
+        decl_offset = offsets[t_idx] if t_idx < len(offsets) else len(code)
+        span = _method_body_span_from_offset(code, decl_offset, is_kt=is_kt)
+        if span is None:
+            continue
+        b_start, b_end = span
+        body = code[b_start:b_end]
+        if not ERROR_RESPONSE_HINT_RE.search(body):
+            continue
+        for m in EXCEPTION_MSG_ACCESS_RE.finditer(code, b_start, b_end):
+            if m.start() in seen:
+                continue
+            seen.add(m.start())
+            lineno = code.count("\n", 0, m.start()) + 1
+            out.append(
+                (
+                    lineno,
+                    "exception-message-in-handler",
+                    "broad `@ExceptionHandler` exposes raw exception message in HTTP response; return a controlled message and log details server-side",
+                )
+            )
+    return out
+
+
+def scan_high_cardinality_metric_tags(cleaned: str) -> list[tuple[int, str, str]]:
+    """Warn when Micrometer metric calls receive obvious unbounded ID/URI/exception tags."""
+    out: list[tuple[int, str, str]] = []
+    for match in METRIC_TAG_CALL_RE.finditer(cleaned):
+        open_pos = match.end() - 1
+        close_pos = _find_closing_paren(cleaned, open_pos)
+        if close_pos is None:
+            continue
+        args = cleaned[open_pos + 1 : close_pos]
+        if HIGH_CARDINALITY_TAG_KEY_RE.search(args) or HIGH_CARDINALITY_EXPR_RE.search(args):
+            lineno = cleaned.count("\n", 0, match.start()) + 1
+            out.append(
+                (
+                    lineno,
+                    "high-cardinality-metric-tag",
+                    "unbounded metric tag cardinality (ID, raw URI, or exception message) risks Prometheus/memory exhaustion; "
+                    "keep high-cardinality values on traces (`highCardinalityKeyValue`) or logs",
+                )
+            )
+    return out
+
+
+def scan_non_static_testcontainers(code: str, *, is_kt: bool) -> list[tuple[int, str, str]]:
+    """Warn when @Container under @Testcontainers is non-static (recreates container per test)."""
+    if not TESTCONTAINERS_ANNO_RE.search(code):
+        return []
+    out: list[tuple[int, str, str]] = []
+    if is_kt:
+        companion_spans: list[tuple[int, int]] = []
+        for cm in COMPANION_OBJECT_RE.finditer(code):
+            span = _extract_brace_block(code, cm.end() - 1)
+            if span is not None:
+                companion_spans.append(span)
+        for m in CONTAINER_ANNO_RE.finditer(code):
+            in_companion = any(s <= m.start() <= e for s, e in companion_spans)
+            if not in_companion:
+                lineno = code.count("\n", 0, m.start()) + 1
+                out.append(
+                    (
+                        lineno,
+                        "non-static-testcontainer",
+                        "`@Container` outside `companion object` restarts the container for every test; share it inside `companion object`",
+                    )
+                )
+        return out
+
+    lines = code.splitlines()
+    for i, raw in enumerate(lines):
+        if not CONTAINER_ANNO_RE.search(raw):
+            continue
+        stripped = raw.strip()
+        same_line_decl = strip_leading_annotations(stripped)
+        target_line = (i, same_line_decl) if same_line_decl else next_declaration_line(lines, i)
+        if target_line is None:
+            continue
+        t_idx, t_decl = target_line
+        if not re.search(r"\bstatic\b", t_decl):
+            out.append(
+                (
+                    t_idx + 1,
+                    "non-static-testcontainer",
+                    "non-`static` `@Container` restarts the container for every test method; make the container `static`",
+                )
+            )
+    return out
+
+
+def _strip_sql_comments(sql: str) -> str:
+    no_block = re.sub(r"/\*.*?\*/", lambda m: _blank_non_newlines(m.group(0)), sql, flags=re.DOTALL)
+    return re.sub(r"--[^\n]*", lambda m: " " * len(m.group(0)), no_block)
+
+
+def _check_sql_ddl_safety(
+    root_path: Path,
+    changed: dict[str, tuple[str, str]],
+    untracked: set[str],
+    target_set: set[str] | None,
+) -> list[str]:
+    """Warn on lock-unsafe DDL in newly added Flyway V<n>__*.sql migrations on pre-existing tables."""
+    warnings: list[str] = []
+    added_sql: list[str] = []
+    for p in sorted(untracked):
+        if target_set is not None and p not in target_set:
+            continue
+        if p.lower().endswith(".sql") and FLYWAY_VERSIONED_RE.match(Path(p).name):
+            added_sql.append(p)
+    for cur_path, (status, _bp) in sorted(changed.items()):
+        if target_set is not None and cur_path not in target_set:
+            continue
+        if status.startswith("A") and cur_path.lower().endswith(".sql") and FLYWAY_VERSIONED_RE.match(Path(cur_path).name):
+            added_sql.append(cur_path)
+
+    for rel in added_sql:
+        full = root_path / rel
+        if not full.is_file():
+            continue
+        raw = full.read_text(encoding="utf-8", errors="replace")
+        sql = _strip_sql_comments(raw)
+        created_tables = {m.group(1).strip('"`').lower() for m in SQL_CREATE_TABLE_RE.finditer(sql)}
+        has_not_valid = bool(re.search(r"\bNOT\s+VALID\b|\bVALIDATE\s+CONSTRAINT\b", sql, re.IGNORECASE))
+
+        for m in SQL_CREATE_INDEX_UNSAFE_RE.finditer(sql):
+            tbl = m.group(1).strip('"`').lower()
+            if tbl in created_tables:
+                continue
+            lineno = sql.count("\n", 0, m.start()) + 1
+            warnings.append(
+                f"{rel}:{lineno}: WARNING [lock-unsafe-ddl]: `CREATE INDEX` on existing table `{tbl}` without `CONCURRENTLY` "
+                "takes a write-blocking lock on Postgres; use `CREATE INDEX CONCURRENTLY` in a non-transactional migration"
+            )
+        if not has_not_valid:
+            for m in SQL_SET_NOT_NULL_RE.finditer(sql):
+                tbl = m.group(1).strip('"`').lower()
+                if tbl in created_tables:
+                    continue
+                lineno = sql.count("\n", 0, m.start()) + 1
+                warnings.append(
+                    f"{rel}:{lineno}: WARNING [lock-unsafe-ddl]: `SET NOT NULL` on existing table `{tbl}` scans under `ACCESS EXCLUSIVE` "
+                    "on Postgres; prefer `CHECK (... IS NOT NULL) NOT VALID` + `VALIDATE CONSTRAINT`"
+                )
+    return warnings
+
+
 def scan_jvm_file(
     rel_path: str,
     content: str,
@@ -1228,19 +1662,25 @@ def scan_jvm_file(
                     )
                 )
 
-    # 6. Mock-only test (per-@Test method when @Test present, else file-level)
+    # 6. Mock-only test & Testcontainers hygiene
     if test_file:
         out.extend(scan_mock_only_tests(code_no_strings))
+        out.extend(scan_non_static_testcontainers(code_no_strings, is_kt=is_kt))
 
-    # 10-12. Kotlin coroutine invariants (production code)
+    # 10-12 & 23. Kotlin coroutine invariants (production code)
     if is_kt and not test_file:
         out.extend(scan_kotlin_coroutines(content))
 
-    # 13-17. Production code mechanical checks (Java + Kotlin)
+    # 13-17 & 24-33. Production code mechanical checks (Java + Kotlin)
     if not test_file and ext in {".java", ".kt"}:
         out.extend(scan_bigdecimal_float_ctor(code_no_strings))
         out.extend(scan_self_invocation(code_no_strings, is_kt=is_kt))
         out.extend(scan_request_validation(code_no_strings))
+        out.extend(scan_unsafe_deserialization(code_no_strings))
+        out.extend(scan_network_io_in_transaction(code_no_strings, is_kt=is_kt))
+        out.extend(scan_jpa_implicit_eager(code_no_strings))
+        out.extend(scan_exception_message_in_handler(code_no_strings, is_kt=is_kt))
+        out.extend(scan_high_cardinality_metric_tags(cleaned))
         if RESILIENCE4J_USAGE_RE.search(code_no_strings) and SPRING_RETRY_USAGE_RE.search(code_no_strings):
             m = RESILIENCE4J_USAGE_RE.search(code_no_strings)
             if m is not None:
@@ -1319,12 +1759,20 @@ def scan_jvm_file(
         if test_file
         else "blocking sleep in production code; use a scheduler, bounded backoff, or event wait instead"
     )
-    for pattern in (THREAD_SLEEP_RE, TIME_UNIT_SLEEP_RE):
+    for pattern in (THREAD_SLEEP_RE, TIME_UNIT_SLEEP_RE, LOCK_SUPPORT_PARK_RE):
         for match in pattern.finditer(code_no_strings):
             lineno = code_no_strings.count("\n", 0, match.start()) + 1
             out.append((lineno, "blocking-sleep", sleep_message))
     if TIME_UNIT_STATIC_IMPORT_RE.search(code_no_strings):
         for match in TIME_UNIT_BARE_SLEEP_RE.finditer(code_no_strings):
+            lineno = code_no_strings.count("\n", 0, match.start()) + 1
+            out.append((lineno, "blocking-sleep", sleep_message))
+    if THREAD_SLEEP_STATIC_IMPORT_RE.search(code_no_strings):
+        for match in BARE_SLEEP_CALL_RE.finditer(code_no_strings):
+            line_start = code_no_strings.rfind("\n", 0, match.start()) + 1
+            line_prefix = code_no_strings[line_start : match.start()]
+            if re.search(r"\b(?:fun|void)\s+$", line_prefix):
+                continue
             lineno = code_no_strings.count("\n", 0, match.start()) + 1
             out.append((lineno, "blocking-sleep", sleep_message))
 
@@ -1606,9 +2054,11 @@ def main() -> int:
         target_set = set(target_files)
         if args.base:
             blocker_report.extend(_check_flyway_hygiene(args.base, root_path, changed, untracked, target_set))
+            warning_report.extend(_check_sql_ddl_safety(root_path, changed, untracked, target_set))
         all_jvm = sorted(p for p in target_set if Path(p).suffix in JVM_EXTS and os.path.isfile(p))
     else:
         blocker_report.extend(_check_flyway_hygiene(args.base, root_path, changed, untracked, None))
+        warning_report.extend(_check_sql_ddl_safety(root_path, changed, untracked, None))
         all_jvm = sorted(
             p
             for p in (set(changed) | untracked)
