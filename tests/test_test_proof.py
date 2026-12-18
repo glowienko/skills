@@ -273,6 +273,37 @@ class TestProofTests(unittest.TestCase):
         self.assertEqual(res_missing.returncode, 2)
         self.assertIn("build/test-results/integrationTest/TEST-*.xml", res_missing.stderr)
 
+    def test_failure_and_error_without_message_attr_do_not_crash(self):
+        rpt = self.repo / "target" / "surefire-reports" / "TEST-NoMsgTest.xml"
+        body = (
+            '  <testcase classname="com.acme.NoMsgTest" name="f1"><failure type="AssertionError">trace</failure></testcase>\n'
+            '  <testcase classname="com.acme.NoMsgTest" name="e1"><error message=""/></testcase>\n'
+        )
+        write_xml(rpt, tests=3, failures=1, errors=1, body=body)
+        os.utime(rpt, (1_700_000_100, 1_700_000_100))
+
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("FAIL: com.acme.NoMsgTest#f1", res.stdout)
+        self.assertIn("ERROR: com.acme.NoMsgTest#e1", res.stdout)
+        self.assertIn("TESTS: 1 passed, 2 failed, 0 skipped | fresh: yes |", res.stdout)
+
+    def test_base_invalid_ref_exits_2_and_missing_changed_module_fails(self):
+        rpt = self.repo / "mod-a" / "target" / "surefire-reports" / "TEST-ATest.xml"
+        write_xml(rpt, tests=2)
+        os.utime(rpt, (1_700_000_100, 1_700_000_100))
+
+        bad_ref = self._run("--base", "refs/heads/does-not-exist")
+        self.assertEqual(bad_ref.returncode, 2, bad_ref.stdout + bad_ref.stderr)
+        self.assertIn("invalid --base ref", bad_ref.stderr)
+
+        mod_b = self.repo / "mod-b" / "src" / "main" / "java" / "B.java"
+        mod_b.parent.mkdir(parents=True)
+        mod_b.write_text("class B {}\n", encoding="utf-8")
+        missing = self._run("--base", "HEAD")
+        self.assertEqual(missing.returncode, 1, missing.stdout + missing.stderr)
+        self.assertIn("MISSING REPORTS: changed module `mod-b`", missing.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

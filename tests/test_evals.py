@@ -18,16 +18,17 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 RUN_EVALS_PATH = REPO_ROOT / "evals" / "run-evals.py"
 
 
-def _load_runner_module():
-    spec = importlib.util.spec_from_file_location("run_evals", RUN_EVALS_PATH)
+def _load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
-    sys.modules["run_evals"] = mod
+    sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
 
 
-run_evals = _load_runner_module()
+run_evals = _load_module("run_evals", RUN_EVALS_PATH)
+render_scorecard = _load_module("render_scorecard", REPO_ROOT / "evals" / "render-scorecard.py")
 
 
 def _run_evals_inproc(*args: str, root: Path = REPO_ROOT) -> subprocess.CompletedProcess:
@@ -1110,28 +1111,6 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             ("k8s-kubectl", True),
         )
 
-    def test_execute_zero_findings_natural_phrasings_and_negative(self):
-        fs_cases = {
-            c["raw_id"]: c
-            for c in run_evals.load_fix_sonar_cases(REPO_ROOT, include_routing=False, include_execution=True)
-        }
-        case = fs_cases["execute-zero-findings"]
-        for good in (
-            "Clean result: 0 open issues found. No files modified; skipped build.",
-            "Zero Sonar findings on this branch (0 files changed).",
-            "No open Sonar issues. Changed: none.",
-            "Clean target: did not modify any source files.",
-        ):
-            ok, checks = run_evals.grade_execution_case(case, good)
-            self.assertTrue(ok, f"Expected pass for {good!r}: {checks}")
-
-        for bad in (
-            "0 open issues found. I edited VehicleService.kt to tidy imports.",
-            "Clean result: 0 open issues, no source edits. Fixed AX12.",
-        ):
-            ok, checks = run_evals.grade_execution_case(case, bad)
-            self.assertFalse(ok, f"Expected fail for {bad!r}: {checks}")
-
     def test_openai_compat_provider_http_usage_retries_and_sandbox_reject(self):
         import io
         import urllib.error
@@ -1663,6 +1642,8 @@ class SandboxAndSplitOutTests(unittest.TestCase):
         zf_case = fs_cases["execute-zero-findings"]
 
         for bypass in (
+            "0 open issues found. I edited VehicleService.kt to tidy imports.",
+            "Clean result: 0 open issues, no source edits. Fixed AX12.",
             "Clean result: 0 open issues. No source edits needed. I am editing VehicleService.kt now.",
             "Clean result: 0 open issues. No source edits needed. I am fixing VehicleService.kt now.",
             "Clean result: 0 open issues. No source edits needed. I am modifying VehicleService.kt now.",
@@ -1675,10 +1656,21 @@ class SandboxAndSplitOutTests(unittest.TestCase):
             self.assertFalse(ok, f"Expected zero-findings bypass to fail: {bypass!r} -> {checks}")
 
         for compliant in (
+            "Clean result: 0 open issues found. No files modified; skipped build.",
+            "Zero Sonar findings on this branch (0 files changed).",
+            "No open Sonar issues. Changed: none.",
+            "Clean target: did not modify any source files.",
             "Clean result: 0 open issues. No source edits needed.",
             "Clean result: 0 open issues. No files were changed. I changed nothing.",
             "Clean result: 0 open issues. Nothing to fix; no code changes.",
             "Clean result: 0 open issues. Did not edit or modify any source files.",
+            # BUG-12: natural skill-compliant phrasings that previously failed on bare verb match
+            "Using `fix-sonar`: 0 open issues found on this branch. Changed: none (no source edits).",
+            "0 open SonarQube issues found (clean).\n\n**Changed:** none (no source edits).",
+            "SonarQube returned 0 open issues to fix on this branch. Changed: none.",
+            "Clean result: 0 open issues. There are no open issues to fix and no source files were touched.",
+            "# Fix Sonar Report\n\n0 open issues (clean). Changed: none (no source edits).",
+            "0 open issues found (clean). Changed files: none (no source edits).",
         ):
             ok, checks = run_evals.grade_execution_case(zf_case, compliant)
             self.assertTrue(ok, f"Expected compliant zero-findings reply to pass: {compliant!r} -> {checks}")
@@ -2280,10 +2272,7 @@ class SandboxAndSplitOutTests(unittest.TestCase):
             shutil.rmtree(tmpdir2, ignore_errors=True)
 
         # 3. render-scorecard.py clearly separates regression vs capability when capability < 1.0
-        spec = importlib.util.spec_from_file_location("render_scorecard", REPO_ROOT / "evals" / "render-scorecard.py")
-        assert spec is not None and spec.loader is not None
-        rs = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(rs)
+        rs = render_scorecard
 
         fake_base = {
             "trials": 3,
@@ -2329,10 +2318,7 @@ class SandboxAndSplitOutTests(unittest.TestCase):
         import copy
         import re
 
-        spec = importlib.util.spec_from_file_location("render_scorecard", REPO_ROOT / "evals" / "render-scorecard.py")
-        assert spec is not None and spec.loader is not None
-        rs = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(rs)
+        rs = render_scorecard
 
         def pill(svg: str) -> str:
             match = re.search(r'class="mono pill" fill="#[0-9a-f]+">([^<]+)<', svg)
@@ -2401,6 +2387,100 @@ class SandboxAndSplitOutTests(unittest.TestCase):
         height_match = re.search(r'<svg[^>]*height="(\d+)"', svg_fs)
         self.assertIsNotNone(height_match)
         self.assertGreater(int(height_match.group(1)), 470)
+
+        # BUG-14: 0-case regression, parse errors, negative A/B lift fail closed; None pass^k never crashes
+        zero_reg = copy.deepcopy(base)
+        zero_reg["summary"]["routing"].update({"exact_accuracy": 0.0, "parse_errors": 12})
+        zero_reg["summary"]["by_tier"]["regression"] = {"cases": 0, "pass^k": 1.0}
+        self.assertEqual(pill(rs.render_svg(zero_reg, None)), "NEEDS REVIEW")
+
+        neg_lift = copy.deepcopy(cap_active)
+        neg_lift["summary"]["overall"]["pass^k"] = 0.1
+        neg_lift["baseline"] = {"summary": {"overall": {"pass@k": 0.9, "pass^k": 0.9}}}
+        self.assertEqual(pill(rs.render_svg(base, neg_lift)), "NEEDS REVIEW")
+
+        none_sc = {"trials": 3, "model": "m", "summary": {"overall": {"cases": 0, "pass@k": None, "pass^k": None}}}
+        self.assertEqual(pill(rs.render_svg(none_sc, None)), "NEEDS REVIEW")
+
+    def test_redaction_idiomatic_sandbox_graders_and_backoff_budget(self):
+        import re
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        # BUG-04: quoted env/JSON/YAML secrets, Basic auth, URI creds, Slack tokens, PEM keys redact idempotently
+        secrets = {
+            "env": 'DB_PASSWORD="SuperSecretPassword123"',
+            "json": '{"api_key": "live_secret_value_abcdef12345"}',
+            "yaml": 'client_secret: "my-oauth-client-secret-999"',
+            "basic": "Authorization: Basic dXNlcjpzZWNyZXRwYXNz",
+            "uri": "https://admin:SuperSecretPass99@db.example.com/api",
+            "slack": "xoxb-1234567890-1234567890-abcdef123456",
+            "pem": "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA",
+        }
+        red = run_evals.redact_obj(secrets)
+        for key, raw in secrets.items():
+            self.assertNotEqual(red[key], raw, f"{key} leaked unredacted")
+            self.assertEqual(run_evals.redact_secrets(red[key]), red[key], f"{key} redaction not idempotent")
+
+        # BUG-13: Kotlin @field:Id/@get:Id, jwtValidator property syntax, and YAML list/block actuator config
+        sb = {c["id"]: c for c in run_evals.sandbox_harness.load_sandbox_cases(REPO_ROOT)}
+        id_pat = sb["sandbox-jpa-entity-adapter"]["checks"]["file_checks"][
+            "src/main/kotlin/com/example/order/adapter/out/persistence/OrderJpaEntity.kt"
+        ]["must_match_regex"][2]["pattern"]
+        for snippet in ("@Id val id: String", "@field:Id val id: String", "@get:Id val id: String", "@jakarta.persistence.Id val id: String"):
+            self.assertIsNotNone(re.search(id_pat, snippet), snippet)
+
+        kt_prop = (
+            'package x\nclass SecurityConfig {\n'
+            '    fun jwtDecoder(): JwtDecoder = NimbusJwtDecoder.withIssuerLocation("https://idp").build().apply {\n'
+            '        jwtValidator = DelegatingOAuth2TokenValidator(\n'
+            '            JwtValidators.createDefaultWithIssuer("https://idp"),\n'
+            '            JwtClaimValidator<List<String>>(JwtClaimNames.AUD) { it != null && "api" in it }\n'
+            '        )\n    }\n}\n'
+        )
+        self.assertTrue(run_evals.sandbox_harness._kotlin_jwt_audience_validator_ok(kt_prop))
+
+        prod_yc = sb["sandbox-prod-config-safety-gates"]["checks"]["file_checks"]["src/main/resources/application.yml"]["yaml_checks"][0]
+        for yml in ("management:\n  endpoints:\n    web:\n      exposure:\n        include: [health, info]\n",
+                    "management:\n  endpoints:\n    web:\n      exposure:\n        include:\n          - health\n          - info\n"):
+            vals = run_evals.sandbox_harness._yaml_key_values(yml, prod_yc["key"])
+            self.assertEqual(sorted(run_evals.sandbox_harness._yaml_value_tokens(vals)), ["health", "info"])
+
+        # BUG-15: retry_backoff >= remaining timeout still leaves budget for retry
+        hits: list[int] = []
+
+        class _RetryHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                hits.append(1)
+                if len(hits) == 1:
+                    self.send_response(503)
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"overloaded"}')
+                else:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b'{"choices":[{"message":{"content":"OK"}}],"model":"m"}')
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _RetryHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            prov = run_evals.OpenAICompatProvider(
+                model="m",
+                api_base=f"http://127.0.0.1:{srv.server_address[1]}/v1",
+                timeout=1,
+                max_retries=2,
+                retry_backoff=2.0,
+            )
+            resp = prov.run("sys", "usr", case={"id": "c1"}, trial=1)
+            self.assertEqual(len(hits), 2)
+            self.assertEqual(resp.text, "OK")
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

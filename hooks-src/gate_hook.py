@@ -164,6 +164,10 @@ def _handle_post_edit(payload: dict[str, Any], fmt: str) -> int:
         return 0
 
     target = Path(file_path).expanduser()
+    if not target.is_absolute():
+        payload_cwd = payload.get("cwd")
+        if isinstance(payload_cwd, str) and payload_cwd.strip():
+            target = Path(payload_cwd).expanduser() / target
     if not target.is_file():
         return 0
 
@@ -328,13 +332,41 @@ def _strip_wrappers(tokens: list[str]) -> list[str]:
     return tokens[idx:]
 
 
+PUSH_VALUE_FLAGS = {"--repo", "-o", "--push-option", "--receive-pack", "--exec", "--signed", "--recurse-submodules"}
+
+
 def _is_benign_push_tokens(rest_tokens: list[str]) -> bool:
-    """Return True for branch deletions, tag-only pushes, or dry-runs."""
-    for tok in rest_tokens:
-        if tok in {"--delete", "-d", "--tags", "--dry-run", "-n"}:
-            return True
-        if tok.startswith(":") and len(tok) > 1:
-            return True
+    """Return True only for dry-runs, deletion-only pushes, or tag-only pushes (never mixed branch pushes)."""
+    has_tags = False
+    positionals: list[str] = []
+    i = 0
+    end_of_opts = False
+    while i < len(rest_tokens):
+        tok = rest_tokens[i]
+        if not end_of_opts:
+            if tok == "--":
+                end_of_opts = True
+                i += 1
+                continue
+            if tok in {"--dry-run", "-n", "--delete", "-d"}:
+                return True
+            if tok == "--tags":
+                has_tags = True
+                i += 1
+                continue
+            if tok in PUSH_VALUE_FLAGS and i + 1 < len(rest_tokens):
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+        positionals.append(tok)
+        i += 1
+    refspecs = positionals[1:]
+    if has_tags and not refspecs:
+        return True
+    if refspecs and all(ref.startswith(":") and len(ref) > 1 for ref in refspecs):
+        return True
     return False
 
 
@@ -343,6 +375,7 @@ def find_git_pushes(command: str, depth: int = 0) -> list[tuple[str | None, list
     if depth > 4:
         return []
     matches: list[tuple[str | None, list[str]]] = []
+    cur_cd: str | None = None
     for seg in _split_shell_segments(command):
         try:
             tokens = shlex.split(seg)
@@ -352,13 +385,24 @@ def find_git_pushes(command: str, depth: int = 0) -> list[tuple[str | None, list
         if not tokens:
             continue
         head = os.path.basename(tokens[0])
+        if head == "cd":
+            # Track `cd <dir> && git push ...` so relative/chained commands resolve to the pushed repo.
+            cd_args = [t for t in tokens[1:] if t not in {"-L", "-P", "--"}]
+            if cd_args and cd_args[0] != "-":
+                nxt = cd_args[0]
+                if cur_cd and not Path(nxt).expanduser().is_absolute():
+                    cur_cd = str(Path(cur_cd) / nxt)
+                else:
+                    cur_cd = nxt
+            continue
         if head in SHELL_BINARIES:
             i = 1
             while i < len(tokens):
                 t = tokens[i]
                 if t == "-c" or (t.startswith("-") and not t.startswith("--") and "c" in t[1:]):
                     if i + 1 < len(tokens):
-                        matches.extend(find_git_pushes(tokens[i + 1], depth + 1))
+                        for sub_cd, sub_rest in find_git_pushes(tokens[i + 1], depth + 1):
+                            matches.append((sub_cd or cur_cd, sub_rest))
                     break
                 if not t.startswith("-"):
                     break
@@ -387,21 +431,53 @@ def find_git_pushes(command: str, depth: int = 0) -> list[tuple[str | None, list
             if tok == "push":
                 rest = tokens[i + 1 :]
                 if not _is_benign_push_tokens(rest):
-                    matches.append((cdir, rest))
+                    effective_dir = cdir
+                    if effective_dir and cur_cd and not Path(effective_dir).expanduser().is_absolute():
+                        effective_dir = str(Path(cur_cd) / effective_dir)
+                    elif effective_dir is None:
+                        effective_dir = cur_cd
+                    matches.append((effective_dir, rest))
             break
     return matches
 
 
-def _is_jvm_project(repo_root: Path) -> bool:
-    markers = (
-        repo_root / "pom.xml",
-        repo_root / "build.gradle",
-        repo_root / "build.gradle.kts",
-        repo_root / "target" / "surefire-reports",
-        repo_root / "target" / "failsafe-reports",
-        repo_root / "build" / "test-results",
+def _dir_has_jvm_marker(base: Path) -> bool:
+    return any(
+        (base / rel).exists()
+        for rel in (
+            "pom.xml",
+            "build.gradle",
+            "build.gradle.kts",
+            "target/surefire-reports",
+            "target/failsafe-reports",
+            "build/test-results",
+        )
     )
-    return any(m.exists() for m in markers)
+
+
+def _is_jvm_project(repo_root: Path) -> bool:
+    if _dir_has_jvm_marker(repo_root):
+        return True
+    skip = {".git", "node_modules", "target", "build", ".gradle", ".idea", "dist", "out", ".worktrees", ".scratch"}
+    try:
+        depth1 = [
+            p for p in sorted(repo_root.iterdir())
+            if p.is_dir() and not p.is_symlink() and p.name not in skip and not p.name.startswith(".")
+        ]
+    except OSError:
+        return False
+    for d1 in depth1:
+        if _dir_has_jvm_marker(d1):
+            return True
+    for d1 in depth1:
+        try:
+            for d2 in sorted(d1.iterdir()):
+                if d2.is_dir() and not d2.is_symlink() and d2.name not in skip and not d2.name.startswith("."):
+                    if _dir_has_jvm_marker(d2):
+                        return True
+        except OSError:
+            continue
+    return False
 
 
 def _is_jvm_relevant_path(rel_path: str) -> bool:
@@ -445,12 +521,6 @@ def _jvm_push_context(repo_root: Path) -> tuple[bool, str | None]:
     )
     fallback_base = prev.stdout.strip() if prev.returncode == 0 and prev.stdout.strip() else None
     return True, fallback_base
-
-
-def _has_jvm_changes_to_push(repo_root: Path) -> bool:
-    """Return False only when we can prove the outgoing push has zero JVM/build/Spring changes."""
-    has_changes, _ = _jvm_push_context(repo_root)
-    return has_changes
 
 
 def _first_detail(proc: subprocess.CompletedProcess[str], prefix: str) -> str:

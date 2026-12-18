@@ -221,8 +221,10 @@ run_jvm --base other-branch
 [ "$RC" -eq 0 ] || fail "stale --base via merge-base should exit 0, got $RC"
 [ "$(cat "$STUB_DIR/ran-jvm-invariant-gate")" = "--base $base_sha" ] \
   || fail "jvm-invariant-gate should receive merge-base ($base_sha), got $(cat "$STUB_DIR/ran-jvm-invariant-gate")"
+[ "$(cat "$STUB_DIR/ran-test-proof")" = "--base $base_sha" ] \
+  || fail "test-proof should receive merge-base ($base_sha), got $(cat "$STUB_DIR/ran-test-proof")"
 git -C "$REPO" branch -q -D other-branch
-pass "stale --base resolves to git merge-base before passing to gates"
+pass "stale --base resolves to git merge-base before passing to gates (including test-proof)"
 
 # --- negative: real invariant gate rejects a blocking sleep through jvm-gates.sh ---
 new_case realblock

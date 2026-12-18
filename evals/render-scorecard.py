@@ -26,20 +26,25 @@ def _bar_width(ratio: float) -> int:
     return round(clamped * MAX_BAR_WIDTH)
 
 
-def _fmt_num(val: float | int | None, fmt: str = "{:.0f}") -> str:
-    if val is None:
-        return "n/a"
-    return fmt.format(val)
-
-
 def _load_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return default
+    f = float(val)
+    return f if math.isfinite(f) else default
+
+
 def _tier_pass_rate(tier: Any) -> float | None:
-    """Return a valid tier pass^k rate, or None when the tier data is missing/invalid."""
+    """Return a valid tier pass^k rate, or None when the tier data is missing/invalid/empty."""
     if not isinstance(tier, dict):
         return None
+    if "cases" in tier:
+        raw_cases = tier.get("cases")
+        if isinstance(raw_cases, bool) or not isinstance(raw_cases, (int, float)) or int(raw_cases) <= 0:
+            return None
     value = tier.get("pass^k")
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -85,7 +90,7 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
     ab_src = exec_ab or baseline
     ab_ov = ab_src["summary"]["overall"]
     ab_base = (ab_src.get("baseline") or {}).get("summary", {}).get("overall")
-    ab_pass_k = float(ab_ov.get("pass^k", 0.0))
+    ab_pass_k = _safe_float(ab_ov.get("pass^k"), 0.0)
     ab_tiers = (ab_src.get("summary") or {}).get("by_tier")
     if not isinstance(ab_tiers, dict):
         ab_tiers = {}
@@ -102,7 +107,7 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
     ab_cap_rate = _tier_pass_rate(ab_cap)
 
     if ab_base is not None:
-        base_pass_k = float(ab_base.get("pass^k", 0.0))
+        base_pass_k = _safe_float(ab_base.get("pass^k"), 0.0)
         lift_pts = (ab_pass_k - base_pass_k) * 100.0
         prov_tag = {
             "hermes-cli": "HERMES",
@@ -114,16 +119,21 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
         kpi1_sub = f"pass^{k}: {base_pass_k:.3f} → {ab_pass_k:.3f} (exec)"
         kpi1_color = "#3fb950" if lift_pts > 0 else "#e3b341"
     else:
+        ov_pass_k = _safe_float(ov.get("pass^k"), 0.0)
+        ov_pass_at_k = _safe_float(ov.get("pass@k"), 0.0)
         kpi1_title = f"OVERALL RELIABILITY (pass^{k})"
-        kpi1_val = f"{float(ov.get('pass^k', 0.0)):.3f}"
-        kpi1_sub = f"pass@{k}: {float(ov.get('pass@k', 0.0)):.3f} · {ov.get('accepted_cases', 0)}/{cases} acc"
-        kpi1_color = "#3fb950" if float(ov.get("pass^k", 0.0)) >= 0.9 else "#e3b341"
+        kpi1_val = f"{ov_pass_k:.3f}"
+        kpi1_sub = f"pass@{k}: {ov_pass_at_k:.3f} · {ov.get('accepted_cases', 0)}/{cases} acc"
+        kpi1_color = "#3fb950" if ov_pass_k >= 0.9 else "#e3b341"
 
-    # Status pill: missing/invalid tier data fails closed; green verified only when both tiers are present
-    # and regression is green. A failing regression tier always surfaces as NEEDS REVIEW.
+    # Status pill: missing/invalid/empty tier data, routing parse errors, or negative lift fail closed.
     base_reg_ok = base_reg_rate is not None and base_reg_rate >= 0.95
     ab_reg_ok = ab_reg_rate is not None and ab_reg_rate >= 0.95
     all_reg_pass = base_reg_ok and ab_reg_ok
+    routing_ok = rt_parse_err == 0 and (
+        rt_cases == 0 or not isinstance(rt_acc, (int, float)) or float(rt_acc) >= 0.90
+    )
+    lift_non_negative = ab_base is None or ab_pass_k >= _safe_float(ab_base.get("pass^k"), 0.0)
     tiers_complete = (
         base_reg_rate is not None
         and ab_reg_rate is not None
@@ -134,14 +144,14 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
         (ab_cap_rate is not None and ab_cap_rate < 1.0)
         or (base_cap_rate is not None and base_cap_rate < 1.0)
     )
-    ab_pass_at_k = float(ab_ov.get("pass@k", 0.0))
+    ab_pass_at_k = _safe_float(ab_ov.get("pass@k"), 0.0)
     verified_lift = (
         ab_base is not None
         and base_reg_ok
         and ab_pass_at_k >= 0.95
-        and ab_pass_k > float(ab_base.get("pass^k", 0.0))
+        and ab_pass_k > _safe_float(ab_base.get("pass^k"), 0.0)
     )
-    if not tiers_complete or not all_reg_pass:
+    if not tiers_complete or not all_reg_pass or not routing_ok or not lift_non_negative:
         pill_text = "NEEDS REVIEW"
         pill_fill, pill_stroke, pill_dot, pill_fg = "#3b2300", "#d29922", "#e3b341", "#e3b341"
     elif cap_active:
@@ -183,7 +193,7 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
         bars.append((f"Exec · Capability ({cap_acc}/{cap_cases})", "", cap_pass, cap_grad, cap_col))
     bars.append(("Exec · With Skills (all tiers)", "", ab_pass_k, "barGreen", "#3fb950"))
     if ab_base is not None:
-        bars.append(("Exec · No-Skill Baseline", "", float(ab_base.get("pass^k", 0.0)), "barAmber", "#e3b341"))
+        bars.append(("Exec · No-Skill Baseline", "", _safe_float(ab_base.get("pass^k"), 0.0), "barAmber", "#e3b341"))
 
     if len(bars) < 4:
         for tier_name, tm in sorted((ov_tiers := (baseline["summary"].get("by_tier") or {})).items()):

@@ -24,7 +24,7 @@ SECRET_LEAF_KEYS = frozenset(
 )
 
 SAFE_SECRET_VALUE_RE = re.compile(
-    r"^(?:\$\{.*\}|ENC\(.*\)|vault:|sm://|gcp-secret:|azure-keyvault:|classpath:|file:|"
+    r"^(?:\$\{.*\}|ENC\(.*\)|(?:vault:|sm://|gcp-secret:|azure-keyvault:|classpath:|file:).+|"
     r"true|false|null|~|\d+|\*+|__[A-Za-z0-9_.-]+__|<[^>]+>|change[-_]?me|placeholder|example|dummy)$",
     re.IGNORECASE,
 )

@@ -167,35 +167,39 @@ def detect_spring_boot_version(
                 cur = cur.parent
 
     _add_dir(repo_root)
+    depth1: list[Path] = []
     for child in sorted(repo_root.iterdir()):
-        if child.is_dir() and child.name not in SKIP_DIRS:
+        if child.is_dir() and not child.is_symlink() and child.name not in SKIP_DIRS and not child.name.startswith("."):
             _add_dir(child)
+            depth1.append(child)
             if child.name == "buildSrc":
                 for sub in sorted(child.rglob("*.gradle*")):
                     if sub.is_file():
                         v = _boot_version_from_gradle_text(sub.read_text(encoding="utf-8", errors="ignore"))
                         if v:
                             return v
+    for d1 in depth1:
+        try:
+            sub_entries = sorted(d1.iterdir())
+        except OSError:
+            continue
+        for d2 in sub_entries:
+            if d2.is_dir() and not d2.is_symlink() and d2.name not in SKIP_DIRS and not d2.name.startswith("."):
+                _add_dir(d2)
 
-    # 1. Maven POMs
+    # Inspect each candidate directory in priority order (changed-file ancestors -> root -> submodules)
     for d in search_dirs:
         pom = d / "pom.xml"
         if pom.is_file():
             v = _boot_version_from_pom_file(pom, m2_repo)
             if v:
                 return v
-
-    # 2. Gradle build/settings/properties
-    for d in search_dirs:
         for fname in ("build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings.gradle", "gradle.properties"):
             gf = d / fname
             if gf.is_file():
                 v = _boot_version_from_gradle_text(gf.read_text(encoding="utf-8", errors="ignore"))
                 if v:
                     return v
-
-    # 3. All Gradle version catalogs (gradle/*.versions.toml in root or submodules)
-    for d in search_dirs:
         gdir = d / "gradle"
         if gdir.is_dir():
             for toml in sorted(gdir.glob("*.versions.toml")):

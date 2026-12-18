@@ -1128,6 +1128,72 @@ class JvmInvariantGateTests(unittest.TestCase):
         self.assertEqual(res_safe.returncode, 0, res_safe.stdout + res_safe.stderr)
         self.assertNotIn("lock-unsafe-ddl", res_safe.stdout)
 
+    def test_subdir_relative_file_strings_four_quote_raw_and_kotlin_targets(self) -> None:
+        # BUG-05: relative --file from a subdirectory resolves against original cwd
+        sub_file = self._write(
+            "service/src/main/java/Bad.java",
+            "import org.springframework.transaction.annotation.Transactional;\n"
+            "class Bad { @Transactional private void oops() {} }\n",
+        )
+        res_sub = subprocess.run(
+            [sys.executable, str(GATE), "--file", "Bad.java"],
+            cwd=str(sub_file.parent),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_sub.returncode, 1, res_sub.stdout + res_sub.stderr)
+        self.assertIn("transactional-on-private", res_sub.stdout)
+        sub_file.unlink()
+
+        # BUG-09: string literals do not false-positive; 4-quote Kotlin raw string does not hide downstream blockers
+        self._write(
+            "src/main/kotlin/Doc.kt",
+            'package com.acme\nclass Doc {\n    val note = "Migrate away from WebSecurityConfigurerAdapter"\n'
+            '    val ex = """\n        @Entity\n        data class Fake(val id: Long)\n    """\n}\n',
+        )
+        res_doc = subprocess.run(
+            [sys.executable, str(GATE), "--base", "HEAD", "--boot-version", "3.4.0"],
+            cwd=str(self.repo),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_doc.returncode, 0, res_doc.stdout + res_doc.stderr)
+
+        self._write(
+            "src/main/kotlin/RawBypass.kt",
+            'package com.acme\nclass RawBypass {\n    val q = """hello""""\n    fun bad() { Thread.sleep(10) }\n}\n',
+        )
+        res_raw = self._run()
+        self.assertEqual(res_raw.returncode, 1, res_raw.stdout + res_raw.stderr)
+        self.assertIn("blocking-sleep", res_raw.stdout)
+        (self.repo / "src/main/kotlin/RawBypass.kt").unlink()
+
+        # BUG-10: @param:Valid passes, @field:OneToMany(EAGER) blocks, multi-module Gradle plugins pass
+        self._write("build.gradle.kts", 'plugins { kotlin("jvm") version "2.1.0" apply false }\n')
+        self._write(
+            "service/build.gradle.kts",
+            'plugins { kotlin("jvm"); kotlin("plugin.spring"); kotlin("plugin.jpa") }\n',
+        )
+        self._write(
+            "service/src/main/kotlin/Api.kt",
+            'import org.springframework.web.bind.annotation.*\nimport jakarta.validation.Valid\n'
+            'import jakarta.persistence.Entity\nimport org.springframework.transaction.annotation.Transactional\n'
+            '@Entity class OrderEntity(val id: Long)\n'
+            '@Transactional class OrderService\n'
+            '@RestController class Api { @PostMapping("/o") fun create(@param:Valid @RequestBody req: CreateReq) {} }\n',
+        )
+        res_mod = self._run()
+        self.assertEqual(res_mod.returncode, 0, res_mod.stdout + res_mod.stderr)
+
+        self._write(
+            "service/src/main/kotlin/Eager.kt",
+            "import jakarta.persistence.*\n@Entity class Eager {\n"
+            "    @field:OneToMany(fetch = FetchType.EAGER) val items: List<String> = emptyList()\n}\n",
+        )
+        res_eager = self._run()
+        self.assertEqual(res_eager.returncode, 1, res_eager.stdout + res_eager.stderr)
+        self.assertIn("jpa-eager-collection", res_eager.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

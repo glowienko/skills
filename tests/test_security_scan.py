@@ -143,6 +143,37 @@ class SecurityScanTests(unittest.TestCase):
         self.assertEqual(by_coord["com.fasterxml.jackson.core:jackson-databind"]["bump"], "patch")
         self.assertEqual(by_coord["io.github.resilience4j:resilience4j-spring-boot3"]["bump"], "minor")
 
+    def test_multistage_dockerfile_root_and_base_untracked_secrets(self):
+        tmp = Path(tempfile.mkdtemp(prefix="glow-sec-reg-"))
+        try:
+            _git(tmp, "init", "-q")
+            _git(tmp, "config", "user.email", "test@example.com")
+            _git(tmp, "config", "user.name", "Test")
+            (tmp / "README.md").write_text("init\n", encoding="utf-8")
+            _git(tmp, "add", ".")
+            _git(tmp, "commit", "-q", "-m", "init")
+
+            (tmp / "Dockerfile").write_text(
+                "FROM eclipse-temurin:21-jdk AS builder\nUSER appuser\n"
+                'FROM eclipse-temurin:21-jre\nENTRYPOINT ["java", "-jar", "/app.jar"]\n',
+                encoding="utf-8",
+            )
+            res_df = self._run_sec("--root", str(tmp), "--config", "--json")
+            self.assertEqual(res_df.returncode, 1, res_df.stdout + res_df.stderr)
+            cfg_rules = [f["rule"] for f in json.loads(res_df.stdout)["results"][0]["findings"]]
+            self.assertIn("dockerfile-missing-user", cfg_rules)
+
+            (tmp / "src" / "main" / "resources").mkdir(parents=True)
+            (tmp / "src" / "main" / "resources" / "application.yml").write_text(
+                "aws:\n  key: AKIAIOSFODNN7EXAMPLE\n", encoding="utf-8"
+            )
+            res_sec = self._run_sec("--root", str(tmp), "--secrets", "--base", "HEAD", "--json")
+            self.assertEqual(res_sec.returncode, 1, res_sec.stdout + res_sec.stderr)
+            sec_rules = [f["rule"] for f in json.loads(res_sec.stdout)["results"][0]["findings"]]
+            self.assertIn("aws-access-key", sec_rules)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

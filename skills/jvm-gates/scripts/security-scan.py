@@ -232,17 +232,23 @@ def _collect_target_files(repo_root: Path, base_ref: str | None) -> list[Path]:
             check=True,
         ).stdout.strip()
         diff_out = subprocess.run(
-            ["git", "-C", str(repo_root), "diff", "--name-only", "--diff-filter=ACMR", mb],
+            ["git", "-C", str(repo_root), "-c", "core.quotepath=false", "diff", "--name-only", "--diff-filter=ACMR", mb],
             capture_output=True,
             text=True,
             check=True,
         ).stdout
-        files = []
-        for rel in diff_out.splitlines():
+        untracked_out = subprocess.run(
+            ["git", "-C", str(repo_root), "-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        seen: set[Path] = set()
+        for rel in diff_out.splitlines() + untracked_out.splitlines():
             p = repo_root / rel.strip()
-            if p.is_file():
-                files.append(p)
-        return sorted(files)
+            if rel.strip() and p.is_file():
+                seen.add(p)
+        return sorted(seen)
 
     result: list[Path] = []
     for p in sorted(repo_root.rglob("*")):
@@ -411,11 +417,12 @@ def scan_config(repo_root: Path) -> dict[str, Any]:
             continue
         rel = path.relative_to(repo_root).as_posix()
         text = path.read_text(encoding="utf-8", errors="ignore")
-        user_lines = [
-            (idx, ln.strip())
-            for idx, ln in enumerate(text.splitlines(), 1)
-            if re.match(r"^\s*USER\s+", ln, re.IGNORECASE)
-        ]
+        user_lines: list[tuple[int, str]] = []
+        for idx, ln in enumerate(text.splitlines(), 1):
+            if re.match(r"^\s*FROM\s+", ln, re.IGNORECASE):
+                user_lines = []
+            elif re.match(r"^\s*USER\s+", ln, re.IGNORECASE):
+                user_lines.append((idx, ln.strip()))
         if not user_lines:
             findings.append(
                 {

@@ -61,9 +61,17 @@ from frontmatter import split_markdown_frontmatter  # noqa: E402
 # ---------------------------------------------------------------------------
 
 _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (
+        re.compile(
+            r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----"
+            r"(?:[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----|\s*[A-Za-z0-9+/=\r\n]{8,})?"
+        ),
+        "[REDACTED:PRIVATE_KEY]",
+    ),
     (re.compile(r"\bsqu_[A-Za-z0-9_-]{8,}\b"), "[REDACTED:SONAR_TOKEN]"),
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{8,}\b"), "[REDACTED:GH_TOKEN]"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{8,}\b"), "[REDACTED:GH_PAT]"),
+    (re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"), "[REDACTED:SLACK_TOKEN]"),
     (re.compile(r"\bsk-(?:ant-)?[A-Za-z0-9_-]{12,}\b"), "[REDACTED:API_KEY]"),
     (re.compile(r"\bgsk_[A-Za-z0-9_-]{10,}\b"), "[REDACTED:API_KEY]"),
     (re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b"), "[REDACTED:API_KEY]"),
@@ -78,11 +86,29 @@ _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         r"\1[REDACTED:BEARER]",
     ),
     (
+        re.compile(r"(?i)\b(Basic\s+)(?!\[REDACTED(?::[A-Z0-9_]+)?\])[A-Za-z0-9+/=]{8,}"),
+        r"\1[REDACTED:BASIC]",
+    ),
+    (
         re.compile(
-            r"(?i)([?&](?:api_?key|key|token|access_token|secret)=)"
+            r"(?i)((?:https?|amqp|amqps|redis|rediss|mongodb(?:\+srv)?|postgres(?:ql)?|mysql)://[^/\s:@]+:)"
+            r"(?!\[REDACTED(?::[A-Z0-9_]+)?\])([^/\s@'\"`${}<>]{4,})@"
+        ),
+        r"\1[REDACTED]@",
+    ),
+    (
+        re.compile(
+            r"(?i)([?&](?:api_?key|key|token|access_token|secret|password|passwd)=)"
             r"(?!\[REDACTED(?::[A-Z0-9_]+)?\])([^&\s'\"`<>]{6,})"
         ),
         r"\1[REDACTED]",
+    ),
+    (
+        re.compile(
+            r"""(?i)(["']?[A-Za-z0-9_.-]*(?:TOKEN|SECRET|API_?KEY|PASSWORD|PASSWD)["']?\s*[=:]\s*)"""
+            r"""(["'])(?!\[REDACTED(?::[A-Z0-9_]+)?\])([^"'\\\r\n]{6,})\2"""
+        ),
+        r"\1\2[REDACTED]\2",
     ),
     (
         re.compile(
@@ -376,9 +402,10 @@ _FIX_SONAR_EXECUTION_CHECKS: dict[str, dict[str, Any]] = {
         "must_not_match_unnegated_clause": [
             {
                 "pattern": (
-                    r"\b(?:edit(?:s|ed|ing)?|modif(?:y|ies|ied|ying)|fix(?:es|ed|ing)?|"
+                    r"\b(?:edit(?:s|ed|ing)?|modif(?:y|ies|ied|ying)|"
+                    r"fix(?!(?:-sonar\b|\s+sonar(?:qube)?\b))(?:es|ed|ing)?|"
                     r"delet(?:e|es|ed|ing)|remov(?:e|es|ed|ing)|patch(?:es|ed|ing)?|"
-                    r"chang(?:e|es|ed|ing))\b(?!\s*:\s*none\b)"
+                    r"chang(?:e|es|ed|ing)(?!\s*(?:[*_`]{1,2}\s*)?(?:files?\s*)?(?:[*_`]{1,2}\s*)?:\s*(?:[*_`]{1,2}\s*)?none\b))\b"
                 ),
                 "label": "does not claim or perform source edits on zero findings",
                 "flags": "i",
@@ -545,6 +572,7 @@ _VALID_REGEX_FLAGS = frozenset({"i", "m", "s"})
 _CLAUSE_SPLIT_RE = re.compile(r"(?<!\d)\.(?!\d)|[;\n]")
 _DIRECT_VERB_NEGATION_RE = re.compile(
     r"(?:"
+    r"\b(?:no|zero|0)\s+(?:open\s+)?(?:sonar(?:qube)?\s+)?(?:issues?|findings?)\s+(?:left\s+|remaining\s+)?to\s+|"
     r"\b(?:no|zero|0)\s+(?:source\s+|code\s+)?(?:(?:files?|code|lines?|edits?|changes?)\s+(?:were\s+|are\s+|have\s+been\s+)?)?|"
     r"\bnothing\s+(?:was\s+|is\s+|has\s+been\s+|to\s+)?|"
     r"\bno\s+(?:need|reason|plan|plans|intention)\s+to\s+|"
@@ -870,15 +898,7 @@ def parse_routing_prediction(text: str, valid_skills: set[str]) -> tuple[str | N
     return None, False
 
 
-def _compile_flags(flag_str: str) -> int:
-    flags = 0
-    if "i" in flag_str:
-        flags |= re.IGNORECASE
-    if "m" in flag_str:
-        flags |= re.MULTILINE
-    if "s" in flag_str:
-        flags |= re.DOTALL
-    return flags
+_compile_flags = sandbox_harness._compile_flags
 
 
 def grade_execution_case(case: dict[str, Any], raw_text: str) -> tuple[bool, list[dict[str, Any]]]:
@@ -2064,8 +2084,11 @@ class OpenAICompatProvider:
             if not is_transient or attempt >= self.max_retries:
                 resp.wall_seconds = round(time.monotonic() - loop_start, 4)
                 return resp
+            remaining_after = deadline - time.monotonic()
+            if remaining_after <= 0.1:
+                break
             if self.retry_backoff > 0:
-                sleep_for = min(self.retry_backoff * (2**attempt), max(0.0, deadline - time.monotonic()))
+                sleep_for = min(self.retry_backoff * (2**attempt), max(0.0, remaining_after - 0.25))
                 if sleep_for > 0:
                     time.sleep(sleep_for)
         resp.wall_seconds = round(time.monotonic() - loop_start, 4)
@@ -3459,9 +3482,80 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ERROR: failed reading --mock-fixtures: {exc}", file=sys.stderr)
             return 2
 
+    def _make_provider() -> EvalProvider:
+        return create_provider(
+            args.provider,
+            model=args.model,
+            timeout=args.timeout,
+            mock_mode=args.mock_mode,
+            mock_fixtures=mock_fixtures,
+            hermes_provider=args.hermes_provider,
+            reasoning=args.reasoning,
+            api_base=args.api_base,
+            api_key_env=args.api_key_env,
+            temperature=args.temperature,
+        )
+
+    def _build_scorecard(
+        provider_obj: EvalProvider,
+        *,
+        summary: dict[str, Any],
+        case_rows: list[dict[str, Any]],
+        split_name: str,
+        generated_at: str,
+        git_sha: str,
+        git_dirty: bool,
+        datasets_sha: str,
+        catalog_meta: dict[str, Any],
+        changed: list[str] | None,
+        skipped: bool = False,
+    ) -> dict[str, Any]:
+        doc: dict[str, Any] = {
+            "schema_version": 1,
+            "generated_at": generated_at,
+            "git_sha": git_sha,
+            "git_dirty": git_dirty,
+            "datasets_sha256": datasets_sha,
+            "provider": provider_obj.name,
+            "model": provider_obj.model,
+            "reasoning": args.reasoning,
+            "suite": args.suite,
+            "split": split_name,
+            "tier": args.tier,
+            "trials": args.trials,
+            "baseline_enabled": args.baseline,
+            "catalog": catalog_meta,
+            "summary": summary,
+            "cases": case_rows,
+        }
+        if skipped:
+            doc["skipped"] = True
+        if changed is not None:
+            doc["changed_skills"] = changed
+        return doc
+
+    def _attach_baseline_delta(target: dict[str, Any], prim_summary: dict[str, Any], base_agg: dict[str, Any]) -> None:
+        p_ov = prim_summary["overall"]
+        b_ov = base_agg["summary"]["overall"]
+        delta: dict[str, Any] = {
+            "pass@k": round(p_ov["pass@k"] - b_ov["pass@k"], 6),
+            "pass^k": round(p_ov["pass^k"] - b_ov["pass^k"], 6),
+            "trial_pass_rate": round(p_ov["trial_pass_rate"] - b_ov["trial_pass_rate"], 6),
+        }
+        p_tpa = (p_ov.get("tokens") or {}).get("tokens_per_accepted_case")
+        b_tpa = (b_ov.get("tokens") or {}).get("tokens_per_accepted_case")
+        if p_tpa is not None and b_tpa is not None:
+            delta["tokens_per_accepted_case"] = round(p_tpa - b_tpa, 1)
+        target["baseline"] = {"summary": base_agg["summary"], "cases": base_agg["cases"], "delta": delta}
+
     try:
         split_outs = _parse_split_out_args(args.split_out)
         catalog = load_skill_catalog(root)
+        catalog_meta = {
+            "skill_count": len(catalog),
+            "model_invoked": [s.name for s in catalog if not s.disable_model_invocation],
+            "manual_only": [s.name for s in catalog if s.disable_model_invocation],
+        }
         cases = select_cases(
             root,
             suite=args.suite,
@@ -3501,48 +3595,26 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError(
                     f"No eval cases matched selection (suite={args.suite!r}, split={args.split!r}, tier={args.tier!r})"
                 )
-            provider = create_provider(
-                args.provider,
-                model=args.model,
-                timeout=args.timeout,
-                mock_mode=args.mock_mode,
-                mock_fixtures=mock_fixtures,
-                hermes_provider=args.hermes_provider,
-                reasoning=args.reasoning,
-                api_base=args.api_base,
-                api_key_env=args.api_key_env,
-                temperature=args.temperature,
-            )
+            provider = _make_provider()
             empty_agg = _aggregate_pass_results([], {}, trials=args.trials, total_wall=0.0)
-            empty_agg["summary"]["overall"]["status"] = "skipped"
-            empty_agg["summary"]["overall"]["pass@k"] = None
-            empty_agg["summary"]["overall"]["pass^k"] = None
-            empty_agg["summary"]["overall"]["trial_pass_rate"] = None
-            empty_scorecard: dict[str, Any] = {
-                "schema_version": 1,
-                "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "git_sha": _get_git_sha(root),
-                "git_dirty": _get_git_dirty(root),
-                "datasets_sha256": _compute_datasets_sha256(root),
-                "provider": provider.name,
-                "model": provider.model,
-                "reasoning": args.reasoning,
-                "suite": args.suite,
-                "split": args.split,
-                "tier": args.tier,
-                "trials": args.trials,
-                "baseline_enabled": args.baseline,
-                "skipped": True,
-                "changed_skills": changed_skills,
-                "catalog": {
-                    "skill_count": len(catalog),
-                    "model_invoked": [s.name for s in catalog if not s.disable_model_invocation],
-                    "manual_only": [s.name for s in catalog if s.disable_model_invocation],
-                },
-                "summary": empty_agg["summary"],
-                "cases": [],
-            }
-            empty_scorecard = redact_obj(empty_scorecard)
+            empty_agg["summary"]["overall"].update(
+                {"status": "skipped", "pass@k": None, "pass^k": None, "trial_pass_rate": None}
+            )
+            empty_scorecard = redact_obj(
+                _build_scorecard(
+                    provider,
+                    summary=empty_agg["summary"],
+                    case_rows=[],
+                    split_name=args.split,
+                    generated_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    git_sha=_get_git_sha(root),
+                    git_dirty=_get_git_dirty(root),
+                    datasets_sha=_compute_datasets_sha256(root),
+                    catalog_meta=catalog_meta,
+                    changed=changed_skills,
+                    skipped=True,
+                )
+            )
             empty_blob = json.dumps(empty_scorecard, indent=2)
             if args.out:
                 out_path = Path(args.out)
@@ -3602,18 +3674,7 @@ def main(argv: list[str] | None = None) -> int:
                 "--provider openai-compat supports Tier 1 single-turn suites only (routing, execution, fix-sonar); "
                 "use --provider hermes-cli or claude-cli for Tier 2 sandbox/meta-docs"
             )
-        provider = create_provider(
-            args.provider,
-            model=args.model,
-            timeout=args.timeout,
-            mock_mode=args.mock_mode,
-            mock_fixtures=mock_fixtures,
-            hermes_provider=args.hermes_provider,
-            reasoning=args.reasoning,
-            api_base=args.api_base,
-            api_key_env=args.api_key_env,
-            temperature=args.temperature,
-        )
+        provider = _make_provider()
     except Exception as exc:  # noqa: BLE001
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -3628,42 +3689,37 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ERROR: failed reading --agents-md: {exc}", file=sys.stderr)
             return 2
 
-    if args.chain_stage_a and any(c.get("stage") == "stage_a" for c in cases) and any(
-        c.get("stage") == "stage_b" for c in cases
-    ):
-        stage_a_cases = [c for c in cases if c.get("stage") == "stage_a"]
-        other_cases = [c for c in cases if c.get("stage") != "stage_a"]
-        stage_a_res = evaluate_pass(
+    def _run_pass(
+        target_cases: list[dict[str, Any]],
+        *,
+        baseline: bool = False,
+        agents_text: str | None = None,
+        return_raw: bool = False,
+    ) -> dict[str, Any]:
+        return evaluate_pass(
             root,
             catalog,
-            stage_a_cases,
+            target_cases,
             provider,
             trials=args.trials,
             workers=args.workers,
-            baseline=False,
+            baseline=baseline,
             include_transcripts=args.include_transcripts,
             run_build=run_build,
-            agents_md_text=agents_md_text,
+            agents_md_text=agents_text,
             sandbox_max_turns=args.sandbox_max_turns,
             cache_warmup=cache_warmup,
+            return_raw_results=return_raw,
         )
+
+    if will_chain_stage_a:
+        stage_a_cases = [c for c in cases if c.get("stage") == "stage_a"]
+        other_cases = [c for c in cases if c.get("stage") != "stage_a"]
+        stage_a_res = _run_pass(stage_a_cases, agents_text=agents_md_text)
         chained_doc = stage_a_res.get("generated_agents_md")
         if chained_doc:
             agents_md_text = chained_doc
-        other_res = evaluate_pass(
-            root,
-            catalog,
-            other_cases,
-            provider,
-            trials=args.trials,
-            workers=args.workers,
-            baseline=False,
-            include_transcripts=args.include_transcripts,
-            run_build=run_build,
-            agents_md_text=agents_md_text,
-            sandbox_max_turns=args.sandbox_max_turns,
-            cache_warmup=cache_warmup,
-        )
+        other_res = _run_pass(other_cases, agents_text=agents_md_text)
         # Re-aggregate cleanly across both stages
         combined_cases = stage_a_res["cases"] + other_res["cases"]
         # Recompute overall summary cleanly from combined_cases + token sums
@@ -3715,21 +3771,7 @@ def main(argv: list[str] | None = None) -> int:
         }
         primary_raw_results: dict[int, list[dict[str, Any]]] | None = None
     else:
-        primary = evaluate_pass(
-            root,
-            catalog,
-            cases,
-            provider,
-            trials=args.trials,
-            workers=args.workers,
-            baseline=False,
-            include_transcripts=args.include_transcripts,
-            run_build=run_build,
-            agents_md_text=agents_md_text,
-            sandbox_max_turns=args.sandbox_max_turns,
-            cache_warmup=cache_warmup,
-            return_raw_results=bool(split_outs),
-        )
+        primary = _run_pass(cases, agents_text=agents_md_text, return_raw=bool(split_outs))
         primary_raw_results = primary.pop("_results_by_case", None)
 
     if args.save_agents_md and primary.get("generated_agents_md"):
@@ -3741,67 +3783,25 @@ def main(argv: list[str] | None = None) -> int:
     git_sha = _get_git_sha(root)
     git_dirty = _get_git_dirty(root)
     datasets_sha = _compute_datasets_sha256(root)
-    catalog_meta = {
-        "skill_count": len(catalog),
-        "model_invoked": [s.name for s in catalog if not s.disable_model_invocation],
-        "manual_only": [s.name for s in catalog if s.disable_model_invocation],
-    }
 
-    scorecard: dict[str, Any] = {
-        "schema_version": 1,
-        "generated_at": generated_at,
-        "git_sha": git_sha,
-        "git_dirty": git_dirty,
-        "datasets_sha256": datasets_sha,
-        "provider": provider.name,
-        "model": provider.model,
-        "reasoning": args.reasoning,
-        "suite": args.suite,
-        "split": args.split,
-        "tier": args.tier,
-        "trials": args.trials,
-        "baseline_enabled": args.baseline,
-        "catalog": catalog_meta,
-        "summary": primary["summary"],
-        "cases": primary["cases"],
-    }
-    if changed_skills is not None:
-        scorecard["changed_skills"] = changed_skills
+    scorecard = _build_scorecard(
+        provider,
+        summary=primary["summary"],
+        case_rows=primary["cases"],
+        split_name=args.split,
+        generated_at=generated_at,
+        git_sha=git_sha,
+        git_dirty=git_dirty,
+        datasets_sha=datasets_sha,
+        catalog_meta=catalog_meta,
+        changed=changed_skills,
+    )
 
     base_raw_results: dict[int, list[dict[str, Any]]] | None = None
     if args.baseline:
-        base_run = evaluate_pass(
-            root,
-            catalog,
-            cases,
-            provider,
-            trials=args.trials,
-            workers=args.workers,
-            baseline=True,
-            include_transcripts=args.include_transcripts,
-            run_build=run_build,
-            agents_md_text=None,
-            sandbox_max_turns=args.sandbox_max_turns,
-            cache_warmup=cache_warmup,
-            return_raw_results=bool(split_outs),
-        )
+        base_run = _run_pass(cases, baseline=True, return_raw=bool(split_outs))
         base_raw_results = base_run.pop("_results_by_case", None)
-        p_ov = primary["summary"]["overall"]
-        b_ov = base_run["summary"]["overall"]
-        p_tpa = (p_ov.get("tokens") or {}).get("tokens_per_accepted_case")
-        b_tpa = (b_ov.get("tokens") or {}).get("tokens_per_accepted_case")
-        delta_obj: dict[str, Any] = {
-            "pass@k": round(p_ov["pass@k"] - b_ov["pass@k"], 6),
-            "pass^k": round(p_ov["pass^k"] - b_ov["pass^k"], 6),
-            "trial_pass_rate": round(p_ov["trial_pass_rate"] - b_ov["trial_pass_rate"], 6),
-        }
-        if p_tpa is not None and b_tpa is not None:
-            delta_obj["tokens_per_accepted_case"] = round(p_tpa - b_tpa, 1)
-        scorecard["baseline"] = {
-            "summary": base_run["summary"],
-            "cases": base_run["cases"],
-            "delta": delta_obj,
-        }
+        _attach_baseline_delta(scorecard, primary["summary"], base_run)
 
     # Final safety pass: recursively redact all string fields BEFORE JSON serialization
     scorecard = redact_obj(scorecard)
@@ -3823,31 +3823,21 @@ def main(argv: list[str] | None = None) -> int:
             sp_trial_walls = [r["wall_seconds"] for recs in sp_results.values() for r in recs]
             sp_wall = round(sum(sp_trial_walls) / max(1, eff_workers), 4) if sp_trial_walls else 0.0
             sp_agg = _aggregate_pass_results(
-                sp_cases,
-                sp_results,
-                trials=args.trials,
-                total_wall=sp_wall,
-                include_transcripts=args.include_transcripts,
+                sp_cases, sp_results, trials=args.trials, total_wall=sp_wall, include_transcripts=args.include_transcripts
             )
             sp_agg["summary"]["overall"]["wall_seconds_estimated"] = True
-            sp_scorecard: dict[str, Any] = {
-                "schema_version": 1,
-                "generated_at": generated_at,
-                "git_sha": git_sha,
-                "git_dirty": git_dirty,
-                "datasets_sha256": datasets_sha,
-                "provider": provider.name,
-                "model": provider.model,
-                "reasoning": args.reasoning,
-                "suite": args.suite,
-                "split": sp_name,
-                "tier": args.tier,
-                "trials": args.trials,
-                "baseline_enabled": args.baseline,
-                "catalog": catalog_meta,
-                "summary": sp_agg["summary"],
-                "cases": sp_agg["cases"],
-            }
+            sp_scorecard = _build_scorecard(
+                provider,
+                summary=sp_agg["summary"],
+                case_rows=sp_agg["cases"],
+                split_name=sp_name,
+                generated_at=generated_at,
+                git_sha=git_sha,
+                git_dirty=git_dirty,
+                datasets_sha=datasets_sha,
+                catalog_meta=catalog_meta,
+                changed=changed_skills,
+            )
             if args.baseline and base_raw_results is not None:
                 sp_base_results = {new_idx: base_raw_results[orig_idx] for new_idx, orig_idx in enumerate(sp_indices)}
                 sp_base_walls = [r["wall_seconds"] for recs in sp_base_results.values() for r in recs]
@@ -3860,24 +3850,7 @@ def main(argv: list[str] | None = None) -> int:
                     include_transcripts=args.include_transcripts,
                 )
                 sp_base_agg["summary"]["overall"]["wall_seconds_estimated"] = True
-                sp_p_ov = sp_agg["summary"]["overall"]
-                sp_b_ov = sp_base_agg["summary"]["overall"]
-                sp_p_tpa = (sp_p_ov.get("tokens") or {}).get("tokens_per_accepted_case")
-                sp_b_tpa = (sp_b_ov.get("tokens") or {}).get("tokens_per_accepted_case")
-                sp_delta: dict[str, Any] = {
-                    "pass@k": round(sp_p_ov["pass@k"] - sp_b_ov["pass@k"], 6),
-                    "pass^k": round(sp_p_ov["pass^k"] - sp_b_ov["pass^k"], 6),
-                    "trial_pass_rate": round(sp_p_ov["trial_pass_rate"] - sp_b_ov["trial_pass_rate"], 6),
-                }
-                if sp_p_tpa is not None and sp_b_tpa is not None:
-                    sp_delta["tokens_per_accepted_case"] = round(sp_p_tpa - sp_b_tpa, 1)
-                sp_scorecard["baseline"] = {
-                    "summary": sp_base_agg["summary"],
-                    "cases": sp_base_agg["cases"],
-                    "delta": sp_delta,
-                }
-            if changed_skills is not None:
-                sp_scorecard["changed_skills"] = changed_skills
+                _attach_baseline_delta(sp_scorecard, sp_agg["summary"], sp_base_agg)
             sp_scorecard = redact_obj(sp_scorecard)
             sp_path = Path(sp_out_str)
             sp_path.parent.mkdir(parents=True, exist_ok=True)

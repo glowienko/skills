@@ -104,7 +104,7 @@ runs:
         fi
 
         if [ "$RUN_TEST_PROOF" = "true" ]; then
-          python3 "$ACTION_SCRIPTS/test-proof.py"
+          python3 "$ACTION_SCRIPTS/test-proof.py" --base "$BASE_REF"
         fi
         python3 "$ACTION_SCRIPTS/jvm-invariant-gate.py" --base "$BASE_REF"
         PROPS_ARGS=(--base "$BASE_REF")

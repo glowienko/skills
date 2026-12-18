@@ -400,21 +400,109 @@ class PrePushHookTests(unittest.TestCase):
         self.assertIn("blocking-sleep", strict.stderr)
         self.assertIn("open-in-view-enabled", strict.stderr)
 
+    def test_pre_push_mixed_tags_cd_monorepo_and_post_edit_relative_cwd(self) -> None:
+        (self.repo / "pom.xml").write_text("<project/>", encoding="utf-8")
+        (self.repo / "src" / "main" / "kotlin").mkdir(parents=True)
+        (self.repo / "src" / "main" / "kotlin" / "Sleepy.kt").write_text(
+            "class Sleepy { fun waitFor() { Thread.sleep(10) } }\n", encoding="utf-8"
+        )
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-m", "bad")
+
+        # Mixed branch push with --tags or :old-branch must NOT be treated as benign
+        for cmd in ("git push origin main --tags", "git push origin main :old-branch"):
+            res = self._run_hook(cmd, extra_env={"GLOW_STRICT_PRE_PUSH": "1"})
+            self.assertEqual(res.returncode, 2, f"{cmd}: {res.stdout + res.stderr}")
+
+        # Chained `cd <repo> && git push` must resolve to <repo> even when hook cwd is /tmp
+        cd_payload = json.dumps({"cwd": "/tmp", "tool_input": {"command": f"cd {self.repo} && git push origin main"}})
+        cd_res = subprocess.run(
+            [sys.executable, str(PRE_PUSH_HOOK)],
+            input=cd_payload,
+            cwd="/tmp",
+            capture_output=True,
+            text=True,
+            env={**os.environ, "CLAUDE_PLUGIN_ROOT": str(REPO_ROOT), "GLOW_STRICT_PRE_PUSH": "1"},
+        )
+        self.assertEqual(cd_res.returncode, 2, cd_res.stdout + cd_res.stderr)
+
+        # Post-edit relative file_path resolves against payload.cwd
+        (self.repo / "src" / "main" / "kotlin" / "NewBad.kt").write_text(
+            "class NewBad { fun waitFor() { Thread.sleep(10) } }\n", encoding="utf-8"
+        )
+        pe_payload = json.dumps({"cwd": str(self.repo), "tool_input": {"file_path": "src/main/kotlin/NewBad.kt"}})
+        pe_res = subprocess.run(
+            [sys.executable, str(POST_EDIT_HOOK)],
+            input=pe_payload,
+            cwd="/tmp",
+            capture_output=True,
+            text=True,
+            env={**os.environ, "CLAUDE_PLUGIN_ROOT": str(REPO_ROOT)},
+        )
+        self.assertIn("blocking-sleep", pe_res.stdout)
+
+        # Nested monorepo (backend/pom.xml) must trigger JVM pre-push gates
+        mono = self.tmp / "mono"
+        mono.mkdir()
+        _init_git_repo(mono)
+        (mono / "README.md").write_text("init\n", encoding="utf-8")
+        _git(mono, "add", ".")
+        _git(mono, "commit", "-m", "init")
+        (mono / "backend" / "src" / "main" / "java").mkdir(parents=True)
+        (mono / "backend" / "pom.xml").write_text("<project/>", encoding="utf-8")
+        (mono / "backend" / "src" / "main" / "java" / "Bad.java").write_text(
+            "class Bad { void f() throws Exception { Thread.sleep(10); } }\n", encoding="utf-8"
+        )
+        _git(mono, "add", ".")
+        _git(mono, "commit", "-m", "bad mono")
+        mono_res = subprocess.run(
+            [sys.executable, str(PRE_PUSH_HOOK)],
+            input=json.dumps({"cwd": str(mono), "tool_input": {"command": "git push origin main"}}),
+            cwd=str(mono),
+            capture_output=True,
+            text=True,
+            env={**os.environ, "CLAUDE_PLUGIN_ROOT": str(REPO_ROOT), "GLOW_STRICT_PRE_PUSH": "1"},
+        )
+        self.assertEqual(mono_res.returncode, 2, mono_res.stdout + mono_res.stderr)
+
 
 class ReusableActionTests(unittest.TestCase):
+    @staticmethod
+    def _action_script() -> str:
+        raw = ACTION_YML.read_text(encoding="utf-8")
+        marker = "      run: |\n"
+        idx = raw.index(marker) + len(marker)
+        return "\n".join(ln[8:] if ln.startswith("        ") else ln for ln in raw[idx:].splitlines())
+
+    @staticmethod
+    def _run_action(repo: Path, **overrides: str) -> subprocess.CompletedProcess[str]:
+        env = {
+            **os.environ,
+            "ACTION_SCRIPTS": str(REPO_ROOT / "skills" / "jvm-gates" / "scripts"),
+            "INPUT_BASE_REF": "",
+            "GH_BASE_REF": "",
+            "GH_BASE_SHA": "",
+            "GH_BEFORE_SHA": "",
+            "RUN_TEST_PROOF": "false",
+            "RUN_STATIC": "false",
+            "RUN_DRIFT": "false",
+            "STRICT_PROPS": "true",
+            **overrides,
+        }
+        return subprocess.run(
+            ["bash", "-c", ReusableActionTests._action_script()],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
     def test_action_yml_valid_and_runs_against_clean_jvm_repo(self) -> None:
         self.assertTrue(ACTION_YML.is_file())
         raw = ACTION_YML.read_text(encoding="utf-8")
-        self.assertIn("base-ref:", raw)
-        self.assertIn("run-static:", raw)
-        self.assertIn("run-drift:", raw)
-        self.assertIn("test-proof.py", raw)
-        self.assertIn("jvm-invariant-gate.py", raw)
-        self.assertIn("spring-props-gate.py", raw)
-        self.assertIn("static-gate.py", raw)
-        self.assertIn("verify-drift.sh", raw)
+        for token in ("base-ref:", "run-static:", "run-drift:", "test-proof.py", "jvm-invariant-gate.py", "spring-props-gate.py", "static-gate.py", "verify-drift.sh"):
+            self.assertIn(token, raw)
 
-        # Extract and execute the composite shell block against a clean temp JVM repo
         tmp = Path(tempfile.mkdtemp(prefix="test-jvm-action-"))
         try:
             repo = tmp / "svc"
@@ -437,22 +525,7 @@ class ReusableActionTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            marker = "      run: |\n"
-            idx = raw.index(marker) + len(marker)
-            script = "\n".join(ln[8:] if ln.startswith("        ") else ln for ln in raw[idx:].splitlines())
-            env = {
-                **os.environ,
-                "ACTION_SCRIPTS": str(REPO_ROOT / "skills" / "jvm-gates" / "scripts"),
-                "INPUT_BASE_REF": "HEAD~1",
-                "GH_BASE_REF": "",
-                "GH_BASE_SHA": "",
-                "GH_BEFORE_SHA": "",
-                "RUN_TEST_PROOF": "true",
-                "RUN_STATIC": "true",
-                "RUN_DRIFT": "true",
-                "STRICT_PROPS": "true",
-            }
-            res = subprocess.run(["bash", "-c", script], cwd=str(repo), capture_output=True, text=True, env=env)
+            res = self._run_action(repo, INPUT_BASE_REF="HEAD~1", RUN_TEST_PROOF="true", RUN_STATIC="true", RUN_DRIFT="true")
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("TESTS: 1 passed", res.stdout)
             self.assertIn("JVM-INVARIANTS: PASS", res.stdout)
@@ -462,12 +535,7 @@ class ReusableActionTests(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_action_uses_merge_base_on_stale_pr_and_supports_run_test_proof_false(self) -> None:
-        raw = ACTION_YML.read_text(encoding="utf-8")
-        self.assertIn("run-test-proof:", raw)
-        marker = "      run: |\n"
-        idx = raw.index(marker) + len(marker)
-        script = "\n".join(ln[8:] if ln.startswith("        ") else ln for ln in raw[idx:].splitlines())
-
+        self.assertIn("run-test-proof:", ACTION_YML.read_text(encoding="utf-8"))
         tmp = Path(tempfile.mkdtemp(prefix="test-jvm-action-mb-"))
         try:
             repo = tmp / "svc"
@@ -480,14 +548,12 @@ class ReusableActionTests(unittest.TestCase):
             _git(repo, "commit", "-m", "base")
             _git(repo, "branch", "-M", "main")
 
-            # PR branch adds a clean Kotlin file
             _git(repo, "checkout", "-b", "feat/clean")
             (repo / "src" / "main" / "kotlin" / "Clean.kt").write_text("class Clean\n", encoding="utf-8")
             _git(repo, "add", ".")
             _git(repo, "commit", "-m", "clean pr")
             pr_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
 
-            # Meanwhile main advances with an unrelated file that would fail if diffed two-dot
             _git(repo, "checkout", "main")
             (repo / "src" / "main" / "kotlin" / "Other.kt").write_text(
                 "import org.springframework.transaction.annotation.Transactional\n"
@@ -499,21 +565,8 @@ class ReusableActionTests(unittest.TestCase):
             main_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
             _git(repo, "update-ref", "refs/remotes/origin/main", main_sha)
 
-            # Back on stale PR branch, no JUnit XML present
             _git(repo, "checkout", pr_sha)
-            env = {
-                **os.environ,
-                "ACTION_SCRIPTS": str(REPO_ROOT / "skills" / "jvm-gates" / "scripts"),
-                "INPUT_BASE_REF": "",
-                "GH_BASE_REF": "main",
-                "GH_BASE_SHA": main_sha,
-                "GH_BEFORE_SHA": "",
-                "RUN_TEST_PROOF": "false",
-                "RUN_STATIC": "false",
-                "RUN_DRIFT": "true",
-                "STRICT_PROPS": "true",
-            }
-            res = subprocess.run(["bash", "-c", script], cwd=str(repo), capture_output=True, text=True, env=env)
+            res = self._run_action(repo, GH_BASE_REF="main", GH_BASE_SHA=main_sha, RUN_DRIFT="true")
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertNotIn("TESTS:", res.stdout)
             self.assertIn("JVM-INVARIANTS: PASS", res.stdout)
@@ -522,11 +575,6 @@ class ReusableActionTests(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_action_fails_closed_when_base_equals_head_or_shallow_push(self) -> None:
-        raw = ACTION_YML.read_text(encoding="utf-8")
-        marker = "      run: |\n"
-        idx = raw.index(marker) + len(marker)
-        script = "\n".join(ln[8:] if ln.startswith("        ") else ln for ln in raw[idx:].splitlines())
-
         tmp = Path(tempfile.mkdtemp(prefix="test-jvm-action-shallow-"))
         try:
             repo = tmp / "svc"
@@ -536,36 +584,17 @@ class ReusableActionTests(unittest.TestCase):
             _git(repo, "add", ".")
             _git(repo, "commit", "-m", "only commit")
 
-            env = {
-                **os.environ,
-                "ACTION_SCRIPTS": str(REPO_ROOT / "skills" / "jvm-gates" / "scripts"),
-                "INPUT_BASE_REF": "",
-                "GH_BASE_REF": "",
-                "GH_BASE_SHA": "",
-                "GH_BEFORE_SHA": "",
-                "RUN_TEST_PROOF": "false",
-                "RUN_STATIC": "false",
-                "RUN_DRIFT": "false",
-                "STRICT_PROPS": "true",
-            }
-            res = subprocess.run(["bash", "-c", script], cwd=str(repo), capture_output=True, text=True, env=env)
+            res = self._run_action(repo)
             self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
             self.assertIn("cannot determine base commit", res.stderr)
 
-            # Explicit base == HEAD must also fail closed
-            env_head = {**env, "INPUT_BASE_REF": "HEAD"}
-            res_head = subprocess.run(["bash", "-c", script], cwd=str(repo), capture_output=True, text=True, env=env_head)
+            res_head = self._run_action(repo, INPUT_BASE_REF="HEAD")
             self.assertEqual(res_head.returncode, 2, res_head.stdout + res_head.stderr)
             self.assertIn("equals HEAD", res_head.stderr)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_action_uses_github_event_before_on_push(self) -> None:
-        raw = ACTION_YML.read_text(encoding="utf-8")
-        marker = "      run: |\n"
-        idx = raw.index(marker) + len(marker)
-        script = "\n".join(ln[8:] if ln.startswith("        ") else ln for ln in raw[idx:].splitlines())
-
         tmp = Path(tempfile.mkdtemp(prefix="test-jvm-action-push-"))
         try:
             repo = tmp / "svc"
@@ -589,19 +618,7 @@ class ReusableActionTests(unittest.TestCase):
             _git(repo, "add", ".")
             _git(repo, "commit", "-m", "commit 2 docs only")
 
-            env = {
-                **os.environ,
-                "ACTION_SCRIPTS": str(REPO_ROOT / "skills" / "jvm-gates" / "scripts"),
-                "INPUT_BASE_REF": "",
-                "GH_BASE_REF": "",
-                "GH_BASE_SHA": "",
-                "GH_BEFORE_SHA": before_sha,
-                "RUN_TEST_PROOF": "false",
-                "RUN_STATIC": "false",
-                "RUN_DRIFT": "false",
-                "STRICT_PROPS": "true",
-            }
-            res = subprocess.run(["bash", "-c", script], cwd=str(repo), capture_output=True, text=True, env=env)
+            res = self._run_action(repo, GH_BEFORE_SHA=before_sha)
             self.assertNotEqual(res.returncode, 0, "multi-commit push must catch blocker from earlier commit in push")
             self.assertIn("transactional-on-private", res.stdout + res.stderr)
         finally:

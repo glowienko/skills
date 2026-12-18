@@ -742,6 +742,40 @@ class SpringPropsGateTests(unittest.TestCase):
         self.assertNotIn("resilience4j-aspect-order-inverted", ok.stdout)
         self.assertNotIn("open-in-view-omitted", ok.stdout)
 
+    def test_quoted_yaml_flow_lists_and_secret_store_references(self) -> None:
+        res_dir = self.repo / "src" / "main" / "resources"
+        res_dir.mkdir(parents=True)
+        app_yml = res_dir / "application.yml"
+        app_yml.write_text(
+            'management:\n  endpoints:\n    web:\n      exposure:\n        include: ["health", "*"]\n',
+            encoding="utf-8",
+        )
+        unsafe = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(unsafe.returncode, 1, unsafe.stdout + unsafe.stderr)
+        self.assertIn("BLOCKER [actuator-unsafe-exposure]", unsafe.stdout)
+
+        app_yml.write_text(
+            'spring:\n'
+            '  datasource:\n'
+            '    password: vault:secret/data/db\n'
+            '  cloud:\n'
+            '    secret: sm://projects/p/secrets/app\n'
+            '  ssl:\n'
+            '    keystore:\n'
+            '      password: file:/run/secrets/ks_pass\n'
+            'management:\n'
+            '  endpoint:\n'
+            '    health:\n'
+            '      group:\n'
+            '        liveness:\n'
+            '          include: ["livenessState", "ping"]\n',
+            encoding="utf-8",
+        )
+        safe = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(safe.returncode, 0, safe.stdout + safe.stderr)
+        self.assertNotIn("liveness-external-dependency", safe.stdout)
+        self.assertNotIn("literal-secret-in-config", safe.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

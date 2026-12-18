@@ -230,25 +230,39 @@ def newest_source_file(root: Path) -> tuple[float, Path | None]:
     return best_mtime, best_path
 
 
+def _validate_base_ref(root: Path, base: str) -> str | None:
+    """Return an error string when `base` is not a valid git commit ref in `root`, else None."""
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--verify", f"{base}^{{commit}}"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError:
+        return "git is not installed (required for --base)"
+    if res.returncode != 0:
+        detail = res.stderr.strip() or f"invalid --base ref '{base}'"
+        return f"invalid --base ref '{base}': {detail}"
+    return None
+
+
 def _changed_modules_since(root: Path, base: str) -> set[Path]:
     """Return set of module roots that have changed/untracked JVM sources since `base`."""
-    try:
-        diff = subprocess.run(
-            ["git", "diff", "--name-only", base],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.splitlines()
-        untracked = subprocess.run(
-            ["git", "ls-files", "--others", "--exclude-standard"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.splitlines()
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        return set()
+    diff = subprocess.run(
+        ["git", "-c", "core.quotepath=false", "diff", "--name-only", base],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    untracked = subprocess.run(
+        ["git", "-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
     mods: set[Path] = set()
     for rel in diff + untracked:
         if not rel.strip():
@@ -300,7 +314,8 @@ def parse_report(xml_path: Path) -> tuple[int, int, int, int, list[str]]:
                 name = tc.attrib.get("name", "")
                 kind = "ERROR" if err_el is not None else "FAIL"
                 el = err_el if err_el is not None else fail_el
-                msg = (el.attrib.get("message") or "").splitlines()[0] if el is not None else ""
+                msg_lines = (el.attrib.get("message") or "").splitlines() if el is not None else []
+                msg = msg_lines[0] if msg_lines else ""
                 label = f"{cls}#{name}" if cls else name
                 failing_cases.append(f"{kind}: {label}" + (f" — {msg}" if msg else ""))
     return tests, failures, errors, skipped, failing_cases
@@ -322,6 +337,12 @@ def main() -> int:
     if args.task is not None and not args.task.strip():
         print("ERROR: --task must be a non-empty Gradle task name", file=sys.stderr)
         return 2
+
+    if args.base is not None:
+        base_err = _validate_base_ref(root, args.base)
+        if base_err is not None:
+            print(f"ERROR: {base_err}", file=sys.stderr)
+            return 2
 
     per_mod_src, (global_build_mtime, global_build_path) = scan_source_mtimes(root)
     mod_src_mtimes = {mod: mtime for mod, (mtime, _p) in per_mod_src.items()}

@@ -32,6 +32,8 @@ done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="${POS_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
+root="${root%/}"
+root="${root:-/}"
 [[ -d "$root" ]] || { echo "ERROR: directory not found: $root" >&2; exit 2; }
 
 build_dir="$root"

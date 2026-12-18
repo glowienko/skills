@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # jvm-gates.sh — run the JVM verification gates in order, one GATE line each.
 # Usage: scripts/jvm-gates.sh --base <REF> [--fix]
-#   test-proof.py (no --base; reads the build's test reports), jvm-invariant-gate.py, spring-props-gate.py,
+#   test-proof.py (with --base to require reports for changed modules), jvm-invariant-gate.py, spring-props-gate.py,
 #   verify-drift.sh --all, and static-gate.py (only when .kt/.kts files changed or are untracked).
 # Gates run from the repo root. static-gate.py runs first so its `ktlint -F` edits precede test-proof.py's
 # freshness check. Each gate's output goes to a temp file; its machine status line (TESTS:, JVM-INVARIANTS:,
@@ -101,7 +101,7 @@ kotlin_untracked="$(git ls-files --others --exclude-standard -- '*.kt' '*.kts')"
 if [ -n "$kotlin_changed" ] || [ -n "$kotlin_untracked" ]; then
   run_gate static python3 "$S/static-gate.py" --base "$BASE" ${FIX[@]+"${FIX[@]}"}
 fi
-run_gate test-proof python3 "$S/test-proof.py"
+run_gate test-proof python3 "$S/test-proof.py" --base "$BASE"
 run_gate jvm-invariant python3 "$S/jvm-invariant-gate.py" --base "$BASE"
 run_gate spring-props python3 "$S/spring-props-gate.py" --base "$BASE"
 run_gate verify-drift "$S/verify-drift.sh" --all

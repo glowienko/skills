@@ -101,8 +101,13 @@ def findings(tool: list[str], cwd: str, files: list[str]) -> collections.Counter
         if m:
             real = os.path.realpath(os.path.join(cwd, m["path"]))
             out[(os.path.relpath(real, os.path.realpath(cwd)), m["line"], m["msg"])] += 1
-    # detekt: 0 clean, 2 findings; 1 crash, 3 invalid config. ktlint: 0 clean, 1 findings.
-    failed = p.returncode in (1, 3) if tool[0] == "detekt" else (p.returncode != 0 and not out)
+    # detekt: 0 clean, 2 findings; any other exit code (1 crash, 3 invalid config, 137 OOM, etc.) is an error.
+    # ktlint: 0 clean, 1 findings.
+    failed = (
+        (p.returncode not in (0, 2) or (p.returncode == 2 and not out))
+        if tool[0] == "detekt"
+        else (p.returncode != 0 and not out)
+    )
     if failed:
         tail = "\n".join(l for l in (p.stdout + p.stderr).splitlines() if not l.startswith("WARNING:"))[-1500:]
         raise ToolError(f"{tool[0]} failed (exit {p.returncode}):\n{tail}")

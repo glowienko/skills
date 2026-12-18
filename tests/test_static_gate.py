@@ -25,6 +25,9 @@ mode = os.environ.get("FAKE_DETEKT_MODE", "scan")
 if mode == "crash":
     print("Internal detekt crash", file=sys.stderr)
     sys.exit(1)
+if mode == "oom":
+    print("Killed (OOM)", file=sys.stderr)
+    sys.exit(137)
 
 files = []
 args = sys.argv[1:]
@@ -152,9 +155,10 @@ class StaticGateTests(unittest.TestCase):
 
     def test_tool_crash_exits_2_never_silent_pass(self):
         (self.repo / "src" / "NewFile.kt").write_text("val ok = 1\n", encoding="utf-8")
-        res = self._run_gate(extra_env={"FAKE_DETEKT_MODE": "crash"})
-        self.assertEqual(res.returncode, 2)
-        self.assertIn("detekt failed", res.stderr)
+        for mode in ("crash", "oom"):
+            res = self._run_gate(extra_env={"FAKE_DETEKT_MODE": mode})
+            self.assertEqual(res.returncode, 2, f"mode={mode}: {res.stdout + res.stderr}")
+            self.assertIn("detekt failed", res.stderr)
 
     def test_missing_unconfigured_tools_skip_exit_0(self):
         if shutil.which("detekt", path="/usr/bin:/bin") or shutil.which("ktlint", path="/usr/bin:/bin"):

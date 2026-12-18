@@ -50,7 +50,20 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from glow_secrets import SAFE_SECRET_VALUE_RE, SECRET_LEAF_KEYS, is_literal_secret as _shared_is_literal_secret  # noqa: E402
+from glow_boot import (  # noqa: E402
+    SKIP_DIRS,
+    boot_version_from_pom_text as _boot_version_from_pom_text,
+    detect_spring_boot_version,
+    resolve_gradle_cache as _resolve_gradle_cache,
+    resolve_maven_repo as _resolve_maven_repo,
+    version_tuple as _version_tuple,
+)
+from glow_secrets import (  # noqa: E402
+    SAFE_SECRET_VALUE_RE,
+    SECRET_LEAF_KEYS,
+    is_literal_secret as _shared_is_literal_secret,
+    strip_scalar_quotes as _strip_scalar_quotes,
+)
 
 CONFIG_FILE_RE = re.compile(
     r"^(?:application|bootstrap)(?:-[A-Za-z0-9_.-]+)?\.(?:ya?ml|properties)$",
@@ -69,23 +82,6 @@ def build_local_config_re(profiles: tuple[str, ...] = DEFAULT_LOCAL_PROFILES) ->
 
 LOCAL_OR_DEV_CONFIG_RE = build_local_config_re(DEFAULT_LOCAL_PROFILES)
 JVM_EXTS = {".java", ".kt", ".kts"}
-SKIP_DIRS = {
-    ".git",
-    ".hg",
-    ".svn",
-    ".idea",
-    ".gradle",
-    ".mvn",
-    ".vscode",
-    ".worktrees",
-    ".claude",
-    ".scratch",
-    "target",
-    "build",
-    "out",
-    "dist",
-    "node_modules",
-}
 # Production-safety invariants: metadata-independent, zero false positives.
 UNSAFE_DDL_AUTO_VALUES = {"update", "create", "create-drop"}
 DDL_AUTO_NORM_KEY = "spring.jpa.hibernate.ddl-auto"
@@ -293,152 +289,6 @@ def parse_properties_keys(text: str) -> list[tuple[int, str, str]]:
     return leaves
 
 
-def _boot_version_from_pom_text(txt: str) -> str | None:
-    m = re.search(
-        r"<artifactId>spring-boot-(?:starter-parent|dependencies)</artifactId>\s*<version>([^<]+)</version>",
-        txt,
-    )
-    if m and not m.group(1).strip().startswith("${"):
-        return m.group(1).strip()
-    m = re.search(r"<spring-boot\.version>([^<]+)</spring-boot\.version>", txt)
-    if m and not m.group(1).strip().startswith("${"):
-        return m.group(1).strip()
-    return None
-
-
-def _parent_gav_from_pom_text(txt: str) -> tuple[str, str, str] | None:
-    pm = re.search(r"<parent>([\s\S]*?)</parent>", txt)
-    if not pm:
-        return None
-    block = pm.group(1)
-    gm = re.search(r"<groupId>([^<]+)</groupId>", block)
-    am = re.search(r"<artifactId>([^<]+)</artifactId>", block)
-    vm = re.search(r"<version>([^<]+)</version>", block)
-    if not (gm and am and vm):
-        return None
-    g, a, v = gm.group(1).strip(), am.group(1).strip(), vm.group(1).strip()
-    if v.startswith("${"):
-        return None
-    return g, a, v
-
-
-def _version_tuple(ver: str) -> tuple[int, ...]:
-    return tuple(int(p) for p in re.findall(r"\d+", ver))
-
-
-def _resolve_m2_pom(group_id: str, artifact_id: str, version: str) -> Path | None:
-    artifact_dir = Path.home() / ".m2" / "repository" / Path(*group_id.split(".")) / artifact_id
-    exact = artifact_dir / version / f"{artifact_id}-{version}.pom"
-    if exact.is_file():
-        return exact
-    # Fall back to highest cached same-major.minor POM in ~/.m2 (e.g. 2026.4.4 -> 2026.4.3)
-    mm = re.match(r"^(\d+\.\d+)\.", version)
-    if not mm or not artifact_dir.is_dir():
-        return None
-    prefix = mm.group(1) + "."
-    candidates: list[tuple[tuple[int, ...], Path]] = []
-    for child in artifact_dir.iterdir():
-        if child.is_dir() and child.name.startswith(prefix):
-            pom = child / f"{artifact_id}-{child.name}.pom"
-            if pom.is_file():
-                candidates.append((_version_tuple(child.name), pom))
-    if not candidates:
-        return None
-    candidates.sort(key=lambda item: item[0], reverse=True)
-    return candidates[0][1]
-
-
-def _detect_boot_version_in_dir(base_dir: Path) -> str | None:
-    pom = base_dir / "pom.xml"
-    if pom.is_file():
-        cur_pom: Path | None = pom
-        for _ in range(6):
-            if cur_pom is None or not cur_pom.is_file():
-                break
-            txt = cur_pom.read_text(encoding="utf-8", errors="ignore")
-            found = _boot_version_from_pom_text(txt)
-            if found:
-                return found
-            gav = _parent_gav_from_pom_text(txt)
-            if not gav:
-                break
-            g, a, v = gav
-            cur_pom = _resolve_m2_pom(g, a, v)
-
-    for name in ("build.gradle.kts", "build.gradle"):
-        gf = base_dir / name
-        if gf.is_file():
-            txt = gf.read_text(encoding="utf-8", errors="ignore")
-            m = re.search(r"""org\.springframework\.boot["']?\s*\)?\s*version\s*["']([^"']+)["']""", txt)
-            if m:
-                return m.group(1).strip()
-
-    catalog = base_dir / "gradle" / "libs.versions.toml"
-    if catalog.is_file():
-        txt = catalog.read_text(encoding="utf-8", errors="ignore")
-        m = re.search(r"""spring[-_]?boot\s*=\s*["']([^"']+)["']""", txt, re.IGNORECASE)
-        if m:
-            return m.group(1).strip()
-
-    return None
-
-
-def _safe_child_dirs(parent: Path) -> list[Path]:
-    children: list[Path] = []
-    try:
-        entries = sorted(parent.iterdir())
-    except OSError:
-        return children
-    for p in entries:
-        try:
-            if p.name in SKIP_DIRS or p.name.startswith(".") or p.is_symlink() or not p.is_dir():
-                continue
-        except OSError:
-            continue
-        children.append(p)
-    return children
-
-
-def _candidate_jvm_build_dirs(repo_root: Path, target_files: list[str] | None = None) -> list[Path]:
-    """Return candidate build roots: changed-file ancestors first, then repo_root, then breadth-first depth 1 and 2."""
-    dirs: list[Path] = []
-    seen: set[Path] = set()
-
-    def _add(p: Path) -> None:
-        if p not in seen:
-            seen.add(p)
-            dirs.append(p)
-
-    if target_files:
-        for rel in target_files:
-            cur = (repo_root / rel).parent
-            while True:
-                if cur == repo_root or repo_root in cur.parents:
-                    if cur.name not in SKIP_DIRS:
-                        _add(cur)
-                if cur == repo_root or cur.parent == cur:
-                    break
-                cur = cur.parent
-
-    _add(repo_root)
-    depth1 = _safe_child_dirs(repo_root)
-    for d1 in depth1:
-        _add(d1)
-    for d1 in depth1:
-        for d2 in _safe_child_dirs(d1):
-            _add(d2)
-    return dirs
-
-
-def detect_spring_boot_version(repo_root: Path, target_files: list[str] | None = None) -> str | None:
-    """Detect pinned Spring Boot version from pom.xml (walking parent POMs in ~/.m2), Gradle, or libs.versions.toml (root or monorepo subdirs)."""
-    for candidate in _candidate_jvm_build_dirs(repo_root, target_files=target_files):
-        found = _detect_boot_version_in_dir(candidate)
-        if found:
-            return found
-    return None
-
-
 class MetadataIndex:
     """Index of Spring Boot configuration metadata for fast relaxed-binding lookup."""
 
@@ -623,40 +473,6 @@ def _load_boot_jars_cached(ver: str, jars: list[str], idx: MetadataIndex) -> Non
         cache_file.write_text(json.dumps(blob, separators=(",", ":")), encoding="utf-8")
     except OSError:
         pass
-
-
-def _resolve_maven_repo(repo_root: Path | None = None) -> Path:
-    env_repo = os.environ.get("MAVEN_REPO_LOCAL", "").strip()
-    if env_repo:
-        return Path(env_repo).expanduser()
-    # Check .mvn/maven.config for -Dmaven.repo.local=...
-    if repo_root is not None:
-        mvn_cfg = repo_root / ".mvn" / "maven.config"
-        if mvn_cfg.is_file():
-            try:
-                cfg_text = mvn_cfg.read_text(encoding="utf-8", errors="ignore")
-                m = re.search(r"-Dmaven\.repo\.local=(\S+)", cfg_text)
-                if m:
-                    return Path(m.group(1).strip("\"'")).expanduser()
-            except OSError:
-                pass
-    # Check ~/.m2/settings.xml for <localRepository>...</localRepository>
-    settings = Path.home() / ".m2" / "settings.xml"
-    if settings.is_file():
-        try:
-            txt = settings.read_text(encoding="utf-8", errors="ignore")
-            m = re.search(r"<localRepository>\s*([^<]+?)\s*</localRepository>", txt)
-            if m:
-                return Path(m.group(1).strip()).expanduser()
-        except OSError:
-            pass
-    return Path.home() / ".m2" / "repository"
-
-
-def _resolve_gradle_cache() -> Path:
-    gradle_home = os.environ.get("GRADLE_USER_HOME", "").strip()
-    base = Path(gradle_home).expanduser() if gradle_home else (Path.home() / ".gradle")
-    return base / "caches" / "modules-2" / "files-2.1"
 
 
 def _eval_maven_local_repo(repo_root: Path) -> Path | None:
@@ -900,13 +716,6 @@ def _local_profile_lines(rel_path: str, text: str, local_profiles: tuple[str, ..
     return local_lines
 
 
-def _strip_scalar_quotes(value: str) -> str:
-    v = value.strip()
-    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
-        return v[1:-1].strip()
-    return v
-
-
 def _yaml_key_values(text: str, target_norm_key: str) -> list[tuple[int, str]]:
     """Return (line_no, raw_value) for a dotted YAML key, including block-sequence (`- item`) values."""
     wanted = normalize_key(target_norm_key)
@@ -959,7 +768,8 @@ def _parse_exposure_value(raw_value: str) -> list[str]:
     v = raw_value.strip()
     if (v.startswith("[") and v.endswith("]")) or (v.startswith("{") and v.endswith("}")):
         v = v[1:-1]
-    v = _strip_scalar_quotes(v)
+    else:
+        v = _strip_scalar_quotes(v)
     tokens: list[str] = []
     for part in v.split(","):
         token = _strip_scalar_quotes(part)

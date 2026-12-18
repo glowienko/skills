@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import atexit
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,29 @@ import tempfile
 import threading
 import time
 from typing import Any
+
+_GATES_DIR = Path(__file__).resolve().parent.parent / "skills" / "jvm-gates" / "scripts"
+if str(_GATES_DIR) not in sys.path:
+    sys.path.insert(0, str(_GATES_DIR))
+from glow_secrets import strip_scalar_quotes as _strip_scalar_quotes  # noqa: E402
+
+
+def _load_gate_module(name: str, filename: str) -> Any:
+    spec = importlib.util.spec_from_file_location(name, _GATES_DIR / filename)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_JIG = _load_gate_module("_glow_sandbox_jig", "jvm-invariant-gate.py")
+_SPG = _load_gate_module("_glow_sandbox_spg", "spring-props-gate.py")
+_strip_js_tokens = _JIG._strip_js_tokens
+_enclosing_paren_span = _JIG._enclosing_paren_span
+_parameter_segment = _JIG._parameter_segment
+_strip_yaml_comment = _SPG.strip_yaml_comment
+_normalize_yaml_key = _SPG.normalize_key
 
 _VALID_SANDBOX_CHECK_KEYS = frozenset(
     {
@@ -55,14 +79,10 @@ _VALID_FILE_CHECK_KEYS = frozenset(
     }
 )
 _VALID_YAML_CHECK_KEYS = frozenset({"key", "label", "equals", "tokens", "allowed_extra_tokens"})
-_KOTLIN_BACKTICK_RE = re.compile(r"`[^`\n]+`")
-_YAML_KEY_RE = re.compile(
-    r"""^(?P<indent>[ \t]*)(?P<list>-\s+)?(?P<key>"[^"]+"|'[^']+'|[^:#\n]+?)\s*:(?P<rest>(?:\s.*|$))"""
-)
 _REQUEST_BODY_ANNOTATION_RE = re.compile(
     r"@(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:RequestBody|ModelAttribute|RequestPart)\b"
 )
-_VALID_ANNOTATION_RE = re.compile(r"@(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:Valid|Validated)\b")
+_VALID_ANNOTATION_RE = _JIG.VALID_ANNOTATION_RE
 _CLAUSE_SPLIT_RE = re.compile(r"(?<!\d)\.(?!\d)|[;:!?\n]")
 _NEG_PREFIX_RE = re.compile(
     r"(?i)(?:\b(?:no|not|never|without|zero|none|nothing|neither|nor|"
@@ -96,82 +116,6 @@ def _compile_flags(flag_str: str) -> int:
     return flags
 
 
-def _blank_non_newlines(segment: str) -> str:
-    return re.sub(r"[^\n]", " ", segment)
-
-
-def _mask_backticks(text: str) -> str:
-    return _KOTLIN_BACKTICK_RE.sub(lambda m: "`" + ("_" * (len(m.group(0)) - 2)) + "`", text)
-
-
-def _strip_js_tokens(text: str, *, is_kt: bool, strip_strings: bool) -> str:
-    """Mask comments (and optionally string/char literals) preserving offsets and newlines."""
-    src = _mask_backticks(text) if is_kt else text
-    out: list[str] = []
-    i = 0
-    n = len(src)
-    while i < n:
-        ch = src[i]
-        if ch == "/" and i + 1 < n and src[i + 1] == "/":
-            end = src.find("\n", i)
-            if end == -1:
-                end = n
-            out.append(_blank_non_newlines(src[i:end]))
-            i = end
-        elif ch == "/" and i + 1 < n and src[i + 1] == "*":
-            depth = 1
-            end = i + 2
-            while end < n and depth > 0:
-                if is_kt and src.startswith("/*", end):
-                    depth += 1
-                    end += 2
-                elif src.startswith("*/", end):
-                    depth -= 1
-                    end += 2
-                else:
-                    end += 1
-            out.append(_blank_non_newlines(src[i:end]))
-            i = end
-        elif src.startswith('"""', i):
-            close = src.find('"""', i + 3)
-            end = n if close == -1 else close + 3
-            segment = src[i:end]
-            out.append(_blank_non_newlines(segment) if strip_strings else segment)
-            i = end
-        elif ch in {'"', "'"}:
-            quote = ch
-            end = i + 1
-            while end < n:
-                if src[end] == "\\":
-                    end += 2
-                elif src[end] == quote:
-                    end += 1
-                    break
-                else:
-                    end += 1
-            segment = src[i:end]
-            out.append(_blank_non_newlines(segment) if strip_strings else segment)
-            i = end
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
-
-
-def _strip_yaml_comment(text: str) -> str:
-    in_single = False
-    in_double = False
-    for i, ch in enumerate(text):
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif ch == "#" and not in_single and not in_double:
-            if i == 0 or text[i - 1].isspace():
-                return text[:i].rstrip()
-    return text.rstrip()
-
-
 def _strip_comments_for_path(content: str, rel_path: str) -> str:
     suffix = Path(rel_path).suffix.lower()
     if suffix in (".yml", ".yaml"):
@@ -189,121 +133,16 @@ def _strip_comments_for_path(content: str, rel_path: str) -> str:
     return content
 
 
-def _strip_scalar_quotes(value: str) -> str:
-    v = value.strip()
-    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
-        return v[1:-1].strip()
-    return v
-
-
-def _normalize_yaml_key(key: str) -> str:
-    cleaned = re.sub(r"\[\d*\]", "", key.strip())
-    parts = [re.sub(r"[-_]", "", seg).lower() for seg in cleaned.split(".") if seg]
-    return ".".join(parts)
-
-
 def _yaml_key_values(text: str, target_key: str) -> list[str]:
     """Return scalar/sequence values for a dotted YAML key after comment removal."""
-    wanted = _normalize_yaml_key(target_key)
-    out: list[str] = []
-    stack: list[tuple[int, str]] = []
-    sequence_indent: int | None = None
-    for raw_line in text.splitlines():
-        expanded = raw_line.expandtabs(2)
-        stripped = _strip_yaml_comment(expanded).strip()
-        if not stripped:
-            continue
-        indent = len(expanded) - len(expanded.lstrip(" "))
-        if stripped in ("---", "..."):
-            stack.clear()
-            sequence_indent = None
-            continue
-        if sequence_indent is not None:
-            if stripped.startswith("-") and indent >= sequence_indent:
-                item = _strip_scalar_quotes(stripped[1:].strip())
-                if item:
-                    out.append(item)
-                continue
-            sequence_indent = None
-        m = _YAML_KEY_RE.match(expanded)
-        if not m:
-            continue
-        key_seg = _strip_scalar_quotes(m.group("key").strip())
-        if not key_seg or key_seg == "<<":
-            continue
-        rest = _strip_yaml_comment(m.group("rest")).strip()
-        while stack and stack[-1][0] >= indent:
-            stack.pop()
-        parent = ".".join(seg for _, seg in stack if seg)
-        full_key = f"{parent}.{key_seg}" if parent else key_seg
-        if rest == "":
-            if _normalize_yaml_key(full_key) == wanted:
-                sequence_indent = indent
-            stack.append((indent, key_seg))
-        elif _normalize_yaml_key(full_key) == wanted:
-            out.append(_strip_scalar_quotes(rest))
-    return out
+    return [_strip_scalar_quotes(val) for _ln, val in _SPG._yaml_key_values(text, target_key)]
 
 
 def _yaml_value_tokens(values: list[str]) -> list[str]:
     tokens: list[str] = []
     for value in values:
-        v = value.strip()
-        if (v.startswith("[") and v.endswith("]")) or (v.startswith("{") and v.endswith("}")):
-            v = v[1:-1]
-        for part in v.split(","):
-            token = _strip_scalar_quotes(part)
-            if token:
-                tokens.append(token)
+        tokens.extend(_SPG._parse_exposure_value(value))
     return tokens
-
-
-def _enclosing_paren_span(code: str, pos: int) -> tuple[int, int] | None:
-    depth = 0
-    open_pos = -1
-    i = pos - 1
-    while i >= 0:
-        ch = code[i]
-        if ch == ")":
-            depth += 1
-        elif ch == "(":
-            if depth == 0:
-                open_pos = i
-                break
-            depth -= 1
-        i -= 1
-    if open_pos < 0:
-        return None
-    depth = 0
-    i = open_pos
-    while i < len(code):
-        ch = code[i]
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return open_pos, i
-        i += 1
-    return None
-
-
-def _parameter_segment(code: str, open_pos: int, close_pos: int, pos: int) -> str:
-    depth = 0
-    seg_start = open_pos + 1
-    i = open_pos + 1
-    while i < close_pos:
-        ch = code[i]
-        if ch in "([{<":
-            depth += 1
-        elif ch in ")]}>":
-            depth = max(0, depth - 1)
-        elif ch == "," and depth == 0:
-            if pos < i:
-                return code[seg_start:i]
-            seg_start = i + 1
-        i += 1
-    return code[seg_start:close_pos]
 
 
 def _kotlin_request_body_has_valid(content: str) -> bool:
@@ -334,7 +173,7 @@ def _kotlin_code_without_imports(content: str) -> str:
 
 def _kotlin_jwt_audience_validator_ok(content: str) -> bool:
     code = _kotlin_code_without_imports(content)
-    if not re.search(r"(?<![A-Za-z0-9_])setJwtValidator\s*\(", code):
+    if not re.search(r"(?<![A-Za-z0-9_])(?:setJwtValidator\s*\(|jwtValidator\s*=)", code):
         return False
     if re.search(
         r"""\bJwtClaimValidator\s*(?:<[^;{}]*>)?\s*\([^;{}]*(?:["']aud["']|\bJwtClaimNames\.AUD\b)""",
@@ -353,7 +192,7 @@ def _kotlin_jwt_audience_validator_ok(content: str) -> bool:
         return True
     if re.search(r"\bOAuth2TokenValidator\s*(?:<[^;{}]*>)?\s*(?:\(|\{)", code):
         return True
-    if re.search(r"\b(?:implements|:)\s*[^\n{]*\bOAuth2TokenValidator\b", code):
+    if re.search(r"(?:\bimplements\b|:)\s*[^\n{]*\bOAuth2TokenValidator\b", code):
         return True
     return False
 
@@ -1713,6 +1552,21 @@ def apply_mock_sandbox_patch(
 # ---------------------------------------------------------------------------
 
 
+def _run_sandbox_cli(
+    cmd: list[str], *, cwd: Path, stdin_text: str, timeout: int, cli_name: str
+) -> tuple[subprocess.CompletedProcess[str] | None, float, dict[str, Any] | None]:
+    t0 = time.monotonic()
+    try:
+        proc = subprocess.run(
+            cmd, cwd=str(cwd), env=_working_git_env(), input=stdin_text, capture_output=True, text=True, timeout=timeout
+        )
+        return proc, round(time.monotonic() - t0, 4), None
+    except FileNotFoundError:
+        return None, round(time.monotonic() - t0, 4), {"text": "", "wall_seconds": round(time.monotonic() - t0, 4), "error": f"{cli_name} CLI not found on PATH"}
+    except subprocess.TimeoutExpired:
+        return None, round(time.monotonic() - t0, 4), {"text": "", "wall_seconds": round(time.monotonic() - t0, 4), "error": f"{cli_name} sandbox timed out after {timeout}s"}
+
+
 def invoke_hermes_sandbox(
     *,
     cwd: Path,
@@ -1760,27 +1614,9 @@ def invoke_hermes_sandbox(
         f"{user_prompt}\n"
         "</TASK>\n"
     )
-    t0 = time.monotonic()
-    try:
-        proc = subprocess.run(
-            cmd,
-            cwd=str(cwd),
-            env=_working_git_env(),
-            input=combined_query,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-    except FileNotFoundError:
-        return {"text": "", "wall_seconds": round(time.monotonic() - t0, 4), "error": "hermes CLI not found on PATH"}
-    except subprocess.TimeoutExpired:
-        return {
-            "text": "",
-            "wall_seconds": round(time.monotonic() - t0, 4),
-            "error": f"hermes sandbox timed out after {timeout}s",
-        }
-
-    wall = round(time.monotonic() - t0, 4)
+    proc, wall, err_resp = _run_sandbox_cli(cmd, cwd=cwd, stdin_text=combined_query, timeout=timeout, cli_name="hermes")
+    if err_resp is not None or proc is None:
+        return err_resp or {"text": "", "wall_seconds": wall, "error": "hermes failed"}
     result_event: dict[str, Any] | None = None
     stream_chunks: list[str] = []
     reported_model = model or "hermes-default"
@@ -1863,27 +1699,9 @@ def invoke_claude_sandbox(
         "--append-system-prompt",
         system_prompt,
     ]
-    t0 = time.monotonic()
-    try:
-        proc = subprocess.run(
-            cmd,
-            cwd=str(cwd),
-            env=_working_git_env(),
-            input=user_prompt,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-    except FileNotFoundError:
-        return {"text": "", "wall_seconds": round(time.monotonic() - t0, 4), "error": "claude CLI not found on PATH"}
-    except subprocess.TimeoutExpired:
-        return {
-            "text": "",
-            "wall_seconds": round(time.monotonic() - t0, 4),
-            "error": f"claude sandbox timed out after {timeout}s",
-        }
-
-    wall = round(time.monotonic() - t0, 4)
+    proc, wall, err_resp = _run_sandbox_cli(cmd, cwd=cwd, stdin_text=user_prompt, timeout=timeout, cli_name="claude")
+    if err_resp is not None or proc is None:
+        return err_resp or {"text": "", "wall_seconds": wall, "error": "claude failed"}
     stdout = (proc.stdout or "").strip()
     stderr = (proc.stderr or "").strip()
     payload: dict[str, Any] | None = None

@@ -61,7 +61,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from glow_boot import detect_spring_boot_major, version_tuple  # noqa: E402
+from glow_boot import SKIP_DIRS, detect_spring_boot_major, version_tuple  # noqa: E402
 
 JVM_EXTS = {".java", ".kt", ".kts"}
 MIGRATION_EXTS = {".sql", ".xml", ".yml", ".yaml", ".json", ".kt", ".java"}
@@ -166,7 +166,9 @@ TX_NETWORK_IO_RE = re.compile(
     r"getForObject|getForEntity|postForObject|postForEntity)\s*\("
 )
 JPA_ENTITY_TYPE_RE = re.compile(r"@(?:Entity|Embeddable|MappedSuperclass)\b")
-JPA_TO_ONE_RE = re.compile(r"@(?:jakarta\s*\.\s*persistence\s*\.\s*)?(?:ManyToOne|OneToOne)\b")
+JPA_TO_ONE_RE = re.compile(
+    r"@(?:(?:field|get|property):)?(?:jakarta\s*\.\s*persistence\s*\.\s*)?(?:ManyToOne|OneToOne)\b"
+)
 FETCH_LAZY_RE = re.compile(r"\bFetchType\s*\.\s*LAZY\b")
 CONTROLLER_ADVICE_RE = re.compile(r"@(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:RestControllerAdvice|ControllerAdvice)\b")
 EXCEPTION_HANDLER_RE = re.compile(r"@(?:[A-Za-z_][A-Za-z0-9_]*\.)*ExceptionHandler\b")
@@ -204,7 +206,9 @@ CONTROLLER_ANNOTATION_RE = re.compile(r"@(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:RestCon
 REQUEST_BODY_OR_MODEL_ATTRIBUTE_RE = re.compile(
     r"@(?:org\.springframework\.web\.bind\.annotation\.)?(?:RequestBody|ModelAttribute|RequestPart)\b"
 )
-VALID_ANNOTATION_RE = re.compile(r"@(?:[A-Za-z_][A-Za-z0-9_]*\.)*Valid(?:ated)?\b")
+VALID_ANNOTATION_RE = re.compile(
+    r"@(?:(?:param|field|get|setparam|property):)?(?:[A-Za-z_][A-Za-z0-9_]*\.)*Valid(?:ated)?\b"
+)
 ANNOTATION_NAME_RE = re.compile(
     r"@[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)*(?::[A-Za-z_][A-Za-z0-9_]*)?"
 )
@@ -258,7 +262,10 @@ NON_MODEL_REQUEST_TYPES = {
     "HttpEntity", "HttpHeaders", "File", "Path",
 }
 COLLECTION_REQUEST_WRAPPERS = {"List", "Set", "Collection", "Iterable", "Optional", "Array"}
-EAGER_COLLECTION_RE = re.compile(r"@(?:OneToMany|ManyToMany)\s*\([^)]*FetchType\s*\.\s*EAGER[^)]*\)", re.DOTALL)
+EAGER_COLLECTION_RE = re.compile(
+    r"@(?:(?:field|get|property):)?(?:jakarta\s*\.\s*persistence\s*\.\s*)?(?:OneToMany|ManyToMany)\s*\([^)]*FetchType\s*\.\s*EAGER[^)]*\)",
+    re.DOTALL,
+)
 HTTP_CLIENT_BUILD_RE = re.compile(
     r"\b(?:RestClient\s*\.\s*builder\s*\(|WebClient\s*\.\s*builder\s*\(|new\s+RestTemplate\s*\(\s*\))"
 )
@@ -330,8 +337,26 @@ def _strip_js_tokens(text: str, *, is_kt: bool, strip_strings: bool) -> str:
             out.append(_blank_non_newlines(src[i:end]))
             i = end
         elif src.startswith('"""', i):
-            close = src.find('"""', i + 3)
-            end = n if close == -1 else close + 3
+            if is_kt:
+                close = src.find('"""', i + 3)
+                if close == -1:
+                    end = n
+                else:
+                    end = close + 3
+                    while end < n and src[end] == '"':
+                        end += 1
+            else:
+                end = i + 3
+                while end < n:
+                    if src[end] == "\\":
+                        end += 2
+                    elif src.startswith('"""', end):
+                        end += 3
+                        while end < n and src[end] == '"':
+                            end += 1
+                        break
+                    else:
+                        end += 1
             segment = src[i:end]
             out.append(_blank_non_newlines(segment) if strip_strings else segment)
             i = end
@@ -681,9 +706,7 @@ def scan_self_invocation(code: str, is_kt: bool) -> list[tuple[int, str, str]]:
     for i, raw in enumerate(lines):
         if not PROXY_ANNO_RE.search(raw):
             continue
-        stripped = raw.strip()
-        same_line_decl = strip_leading_annotations(stripped)
-        target_line = (i, same_line_decl) if same_line_decl else next_declaration_line(lines, i)
+        target_line = _annotated_declaration(lines, i)
         if target_line is None:
             continue
         t_idx, t_decl = target_line
@@ -813,16 +836,59 @@ def _detect_helm_multi_replica(repo_root: Path) -> bool:
     return False
 
 
-def _detect_kotlin_compiler_plugins(repo_root: Path) -> tuple[bool, bool, bool]:
-    """Return (has_kotlin_build, has_allopen_spring, has_jpa_noarg)."""
+def _detect_kotlin_compiler_plugins(
+    repo_root: Path, target_files: list[str] | None = None
+) -> tuple[bool, bool, bool]:
+    """Return (has_kotlin_build, has_allopen_spring, has_jpa_noarg) across root, submodules, buildSrc, and catalogs."""
+    candidate_dirs: list[Path] = []
+    seen_dirs: set[Path] = set()
+
+    def _add_dir(d: Path) -> None:
+        r = d.resolve()
+        if r not in seen_dirs and r.is_dir():
+            seen_dirs.add(r)
+            candidate_dirs.append(r)
+
+    _add_dir(repo_root)
+    if target_files:
+        for rel in target_files:
+            cur = (repo_root / rel).resolve().parent
+            while cur != repo_root.parent and len(cur.parts) >= len(repo_root.parts):
+                _add_dir(cur)
+                if cur == repo_root:
+                    break
+                cur = cur.parent
+    try:
+        for child in sorted(repo_root.iterdir()):
+            if child.is_dir() and not child.is_symlink() and child.name not in SKIP_DIRS and not child.name.startswith("."):
+                _add_dir(child)
+    except OSError:
+        pass
+
     build_texts: list[str] = []
-    for name in ("build.gradle.kts", "build.gradle", "pom.xml"):
-        p = repo_root / name
-        if p.is_file():
-            try:
-                build_texts.append(p.read_text(encoding="utf-8", errors="ignore"))
-            except OSError:
-                pass
+    for d in candidate_dirs:
+        for name in ("build.gradle.kts", "build.gradle", "pom.xml"):
+            p = d / name
+            if p.is_file():
+                try:
+                    build_texts.append(p.read_text(encoding="utf-8", errors="ignore"))
+                except OSError:
+                    pass
+        gdir = d / "gradle"
+        if gdir.is_dir():
+            for toml in sorted(gdir.glob("*.versions.toml")):
+                try:
+                    build_texts.append(toml.read_text(encoding="utf-8", errors="ignore"))
+                except OSError:
+                    pass
+    build_src = repo_root / "buildSrc"
+    if build_src.is_dir():
+        for sub in sorted(build_src.rglob("*.gradle*")):
+            if sub.is_file():
+                try:
+                    build_texts.append(sub.read_text(encoding="utf-8", errors="ignore"))
+                except OSError:
+                    pass
     if not build_texts:
         return False, True, True
     combined = "\n".join(build_texts)
@@ -832,10 +898,16 @@ def _detect_kotlin_compiler_plugins(repo_root: Path) -> tuple[bool, bool, bool]:
     if not has_kotlin:
         return False, True, True
     has_allopen = bool(
-        re.search(r"plugin\.spring|kotlin\(\s*\"plugin\.spring\"\s*\)|kotlin-spring|allopen|<plugin>spring</plugin>", combined)
+        re.search(
+            r"plugin\.spring|kotlin\(\s*\"plugin\.spring\"\s*\)|kotlin-spring|allopen|<plugin>spring</plugin>|libs\.plugins\.kotlin\.spring",
+            combined,
+        )
     )
     has_jpa = bool(
-        re.search(r"plugin\.jpa|kotlin\(\s*\"plugin\.jpa\"\s*\)|kotlin-jpa|noarg|<plugin>jpa</plugin>", combined)
+        re.search(
+            r"plugin\.jpa|kotlin\(\s*\"plugin\.jpa\"\s*\)|kotlin-jpa|noarg|<plugin>jpa</plugin>|libs\.plugins\.kotlin\.jpa",
+            combined,
+        )
     )
     return True, has_allopen, has_jpa
 
@@ -921,6 +993,11 @@ def strip_leading_annotations(line: str) -> str:
             break
         s = rem
     return s
+
+
+def _annotated_declaration(lines: list[str], idx: int) -> tuple[int, str] | None:
+    same_line_decl = strip_leading_annotations(lines[idx].strip())
+    return (idx, same_line_decl) if same_line_decl else next_declaration_line(lines, idx)
 
 
 def next_declaration_line(lines: list[str], start_idx: int, max_lookahead: int = 12) -> tuple[int, str] | None:
@@ -1300,9 +1377,7 @@ def scan_network_io_in_transaction(code: str, *, is_kt: bool) -> list[tuple[int,
     for i, raw in enumerate(lines):
         if not TRANSACTIONAL_RE.search(raw):
             continue
-        stripped = raw.strip()
-        same_line_decl = strip_leading_annotations(stripped)
-        target_line = (i, same_line_decl) if same_line_decl else next_declaration_line(lines, i)
+        target_line = _annotated_declaration(lines, i)
         if target_line is None:
             continue
         t_idx, t_decl = target_line
@@ -1369,9 +1444,7 @@ def scan_exception_message_in_handler(code: str, *, is_kt: bool) -> list[tuple[i
     for i, raw in enumerate(lines):
         if not EXCEPTION_HANDLER_RE.search(raw):
             continue
-        stripped = raw.strip()
-        same_line_decl = strip_leading_annotations(stripped)
-        target_line = (i, same_line_decl) if same_line_decl else next_declaration_line(lines, i)
+        target_line = _annotated_declaration(lines, i)
         if target_line is None:
             continue
         t_idx, t_decl = target_line
@@ -1451,9 +1524,7 @@ def scan_non_static_testcontainers(code: str, *, is_kt: bool) -> list[tuple[int,
     for i, raw in enumerate(lines):
         if not CONTAINER_ANNO_RE.search(raw):
             continue
-        stripped = raw.strip()
-        same_line_decl = strip_leading_annotations(stripped)
-        target_line = (i, same_line_decl) if same_line_decl else next_declaration_line(lines, i)
+        target_line = _annotated_declaration(lines, i)
         if target_line is None:
             continue
         t_idx, t_decl = target_line
@@ -1538,7 +1609,7 @@ def scan_jvm_file(
     is_kt = ext in {".kt", ".kts"}
     cleaned = strip_comments(content, is_kt=is_kt)
     code_no_strings = strip_comments_and_strings(content, is_kt=is_kt)
-    lines = cleaned.splitlines()
+    lines = code_no_strings.splitlines()
     paren_depths = _paren_depth_at_line_starts(code_no_strings)
     test_file = is_test_path(rel_path)
     domain_file = is_domain_path(rel_path, extra_domain_packages)
@@ -1553,8 +1624,7 @@ def scan_jvm_file(
 
         # 1. @Transactional on private method
         if TRANSACTIONAL_RE.search(raw):
-            same_line_decl = strip_leading_annotations(stripped)
-            target_line = (i, same_line_decl) if same_line_decl else next_declaration_line(lines, i)
+            target_line = _annotated_declaration(lines, i)
             if target_line is not None:
                 t_idx, t_decl = target_line
                 if is_kt and KOTLIN_PRIVATE_FUN_RE.search(t_decl):
@@ -1564,8 +1634,7 @@ def scan_jvm_file(
 
         # 2. @Entity on Kotlin data class + missing kotlin-jpa plugin
         if is_kt and ENTITY_RE.search(raw):
-            same_line_decl = strip_leading_annotations(stripped)
-            target_line = (i, same_line_decl) if same_line_decl else next_declaration_line(lines, i)
+            target_line = _annotated_declaration(lines, i)
             if target_line is not None:
                 t_idx, t_decl = target_line
                 if KOTLIN_DATA_CLASS_RE.search(t_decl):
@@ -1579,8 +1648,7 @@ def scan_jvm_file(
 
         # 18a. Missing kotlin-spring / allopen plugin on proxied Kotlin class
         if is_kt and not test_file and has_kt_build and not has_allopen and ALLOPEN_ANNO_RE.search(raw):
-            same_line_decl = strip_leading_annotations(stripped)
-            target_line = (i, same_line_decl) if same_line_decl else next_declaration_line(lines, i)
+            target_line = _annotated_declaration(lines, i)
             if target_line is not None:
                 t_idx, t_decl = target_line
                 if re.search(r"\bclass\b", t_decl) and not re.search(r"\b(?:open|abstract)\b", t_decl):
@@ -1622,8 +1690,7 @@ def scan_jvm_file(
                     )
                 )
             else:
-                same_line_decl = strip_leading_annotations(stripped)
-                target_line = (i, same_line_decl) if same_line_decl else next_declaration_line(lines, i)
+                target_line = _annotated_declaration(lines, i)
                 if target_line is not None:
                     t_idx, t_decl = target_line
                     if is_kt:
@@ -2004,10 +2071,10 @@ def _fresh_finding_lines(
     return sorted(chosen[:fresh])
 
 
-def _normalize_target_file(raw: str, root: Path) -> str:
+def _normalize_target_file(raw: str, root: Path, base_cwd: Path | None = None) -> str:
     p = Path(raw)
     if not p.is_absolute():
-        p = (Path.cwd() / p).resolve()
+        p = ((base_cwd or Path.cwd()) / p).resolve()
     else:
         p = p.resolve()
     try:
@@ -2026,6 +2093,7 @@ def main() -> int:
     if not args.base and not args.file:
         ap.error("one of --base or --file is required")
 
+    orig_cwd = Path.cwd().resolve()
     changed: dict[str, tuple[str, str]] = {}
     untracked: set[str] = set()
     try:
@@ -2035,7 +2103,7 @@ def main() -> int:
             changed, untracked = changed_files(args.base)
         else:
             r = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
-            root = r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else str(Path.cwd())
+            root = r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else str(orig_cwd)
             os.chdir(root)
     except subprocess.CalledProcessError as exc:
         print(f"ERROR: {exc.stderr.strip() or exc}", file=sys.stderr)
@@ -2044,13 +2112,12 @@ def main() -> int:
     root_path = Path(root).resolve()
     extra_domain_packages = _load_agents_domain_packages(root_path)
     helm_multi_replica = _detect_helm_multi_replica(root_path)
-    kotlin_plugins = _detect_kotlin_compiler_plugins(root_path)
 
     blocker_report: list[str] = []
     warning_report: list[str] = []
 
     if args.file:
-        target_files = [_normalize_target_file(f, root_path) for f in args.file]
+        target_files = [_normalize_target_file(f, root_path, orig_cwd) for f in args.file]
         target_set = set(target_files)
         if args.base:
             blocker_report.extend(_check_flyway_hygiene(args.base, root_path, changed, untracked, target_set))
@@ -2065,6 +2132,7 @@ def main() -> int:
             if Path(p).suffix in JVM_EXTS and os.path.isfile(p)
         )
 
+    kotlin_plugins = _detect_kotlin_compiler_plugins(root_path, target_files=all_jvm or None)
     boot_major = detect_spring_boot_major(root_path, args.boot_version, target_files=all_jvm or None)
 
     current_resilience4j: dict[str, int] = {}
