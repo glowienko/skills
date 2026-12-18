@@ -2348,8 +2348,11 @@ class SandboxAndSplitOutTests(unittest.TestCase):
 
         # W1: failing regression tier must surface NEEDS REVIEW, not a green VERIFIED pill
         svg_hermes = rs.render_svg(base, hermes)
+        reg_cases = [c for c in hermes["cases"] if c.get("tier", "regression") == "regression"]
+        reg_acc = sum(1 for c in reg_cases if c.get("pass^k") == 1.0)
+        self.assertLess(reg_acc, len(reg_cases), "expected regression failure in live scorecard fixture")
         self.assertEqual(pill(svg_hermes), "NEEDS REVIEW")
-        self.assertIn("Exec · Regression (12/14)", svg_hermes)
+        self.assertIn(f"Exec · Regression ({reg_acc}/{len(reg_cases)})", svg_hermes)
 
         # W2: capability-only exec scorecard has no regression tier -> fail closed
         cap_only = json.loads(

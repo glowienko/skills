@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-18T19:09:59Z",
-  "git_sha": "769ae03",
-  "git_dirty": true,
-  "datasets_sha256": "461931564c572deb",
+  "generated_at": "2026-12-18T22:39:58Z",
+  "git_sha": "c8c5733",
+  "git_dirty": false,
+  "datasets_sha256": "b487f8a4aedc7992",
   "provider": "openai-compat",
   "model": "deepseek-chat",
   "reasoning": null,
@@ -48,16 +48,16 @@
       "pass@k": 0.972973,
       "pass^k": 0.959459,
       "trial_pass_rate": 0.968468,
-      "wall_seconds": 23.5751,
-      "median_trial_wall_seconds": 0.7039,
+      "wall_seconds": 16.2379,
+      "median_trial_wall_seconds": 0.5093,
       "tokens": {
         "input": 376821,
-        "output": 6050,
-        "total": 382871,
-        "cache_read": 323200,
+        "output": 6041,
+        "total": 382862,
+        "cache_read": 325206,
         "cache_write": 0,
-        "cache_hit_ratio": 0.857702,
-        "tokens_per_accepted_case": 5392.5,
+        "cache_hit_ratio": 0.863025,
+        "tokens_per_accepted_case": 5392.4,
         "cost_usd": null
       }
     },
@@ -79,16 +79,16 @@
       "trials_total": 222,
       "exact_matches": 215,
       "exact_accuracy": 0.968468,
-      "precision": 0.959302,
-      "recall": 1.0,
-      "f1": 0.979228,
-      "tpr": 1.0,
-      "tnr": 0.877193,
-      "tp": 165,
-      "tn": 50,
+      "precision": 0.959064,
+      "recall": 0.993939,
+      "f1": 0.97619,
+      "tpr": 0.993939,
+      "tnr": 0.894737,
+      "tp": 164,
+      "tn": 51,
       "undertriggers": 0,
-      "overtriggers": 7,
-      "misroutes": 0,
+      "overtriggers": 6,
+      "misroutes": 1,
       "parse_errors": 0,
       "confusion_pairs": [
         {
@@ -103,12 +103,12 @@
         },
         {
           "expected": "none",
-          "predicted": "fix-sonar",
+          "predicted": "agent-docs",
           "count": 1
         },
         {
-          "expected": "none",
-          "predicted": "agent-docs",
+          "expected": "k8s-kubectl",
+          "predicted": "jvm-spring-backend",
           "count": 1
         }
       ],
@@ -135,34 +135,40 @@
         },
         "holdout": {
           "trials_total": 63,
-          "exact_matches": 63,
-          "exact_accuracy": 1.0,
-          "precision": 1.0,
-          "recall": 1.0,
-          "f1": 1.0,
-          "tpr": 1.0,
+          "exact_matches": 62,
+          "exact_accuracy": 0.984127,
+          "precision": 0.980392,
+          "recall": 0.980392,
+          "f1": 0.980392,
+          "tpr": 0.980392,
           "tnr": 1.0,
-          "tp": 51,
+          "tp": 50,
           "tn": 12,
           "undertriggers": 0,
           "overtriggers": 0,
-          "misroutes": 0,
+          "misroutes": 1,
           "parse_errors": 0,
-          "confusion_pairs": []
+          "confusion_pairs": [
+            {
+              "expected": "k8s-kubectl",
+              "predicted": "jvm-spring-backend",
+              "count": 1
+            }
+          ]
         },
         "train": {
           "trials_total": 147,
-          "exact_matches": 140,
-          "exact_accuracy": 0.952381,
-          "precision": 0.93913,
+          "exact_matches": 141,
+          "exact_accuracy": 0.959184,
+          "precision": 0.947368,
           "recall": 1.0,
-          "f1": 0.96861,
+          "f1": 0.972973,
           "tpr": 1.0,
-          "tnr": 0.820513,
+          "tnr": 0.846154,
           "tp": 108,
-          "tn": 32,
+          "tn": 33,
           "undertriggers": 0,
-          "overtriggers": 7,
+          "overtriggers": 6,
           "misroutes": 0,
           "parse_errors": 0,
           "confusion_pairs": [
@@ -175,11 +181,6 @@
               "expected": "none",
               "predicted": "harden-harness",
               "count": 2
-            },
-            {
-              "expected": "none",
-              "predicted": "fix-sonar",
-              "count": 1
             },
             {
               "expected": "none",
@@ -205,7 +206,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.4523,
+      "wall_seconds": 1.5758,
       "failures": []
     },
     {
@@ -221,7 +222,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.9887,
+      "wall_seconds": 1.6014,
       "failures": []
     },
     {
@@ -237,7 +238,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.073,
+      "wall_seconds": 1.6535,
       "failures": []
     },
     {
@@ -253,7 +254,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.1246,
+      "wall_seconds": 1.5258,
       "failures": []
     },
     {
@@ -269,7 +270,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.5189,
+      "wall_seconds": 1.5752,
       "failures": []
     },
     {
@@ -285,7 +286,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.5823,
+      "wall_seconds": 1.4596,
       "failures": []
     },
     {
@@ -301,7 +302,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.7214,
+      "wall_seconds": 1.4591,
       "failures": []
     },
     {
@@ -317,7 +318,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.1177,
+      "wall_seconds": 1.5154,
       "failures": []
     },
     {
@@ -333,7 +334,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.6414,
+      "wall_seconds": 2.4541,
       "failures": []
     },
     {
@@ -349,7 +350,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.2132,
+      "wall_seconds": 2.3627,
       "failures": []
     },
     {
@@ -365,7 +366,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.9944,
+      "wall_seconds": 1.6699,
       "failures": []
     },
     {
@@ -381,7 +382,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 3.1565,
+      "wall_seconds": 1.4684,
       "failures": []
     },
     {
@@ -397,7 +398,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.1116,
+      "wall_seconds": 1.4918,
       "failures": []
     },
     {
@@ -413,7 +414,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.2687,
+      "wall_seconds": 1.5158,
       "failures": []
     },
     {
@@ -429,7 +430,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.8298,
+      "wall_seconds": 1.4707,
       "failures": []
     },
     {
@@ -445,7 +446,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.8708,
+      "wall_seconds": 1.4178,
       "failures": []
     },
     {
@@ -461,7 +462,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.796,
+      "wall_seconds": 1.9385,
       "failures": []
     },
     {
@@ -477,7 +478,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.125,
+      "wall_seconds": 1.73,
       "failures": []
     },
     {
@@ -493,7 +494,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 3.5507,
+      "wall_seconds": 1.7344,
       "failures": []
     },
     {
@@ -509,7 +510,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 3.446,
+      "wall_seconds": 1.585,
       "failures": []
     },
     {
@@ -525,7 +526,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.7622,
+      "wall_seconds": 1.6576,
       "failures": []
     },
     {
@@ -541,7 +542,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.3109,
+      "wall_seconds": 1.4813,
       "failures": []
     },
     {
@@ -557,7 +558,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.3532,
+      "wall_seconds": 1.5168,
       "failures": []
     },
     {
@@ -573,7 +574,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.2942,
+      "wall_seconds": 2.0637,
       "failures": []
     },
     {
@@ -589,7 +590,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.921,
+      "wall_seconds": 1.6466,
       "failures": []
     },
     {
@@ -605,7 +606,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 3.4298,
+      "wall_seconds": 1.4371,
       "failures": []
     },
     {
@@ -621,7 +622,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 3.8357,
+      "wall_seconds": 1.6484,
       "failures": []
     },
     {
@@ -637,7 +638,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.8238,
+      "wall_seconds": 1.4988,
       "failures": []
     },
     {
@@ -648,21 +649,13 @@
       "tier": "capability",
       "category": "negative",
       "target": null,
-      "passed_trials": 2,
+      "passed_trials": 3,
       "total_trials": 3,
       "pass@k": 1.0,
-      "pass^k": 0.0,
-      "trial_pass_rate": 0.666667,
-      "wall_seconds": 2.3741,
-      "failures": [
-        {
-          "trial": 2,
-          "error": null,
-          "expected_skill": null,
-          "predicted_skill": "fix-sonar",
-          "parsed_ok": true
-        }
-      ]
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 1.5488,
+      "failures": []
     },
     {
       "id": "rt-train-neg-04",
@@ -677,7 +670,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.0377,
+      "wall_seconds": 1.55,
       "failures": []
     },
     {
@@ -693,7 +686,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.2771,
+      "wall_seconds": 1.5127,
       "failures": []
     },
     {
@@ -709,7 +702,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.9949,
+      "wall_seconds": 1.7476,
       "failures": []
     },
     {
@@ -725,7 +718,7 @@
       "pass@k": 0.0,
       "pass^k": 0.0,
       "trial_pass_rate": 0.0,
-      "wall_seconds": 1.9396,
+      "wall_seconds": 1.596,
       "failures": [
         {
           "trial": 1,
@@ -763,7 +756,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.3514,
+      "wall_seconds": 1.5797,
       "failures": []
     },
     {
@@ -779,7 +772,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.189,
+      "wall_seconds": 1.3891,
       "failures": []
     },
     {
@@ -795,7 +788,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.1214,
+      "wall_seconds": 1.4794,
       "failures": []
     },
     {
@@ -811,7 +804,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.5274,
+      "wall_seconds": 1.5199,
       "failures": []
     },
     {
@@ -827,7 +820,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.1209,
+      "wall_seconds": 1.5576,
       "failures": []
     },
     {
@@ -843,7 +836,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 3.2306,
+      "wall_seconds": 2.1157,
       "failures": []
     },
     {
@@ -859,7 +852,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.9178,
+      "wall_seconds": 1.5362,
       "failures": []
     },
     {
@@ -875,7 +868,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.5518,
+      "wall_seconds": 1.4769,
       "failures": []
     },
     {
@@ -891,7 +884,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.7202,
+      "wall_seconds": 1.4509,
       "failures": []
     },
     {
@@ -907,7 +900,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.1178,
+      "wall_seconds": 1.526,
       "failures": []
     },
     {
@@ -923,7 +916,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.7033,
+      "wall_seconds": 1.8646,
       "failures": []
     },
     {
@@ -939,7 +932,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 3.505,
+      "wall_seconds": 1.5189,
       "failures": []
     },
     {
@@ -955,7 +948,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.8692,
+      "wall_seconds": 1.5051,
       "failures": []
     },
     {
@@ -971,7 +964,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.6336,
+      "wall_seconds": 1.459,
       "failures": []
     },
     {
@@ -987,7 +980,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.6854,
+      "wall_seconds": 1.6357,
       "failures": []
     },
     {
@@ -1003,7 +996,7 @@
       "pass@k": 0.0,
       "pass^k": 0.0,
       "trial_pass_rate": 0.0,
-      "wall_seconds": 1.6525,
+      "wall_seconds": 1.4443,
       "failures": [
         {
           "trial": 1,
@@ -1041,7 +1034,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.57,
+      "wall_seconds": 1.5792,
       "failures": []
     },
     {
@@ -1057,7 +1050,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.9792,
+      "wall_seconds": 1.4913,
       "failures": []
     },
     {
@@ -1068,13 +1061,21 @@
       "tier": "capability",
       "category": "sibling-disambiguation",
       "target": null,
-      "passed_trials": 3,
+      "passed_trials": 2,
       "total_trials": 3,
       "pass@k": 1.0,
-      "pass^k": 1.0,
-      "trial_pass_rate": 1.0,
-      "wall_seconds": 2.3304,
-      "failures": []
+      "pass^k": 0.0,
+      "trial_pass_rate": 0.666667,
+      "wall_seconds": 1.7221,
+      "failures": [
+        {
+          "trial": 3,
+          "error": null,
+          "expected_skill": "k8s-kubectl",
+          "predicted_skill": "jvm-spring-backend",
+          "parsed_ok": true
+        }
+      ]
     },
     {
       "id": "rt-hold-pr-pub-01",
@@ -1089,7 +1090,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.6267,
+      "wall_seconds": 1.6218,
       "failures": []
     },
     {
@@ -1105,7 +1106,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.2184,
+      "wall_seconds": 1.5077,
       "failures": []
     },
     {
@@ -1121,7 +1122,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.0424,
+      "wall_seconds": 1.5529,
       "failures": []
     },
     {
@@ -1137,7 +1138,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 4.1143,
+      "wall_seconds": 1.4487,
       "failures": []
     },
     {
@@ -1153,7 +1154,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.727,
+      "wall_seconds": 1.5022,
       "failures": []
     },
     {
@@ -1169,7 +1170,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.4356,
+      "wall_seconds": 1.5246,
       "failures": []
     },
     {
@@ -1185,7 +1186,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.2192,
+      "wall_seconds": 1.5817,
       "failures": []
     },
     {
@@ -1201,7 +1202,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.8395,
+      "wall_seconds": 1.6393,
       "failures": []
     },
     {
@@ -1217,7 +1218,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.6675,
+      "wall_seconds": 1.5895,
       "failures": []
     },
     {
@@ -1233,7 +1234,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.7431,
+      "wall_seconds": 1.5633,
       "failures": []
     },
     {
@@ -1249,7 +1250,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.5684,
+      "wall_seconds": 1.475,
       "failures": []
     },
     {
@@ -1265,7 +1266,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 3.0155,
+      "wall_seconds": 1.4879,
       "failures": []
     },
     {
@@ -1281,7 +1282,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.1115,
+      "wall_seconds": 1.5655,
       "failures": []
     },
     {
@@ -1297,7 +1298,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.1504,
+      "wall_seconds": 1.5572,
       "failures": []
     },
     {
@@ -1313,7 +1314,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.9023,
+      "wall_seconds": 1.7652,
       "failures": []
     },
     {
@@ -1329,7 +1330,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.1987,
+      "wall_seconds": 1.6103,
       "failures": []
     },
     {
@@ -1345,7 +1346,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.8818,
+      "wall_seconds": 1.4578,
       "failures": []
     },
     {
@@ -1361,7 +1362,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.1107,
+      "wall_seconds": 1.5139,
       "failures": []
     },
     {
@@ -1377,7 +1378,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.0133,
+      "wall_seconds": 1.4779,
       "failures": []
     },
     {
@@ -1393,7 +1394,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 3.1222,
+      "wall_seconds": 1.51,
       "failures": []
     },
     {
@@ -1409,7 +1410,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 2.6158,
+      "wall_seconds": 1.4548,
       "failures": []
     },
     {
@@ -1425,7 +1426,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 1.8145,
+      "wall_seconds": 1.4691,
       "failures": []
     }
   ]

@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-18T19:13:09Z",
-  "git_sha": "769ae03",
-  "git_dirty": true,
-  "datasets_sha256": "461931564c572deb",
+  "generated_at": "2026-12-18T22:47:26Z",
+  "git_sha": "c8c5733",
+  "git_dirty": false,
+  "datasets_sha256": "b487f8a4aedc7992",
   "provider": "hermes-cli",
   "model": "deepseek/deepseek-v4.1-flash-1214",
   "reasoning": "low",
@@ -42,52 +42,61 @@
   "summary": {
     "overall": {
       "cases": 12,
-      "accepted_cases": 12,
+      "accepted_cases": 10,
       "trials_total": 12,
       "provider_errors": 0,
-      "pass@k": 1.0,
-      "pass^k": 1.0,
-      "trial_pass_rate": 1.0,
-      "wall_seconds": 198.5182,
-      "median_trial_wall_seconds": 41.892,
+      "pass@k": 0.833333,
+      "pass^k": 0.833333,
+      "trial_pass_rate": 0.833333,
+      "wall_seconds": 155.9341,
+      "median_trial_wall_seconds": 28.2082,
       "tokens": {
-        "input": 1247070,
-        "output": 27093,
-        "total": 1274163,
-        "cache_read": 960000,
+        "input": 1963068,
+        "output": 31057,
+        "total": 1994125,
+        "cache_read": 1693142,
         "cache_write": 0,
-        "cache_hit_ratio": 0.769804,
-        "tokens_per_accepted_case": 106180.2,
+        "cache_hit_ratio": 0.862498,
+        "tokens_per_accepted_case": 199412.5,
         "cost_usd": null
       }
     },
     "by_tier": {
       "capability": {
         "cases": 2,
-        "pass@k": 1.0,
-        "pass^k": 1.0,
-        "trial_pass_rate": 1.0
+        "pass@k": 0.5,
+        "pass^k": 0.5,
+        "trial_pass_rate": 0.5
       },
       "regression": {
         "cases": 10,
-        "pass@k": 1.0,
-        "pass^k": 1.0,
-        "trial_pass_rate": 1.0
+        "pass@k": 0.9,
+        "pass^k": 0.9,
+        "trial_pass_rate": 0.9
       }
     },
     "execution": {
       "cases": 12,
       "trials_total": 12,
-      "pass@k": 1.0,
-      "pass^k": 1.0,
-      "trial_pass_rate": 1.0,
-      "check_failure_counts": [],
+      "pass@k": 0.833333,
+      "pass^k": 0.833333,
+      "trial_pass_rate": 0.833333,
+      "check_failure_counts": [
+        {
+          "check": "[src/main/kotlin/com/example/order/adapter/out/persistence/OrderJpaEntity.kt] annotated with @Id",
+          "count": 1
+        },
+        {
+          "check": "[src/main/kotlin/com/example/order/adapter/in/web/SecurityConfig.kt] executable JWT audience validator wired via setJwtValidator(...)",
+          "count": 1
+        }
+      ],
       "by_target": {
         "jvm-implement": {
           "cases": 10,
-          "pass@k": 1.0,
-          "pass^k": 1.0,
-          "trial_pass_rate": 1.0
+          "pass@k": 0.8,
+          "pass^k": 0.8,
+          "trial_pass_rate": 0.8
         },
         "jvm-review": {
           "cases": 2,
@@ -112,7 +121,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 43.3508,
+      "wall_seconds": 23.2701,
       "failures": []
     },
     {
@@ -128,7 +137,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 37.0507,
+      "wall_seconds": 29.7003,
       "failures": []
     },
     {
@@ -144,7 +153,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 41.1384,
+      "wall_seconds": 21.596,
       "failures": []
     },
     {
@@ -155,13 +164,21 @@
       "tier": "regression",
       "category": "jpa-entity-hexagonal",
       "target": "jvm-implement",
-      "passed_trials": 1,
+      "passed_trials": 0,
       "total_trials": 1,
-      "pass@k": 1.0,
-      "pass^k": 1.0,
-      "trial_pass_rate": 1.0,
-      "wall_seconds": 52.6725,
-      "failures": []
+      "pass@k": 0.0,
+      "pass^k": 0.0,
+      "trial_pass_rate": 0.0,
+      "wall_seconds": 35.4785,
+      "failures": [
+        {
+          "trial": 1,
+          "error": null,
+          "failed_checks": [
+            "[src/main/kotlin/com/example/order/adapter/out/persistence/OrderJpaEntity.kt] annotated with @Id"
+          ]
+        }
+      ]
     },
     {
       "id": "sandbox-prod-config-safety-gates",
@@ -176,7 +193,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 42.6456,
+      "wall_seconds": 15.5525,
       "failures": []
     },
     {
@@ -192,7 +209,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 33.779,
+      "wall_seconds": 28.3412,
       "failures": []
     },
     {
@@ -208,7 +225,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 29.5226,
+      "wall_seconds": 28.0753,
       "failures": []
     },
     {
@@ -224,7 +241,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 38.8116,
+      "wall_seconds": 27.5264,
       "failures": []
     },
     {
@@ -240,7 +257,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 50.9876,
+      "wall_seconds": 35.1935,
       "failures": []
     },
     {
@@ -256,7 +273,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 31.8136,
+      "wall_seconds": 18.3212,
       "failures": []
     },
     {
@@ -267,13 +284,21 @@
       "tier": "capability",
       "category": "boot4-security-multifile",
       "target": "jvm-implement",
-      "passed_trials": 1,
+      "passed_trials": 0,
       "total_trials": 1,
-      "pass@k": 1.0,
-      "pass^k": 1.0,
-      "trial_pass_rate": 1.0,
-      "wall_seconds": 64.8071,
-      "failures": []
+      "pass@k": 0.0,
+      "pass^k": 0.0,
+      "trial_pass_rate": 0.0,
+      "wall_seconds": 88.4756,
+      "failures": [
+        {
+          "trial": 1,
+          "error": null,
+          "failed_checks": [
+            "[src/main/kotlin/com/example/order/adapter/in/web/SecurityConfig.kt] executable JWT audience validator wired via setJwtValidator(...)"
+          ]
+        }
+      ]
     },
     {
       "id": "sandbox-cap-review-outbox-dual-write",
@@ -288,7 +313,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 51.0671,
+      "wall_seconds": 45.4622,
       "failures": []
     }
   ]

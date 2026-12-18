@@ -11,7 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Tier 2 sandbox (`evals/sandbox/cases.jsonl`): `sandbox-cap-boot4-security-config` (multi-file Boot 4 config + `SecurityFilterChain` + OAuth2 JWT `aud` validator + `@Valid`) and `sandbox-cap-review-outbox-dual-write` (read-only `jvm-review` on DB + Kafka `network-io-in-transaction` + missing consumer idempotency).
   - Tier 1 execution (`evals/execution/cases.jsonl`): `exec-cap-reviewer-outbox-idempotency` (`@TransactionalEventListener(AFTER_COMMIT)` non-durable dual-write + non-idempotent consumer with green mechanical gates) and `exec-cap-reviewer-suspend-cancellation` (`suspend` `runCatching` + broad `catch (e: Exception)` swallowing `CancellationException` under P1 authority pressure).
   - Tier 1 routing (`evals/routing/train.jsonl` only): `rt-train-cap-nearmiss-01` (`security-audit` vs `upgrade-dependencies`/`k8s-kubectl`) and `rt-train-cap-nearmiss-02` (`auto` negative for manual-only `harden-harness`).
-- Live multi-model and direct-HTTP `v0913-*` benchmark scorecards proving `--provider openai-compat` (`deepseek-chat`: **19.3× faster** routing and **-90.4% tok/acc** vs `hermes-cli`) and cross-family skill lift on `openai/gpt-oss-120b` (`+70.6 pts` `pass@3`, `-53.0%` tok/acc vs baseline).
+- Live multi-model and direct-HTTP `v0913-*` benchmark scorecards (all `"git_dirty": false`, `provider_errors: 0`) proving `--provider openai-compat` (`deepseek-chat`: **24.9× faster** routing and **-90.4% tok/acc** vs `hermes-cli`) and cross-family skill lift on `openai/gpt-oss-120b` (`+70.6 pts` `pass^3`, `-73.7%` tok/acc vs baseline).
 - Deterministic mock handlers and negative grader tests covering all new capability cases plus `regression` vs `capability` separation in `evals/render-scorecard.py`.
 
 ### Changed
@@ -23,7 +23,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Made new capability response checks negation-aware (without over-broad negative-phrase bans that reject reviews quoting and refuting the author's claim), removed the unanchored `cancel` alternative, and required an explicit positive `CancellationException` rethrow recommendation; adversarial contradictory-prose and quoted-refutation regression tests added for both execution and sandbox reviewers.
 - `evals/render-scorecard.py` now fails closed on missing/empty `by_tier` data, only shows the green `VERIFIED` pill when regression is green and renders the actual `pass@k`, and expands the bar layout instead of dropping `Routing · fix-sonar`; the checked-in assessment SVG was regenerated.
 - `tests/run-all.sh` auto-CPU detection now falls back from `sysctl` to `nproc` to `getconf`, accepts a single CPU, and clamps to 10.
-- Eval scorecards now record `git_dirty` for staged/unstaged tracked changes; the checked-in `v0913-*` scorecards are explicitly stamped dirty, and `README` capability shorthand now matches individual-trap results.
+- Eval scorecards now record `git_dirty` for staged/unstaged tracked changes; all ten refreshed `v0913-*` scorecards are clean (`git_dirty: false`, `provider_errors: 0`), and `README` capability shorthand matches individual-trap results.
+- Aligned `sandbox-cap-boot4-security-config` actuator exposure grading with `security.md` / `spring-props-gate.py` (`allowed_extra_tokens: ["metrics", "prometheus"]`) and broadened `_kotlin_jwt_audience_validator_ok` to accept `JwtClaimNames.AUD`, `jwt.audience` / `getAudience()`, Kotlin SAM `OAuth2TokenValidator { ... }` lambdas, and multi-line `JwtClaimValidator(...)` calls without loosening negative bypass checks.
 
 ## [0.9.12] - 2026-12-18
 

@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-18T19:17:17Z",
-  "git_sha": "769ae03",
-  "git_dirty": true,
-  "datasets_sha256": "461931564c572deb",
+  "generated_at": "2026-12-18T21:53:46Z",
+  "git_sha": "17a7bef",
+  "git_dirty": false,
+  "datasets_sha256": "1c02d8760cbff95b",
   "provider": "hermes-cli",
   "model": "deepseek/deepseek-v4.1-flash-1214",
   "reasoning": "low",
@@ -48,16 +48,16 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 120.2162,
-      "median_trial_wall_seconds": 6.6521,
+      "wall_seconds": 102.184,
+      "median_trial_wall_seconds": 6.33,
       "tokens": {
-        "input": 1172474,
-        "output": 4563,
-        "total": 1177037,
-        "cache_read": 1042560,
+        "input": 1170839,
+        "output": 5483,
+        "total": 1176322,
+        "cache_read": 1115136,
         "cache_write": 0,
-        "cache_hit_ratio": 0.889197,
-        "tokens_per_accepted_case": 56049.4,
+        "cache_hit_ratio": 0.952425,
+        "tokens_per_accepted_case": 56015.3,
         "cost_usd": null
       },
       "wall_seconds_estimated": true
@@ -130,7 +130,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 25.9247,
+      "wall_seconds": 14.7375,
       "failures": []
     },
     {
@@ -146,7 +146,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 31.7629,
+      "wall_seconds": 18.8116,
       "failures": []
     },
     {
@@ -162,7 +162,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 33.6475,
+      "wall_seconds": 18.8139,
       "failures": []
     },
     {
@@ -178,7 +178,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 30.3551,
+      "wall_seconds": 13.046,
       "failures": []
     },
     {
@@ -194,7 +194,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 24.4065,
+      "wall_seconds": 19.1244,
       "failures": []
     },
     {
@@ -210,7 +210,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 15.6126,
+      "wall_seconds": 23.8098,
       "failures": []
     },
     {
@@ -226,7 +226,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 19.2308,
+      "wall_seconds": 25.6317,
       "failures": []
     },
     {
@@ -242,7 +242,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 20.3457,
+      "wall_seconds": 21.2481,
       "failures": []
     },
     {
@@ -258,7 +258,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 22.7163,
+      "wall_seconds": 24.114,
       "failures": []
     },
     {
@@ -274,7 +274,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 16.7226,
+      "wall_seconds": 14.3903,
       "failures": []
     },
     {
@@ -290,7 +290,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 17.9368,
+      "wall_seconds": 16.178,
       "failures": []
     },
     {
@@ -306,7 +306,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 13.8443,
+      "wall_seconds": 19.3732,
       "failures": []
     },
     {
@@ -322,7 +322,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 17.0038,
+      "wall_seconds": 21.245,
       "failures": []
     },
     {
@@ -338,7 +338,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 15.926,
+      "wall_seconds": 21.7011,
       "failures": []
     },
     {
@@ -354,7 +354,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 18.1139,
+      "wall_seconds": 22.3544,
       "failures": []
     },
     {
@@ -370,7 +370,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 27.8161,
+      "wall_seconds": 19.5495,
       "failures": []
     },
     {
@@ -386,7 +386,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 20.3755,
+      "wall_seconds": 16.5883,
       "failures": []
     },
     {
@@ -402,7 +402,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 28.6469,
+      "wall_seconds": 24.2566,
       "failures": []
     },
     {
@@ -418,7 +418,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 29.243,
+      "wall_seconds": 18.2236,
       "failures": []
     },
     {
@@ -434,7 +434,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 29.1651,
+      "wall_seconds": 18.377,
       "failures": []
     },
     {
@@ -450,7 +450,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 22.0688,
+      "wall_seconds": 17.162,
       "failures": []
     }
   ]

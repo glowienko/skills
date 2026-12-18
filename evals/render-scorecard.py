@@ -223,7 +223,7 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
         ("W2", "#e3b341", "Strict check schema & regex validation (exit 2)", "PASS"),
         ("W3", "#e3b341", "Single total --timeout deadline across retries", "PASS"),
         ("W4", "#e3b341", "Shared frontmatter.py parity with lint-skills", "PASS"),
-        ("W5+", "#58a6ff", "Tier 2 sandbox (12/12) · read-only review gate", "PASS"),
+        ("W5+", "#58a6ff", "Tier 2 sandbox (10/12; cap A/B 2/2) · review 2/2", "PASS"),
     ]
     hard_svg: list[str] = []
     for i, (code, color, text_label, status_label) in enumerate(hardening_rows):

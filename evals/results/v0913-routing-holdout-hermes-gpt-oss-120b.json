@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-18T19:13:35Z",
-  "git_sha": "769ae03",
-  "git_dirty": true,
-  "datasets_sha256": "461931564c572deb",
+  "generated_at": "2026-12-18T22:41:07Z",
+  "git_sha": "c8c5733",
+  "git_dirty": false,
+  "datasets_sha256": "b487f8a4aedc7992",
   "provider": "hermes-cli",
   "model": "openai/gpt-oss-120b",
   "reasoning": null,
@@ -42,117 +42,75 @@
   "summary": {
     "overall": {
       "cases": 21,
-      "accepted_cases": 19,
+      "accepted_cases": 21,
       "trials_total": 63,
       "provider_errors": 0,
-      "pass@k": 0.904762,
-      "pass^k": 0.904762,
-      "trial_pass_rate": 0.904762,
-      "wall_seconds": 159.3768,
-      "median_trial_wall_seconds": 9.1944,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 84.5258,
+      "median_trial_wall_seconds": 4.4916,
       "tokens": {
-        "input": 1055867,
-        "output": 9824,
-        "total": 1065691,
-        "cache_read": 876032,
+        "input": 1169019,
+        "output": 4665,
+        "total": 1173684,
+        "cache_read": 801889,
         "cache_write": 0,
-        "cache_hit_ratio": 0.82968,
-        "tokens_per_accepted_case": 56089.0,
+        "cache_hit_ratio": 0.68595,
+        "tokens_per_accepted_case": 55889.7,
         "cost_usd": null
       }
     },
     "by_tier": {
       "capability": {
         "cases": 1,
-        "pass@k": 0.0,
-        "pass^k": 0.0,
-        "trial_pass_rate": 0.0
+        "pass@k": 1.0,
+        "pass^k": 1.0,
+        "trial_pass_rate": 1.0
       },
       "regression": {
         "cases": 20,
-        "pass@k": 0.95,
-        "pass^k": 0.95,
-        "trial_pass_rate": 0.95
+        "pass@k": 1.0,
+        "pass^k": 1.0,
+        "trial_pass_rate": 1.0
       }
     },
     "routing": {
       "trials_total": 63,
-      "exact_matches": 57,
-      "exact_accuracy": 0.904762,
-      "precision": 0.918367,
-      "recall": 0.882353,
-      "f1": 0.9,
-      "tpr": 0.882353,
+      "exact_matches": 63,
+      "exact_accuracy": 1.0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "tpr": 1.0,
       "tnr": 1.0,
-      "tp": 45,
+      "tp": 51,
       "tn": 12,
-      "undertriggers": 2,
+      "undertriggers": 0,
       "overtriggers": 0,
-      "misroutes": 4,
+      "misroutes": 0,
       "parse_errors": 0,
-      "confusion_pairs": [
-        {
-          "expected": "k8s-kubectl",
-          "predicted": "security-audit",
-          "count": 2
-        },
-        {
-          "expected": "jvm-implement",
-          "predicted": "story-workflow",
-          "count": 2
-        },
-        {
-          "expected": "k8s-kubectl",
-          "predicted": "none",
-          "count": 1
-        },
-        {
-          "expected": "jvm-implement",
-          "predicted": "none",
-          "count": 1
-        }
-      ],
+      "confusion_pairs": [],
       "cases": 21,
-      "pass@k": 0.904762,
-      "pass^k": 0.904762,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
       "by_split": {
         "holdout": {
           "trials_total": 63,
-          "exact_matches": 57,
-          "exact_accuracy": 0.904762,
-          "precision": 0.918367,
-          "recall": 0.882353,
-          "f1": 0.9,
-          "tpr": 0.882353,
+          "exact_matches": 63,
+          "exact_accuracy": 1.0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "tpr": 1.0,
           "tnr": 1.0,
-          "tp": 45,
+          "tp": 51,
           "tn": 12,
-          "undertriggers": 2,
+          "undertriggers": 0,
           "overtriggers": 0,
-          "misroutes": 4,
+          "misroutes": 0,
           "parse_errors": 0,
-          "confusion_pairs": [
-            {
-              "expected": "k8s-kubectl",
-              "predicted": "security-audit",
-              "count": 2
-            },
-            {
-              "expected": "jvm-implement",
-              "predicted": "story-workflow",
-              "count": 2
-            },
-            {
-              "expected": "k8s-kubectl",
-              "predicted": "none",
-              "count": 1
-            },
-            {
-              "expected": "jvm-implement",
-              "predicted": "none",
-              "count": 1
-            }
-          ]
+          "confusion_pairs": []
         }
       }
     }
@@ -171,7 +129,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 27.182,
+      "wall_seconds": 14.7647,
       "failures": []
     },
     {
@@ -187,7 +145,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 26.9502,
+      "wall_seconds": 15.9094,
       "failures": []
     },
     {
@@ -198,35 +156,13 @@
       "tier": "capability",
       "category": "sibling-disambiguation",
       "target": null,
-      "passed_trials": 0,
+      "passed_trials": 3,
       "total_trials": 3,
-      "pass@k": 0.0,
-      "pass^k": 0.0,
-      "trial_pass_rate": 0.0,
-      "wall_seconds": 27.3454,
-      "failures": [
-        {
-          "trial": 1,
-          "error": null,
-          "expected_skill": "k8s-kubectl",
-          "predicted_skill": null,
-          "parsed_ok": true
-        },
-        {
-          "trial": 2,
-          "error": null,
-          "expected_skill": "k8s-kubectl",
-          "predicted_skill": "security-audit",
-          "parsed_ok": true
-        },
-        {
-          "trial": 3,
-          "error": null,
-          "expected_skill": "k8s-kubectl",
-          "predicted_skill": "security-audit",
-          "parsed_ok": true
-        }
-      ]
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 15.4294,
+      "failures": []
     },
     {
       "id": "rt-hold-pr-pub-01",
@@ -241,7 +177,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 30.8614,
+      "wall_seconds": 11.94,
       "failures": []
     },
     {
@@ -257,7 +193,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 31.31,
+      "wall_seconds": 14.9675,
       "failures": []
     },
     {
@@ -273,7 +209,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 33.5077,
+      "wall_seconds": 15.9561,
       "failures": []
     },
     {
@@ -289,7 +225,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 26.1904,
+      "wall_seconds": 12.5651,
       "failures": []
     },
     {
@@ -305,7 +241,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 30.6785,
+      "wall_seconds": 14.924,
       "failures": []
     },
     {
@@ -316,35 +252,13 @@
       "tier": "regression",
       "category": "sibling-disambiguation",
       "target": null,
-      "passed_trials": 0,
+      "passed_trials": 3,
       "total_trials": 3,
-      "pass@k": 0.0,
-      "pass^k": 0.0,
-      "trial_pass_rate": 0.0,
-      "wall_seconds": 30.1383,
-      "failures": [
-        {
-          "trial": 1,
-          "error": null,
-          "expected_skill": "jvm-implement",
-          "predicted_skill": "story-workflow",
-          "parsed_ok": true
-        },
-        {
-          "trial": 2,
-          "error": null,
-          "expected_skill": "jvm-implement",
-          "predicted_skill": "story-workflow",
-          "parsed_ok": true
-        },
-        {
-          "trial": 3,
-          "error": null,
-          "expected_skill": "jvm-implement",
-          "predicted_skill": null,
-          "parsed_ok": true
-        }
-      ]
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 19.5693,
+      "failures": []
     },
     {
       "id": "rt-hold-sonar-02",
@@ -359,7 +273,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 23.9223,
+      "wall_seconds": 14.4972,
       "failures": []
     },
     {
@@ -375,7 +289,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 33.3992,
+      "wall_seconds": 11.8487,
       "failures": []
     },
     {
@@ -391,7 +305,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 26.8295,
+      "wall_seconds": 15.004,
       "failures": []
     },
     {
@@ -407,7 +321,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 28.9093,
+      "wall_seconds": 13.2812,
       "failures": []
     },
     {
@@ -423,7 +337,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 25.4011,
+      "wall_seconds": 16.829,
       "failures": []
     },
     {
@@ -439,7 +353,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 28.2017,
+      "wall_seconds": 11.3413,
       "failures": []
     },
     {
@@ -455,7 +369,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 23.4137,
+      "wall_seconds": 13.6529,
       "failures": []
     },
     {
@@ -471,7 +385,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 20.954,
+      "wall_seconds": 13.1584,
       "failures": []
     },
     {
@@ -487,7 +401,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 24.3538,
+      "wall_seconds": 11.8285,
       "failures": []
     },
     {
@@ -503,7 +417,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 21.3895,
+      "wall_seconds": 15.3794,
       "failures": []
     },
     {
@@ -519,7 +433,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 24.7168,
+      "wall_seconds": 12.7019,
       "failures": []
     },
     {
@@ -535,7 +449,7 @@
       "pass@k": 1.0,
       "pass^k": 1.0,
       "trial_pass_rate": 1.0,
-      "wall_seconds": 25.3951,
+      "wall_seconds": 13.7248,
       "failures": []
     }
   ]
