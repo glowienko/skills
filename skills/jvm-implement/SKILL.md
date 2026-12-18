@@ -23,7 +23,7 @@ Delivers a ticket, spec, or plan in a Java, Kotlin, or mixed Maven/Gradle repo b
 
 2. **Discover build & load rules.** Run `../jvm-gates/scripts/build-commands.sh` to capture `BUILD_TOOL`, `SPRING_BOOT`, `LANGUAGES`, versions, `STACK_HINTS`, and verified build/test commands (document custom flags per [references/build-setup.md](references/build-setup.md)).
    - When `BUILD_TOOL != none`, load `jvm-spring-backend` (`../jvm-spring-backend/SKILL.md`) plus matching language refs (`kotlin.md`/`java.md`).
-   - When `SPRING_BOOT=yes`, also read `spring-boot.md` and matching refs: `kafka` → `messaging.md` + `outbox.md`, `jpa`/`flyway`/`liquibase` → `persistence.md`, `security` → `security.md`, `resilience4j`/outbound client → `resilience.md`, `modulith`/`db-scheduler` → `outbox.md`, `testcontainers`/new test → `testing.md`, controllers/OpenAPI → `api.md`, metrics/logging/probes → `observability.md`, Docker/Helm/schedulers/virtual threads → `runtime.md`.
+   - When `SPRING_BOOT=yes`, also read `spring-boot.md` and matching refs: `kafka` → `messaging.md` + `outbox.md`, `jpa`/`flyway`/`liquibase` → `persistence.md`, `security` → `security.md`, `resilience4j`/outbound client → `resilience.md`, `modulith`/`db-scheduler` → `outbox.md`, `testcontainers`/new test/new entry point → `testing.md`, controllers/OpenAPI → `api.md`, metrics/logging/probes → `observability.md`, Docker/Helm/schedulers/virtual threads → `runtime.md`.
    - Map unfamiliar packages with `python3 ../jvm-gates/scripts/jvm-outline.py <dir> --max-lines 120`.
    Done when `rules-loaded: jvm-spring-backend + <refs>` is stated.
 
@@ -37,7 +37,7 @@ Delivers a ticket, spec, or plan in a Java, Kotlin, or mixed Maven/Gradle repo b
 
 4. **Proof gates.** Run the repo's full test command once serially, then `../jvm-gates/scripts/jvm-gates.sh --base $FIXED_POINT --fix` and `python3 ../jvm-gates/scripts/api-surface.py --base $FIXED_POINT`. Done when `jvm-gates.sh` exits `0` with `fresh: yes`.
 
-5. **Self-audit.** Verify terminal error paths, bounded drain/poll/paging loops (tested past one batch), behavioral assertions (status, `Content-Type`, persisted state, recovery; AssertJ), zero blocking sleeps (`Thread.sleep`/`TimeUnit.*.sleep` — use Awaitility at async boundaries or `runTest`/virtual time for coroutines; rule `blocking-sleep`), and ADR/`AGENTS.md` sync. Rerun Step 4 if changed. Done when proven/N/A and Step 4 exits `0`.
+5. **Self-audit.** Verify terminal error paths, bounded drain/poll/paging loops (tested past one batch), behavioral assertions (status, `Content-Type`, persisted state, recovery; AssertJ), zero blocking sleeps (`Thread.sleep`/`TimeUnit.*.sleep` — use a scheduler, bounded backoff, or event wait in production; Awaitility at async boundaries or `runTest`/virtual time for coroutines in tests; rule `blocking-sleep`), and ADR/`AGENTS.md` sync. Rerun Step 4 if changed. Done when proven/N/A and Step 4 exits `0`.
 
 6. **Knowledge backfill.** Invoke `agent-docs` (`write-back` mode) to record non-derivable decisions (including Step 3 choices) in `AGENTS.md` in the same change. Done when `agent-docs` verify exits `0`.
 

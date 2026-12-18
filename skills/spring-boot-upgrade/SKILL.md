@@ -19,7 +19,7 @@ Upgrades a Spring Boot repository **hop-by-hop** (one commit per hop) using Spri
    - Run `../jvm-gates/scripts/build-commands.sh --summary`; load `jvm-spring-backend` and refs matching `LANGUAGES` + `STACK_HINTS` (record `rules-loaded`).
    - Run `python3 scripts/boot-upgrade-plan.py --repo . --to <target|latest>` (`--json` optional).
      - Status: `BOOT-UPGRADE-PLAN: <from> -> <to> | hops: <N> | applies: <A> | review: <R> | na: <N>`. Exit `0` ready, `2` missing Boot version/invalid target/offline without `${XDG_CACHE_HOME:-~/.cache}/glow/spring-boot.wiki`.
-   - Record `context7: available|unavailable`. Done when `rules-loaded`, `context7`, and the hop plan are captured.
+   - Check Context7 availability (`resolve-library-id` / `query-docs`) and record `context7: available|unavailable`. Done when `rules-loaded`, `context7`, and the hop plan are captured.
 
 2. **Human approval gate.** Present the hop path (`cur.latest -> next minor -> major ... -> target`), all `APPLIES` items (`file:line`), and all `REVIEW` default changes. Wait for explicit user approval before editing build or config files. Done when approved.
 

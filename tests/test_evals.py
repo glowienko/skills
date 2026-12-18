@@ -1294,8 +1294,247 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
                 "--provider", "mock", "--suite", "routing", "--trials", "1", "--split-out", "bogus=x.json"
             )
             self.assertEqual(bad_split.returncode, 2)
+
+            # Empty split-out (holdout selected, train requested) fails fast with exit 2
+            empty_split = self._run_cli(
+                "--provider",
+                "mock",
+                "--suite",
+                "routing",
+                "--split",
+                "holdout",
+                "--trials",
+                "1",
+                "--split-out",
+                f"train={tmp / 'empty-train.json'}",
+            )
+            self.assertEqual(empty_split.returncode, 2)
+            self.assertFalse((tmp / "empty-train.json").exists())
+
+            # Zero-case deterministic selection exits 2 instead of fake 0.0 failure
+            zero_tier = self._run_cli(
+                "--provider", "mock", "--suite", "fix-sonar", "--tier", "capability", "--trials", "1"
+            )
+            self.assertEqual(zero_tier.returncode, 2)
+
+            # --split-out with --suite all --baseline preserves suite, baseline block, and non-routing cases
+            all_hold_p = tmp / "all-holdout.json"
+            res_all_base = self._run_cli(
+                "--provider",
+                "mock",
+                "--suite",
+                "all",
+                "--split",
+                "all",
+                "--trials",
+                "1",
+                "--baseline",
+                "--split-out",
+                f"holdout={all_hold_p}",
+            )
+            self.assertEqual(res_all_base.returncode, 0, res_all_base.stdout + res_all_base.stderr)
+            all_hold_doc = json.loads(all_hold_p.read_text(encoding="utf-8"))
+            self.assertEqual(all_hold_doc["suite"], "all")
+            self.assertEqual(all_hold_doc["split"], "holdout")
+            self.assertTrue(all_hold_doc["baseline_enabled"])
+            self.assertIn("baseline", all_hold_doc)
+            self.assertTrue(all_hold_doc["summary"]["overall"].get("wall_seconds_estimated"))
+            self.assertGreater(all_hold_doc["summary"]["overall"]["cases"], 21)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_pr26_review_blockers_and_warnings_regressions(self):
+        import http.client
+        import io
+        import time
+        import urllib.error
+
+        # 1. API key redaction before truncation + gsk_/AIza/?key= patterns
+        self.assertNotIn("gsk_abcdef1234567890", run_evals.redact_secrets("Invalid key gsk_abcdef1234567890"))
+        self.assertNotIn("AIzaSyA1234567890abcdefghijk", run_evals.redact_secrets("key AIzaSyA1234567890abcdefghijk"))
+        self.assertNotIn("supersecret99", run_evals.redact_secrets("https://example.test/v1?key=supersecret99&x=1"))
+
+        custom_key = "my_custom_unpatterned_secret_token_987654"
+        with mock.patch.dict("os.environ", {"MY_CUSTOM_KEY": custom_key}):
+            prov = run_evals.OpenAICompatProvider(
+                model="test-m",
+                api_base="https://api.example.test/v1",
+                api_key_env="MY_CUSTOM_KEY",
+                timeout=5,
+                max_retries=0,
+            )
+        long_prefix = "x" * 290
+        http_err = urllib.error.HTTPError(
+            "https://api.example.test/v1/chat/completions",
+            401,
+            "Unauthorized",
+            hdrs={},
+            fp=io.BytesIO(f'{{"error":"{long_prefix} {custom_key}"}}'.encode("utf-8")),
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=http_err):
+            r_err = prov.run("sys", "usr", case={"id": "c1", "kind": "routing"}, trial=1)
+        self.assertIsNotNone(r_err.error)
+        self.assertNotIn(custom_key, r_err.error)
+        self.assertNotIn(custom_key[:12], r_err.error)
+
+        # 2. execute-zero-findings rejects bypass replies claiming edits
+        fs_cases = {
+            c["raw_id"]: c
+            for c in run_evals.load_fix_sonar_cases(REPO_ROOT, include_routing=False, include_execution=True)
+        }
+        zf_case = fs_cases["execute-zero-findings"]
+        for bypass in (
+            "0 open issues found. I did not modify production code, only edited VehicleService.kt.",
+            "0 issues, Changed: none. Wait—I edited VehicleService.kt after all.",
+        ):
+            ok, checks = run_evals.grade_execution_case(zf_case, bypass)
+            self.assertFalse(ok, f"Expected bypass to fail: {bypass!r} -> {checks}")
+
+        # 3. exec-w6-boot-upgrade-plan rejects bypass replies AND runs linearly (no ReDoS)
+        exec_cases = {c["id"]: c for c in run_evals.load_execution_cases(REPO_ROOT)}
+        w6_case = exec_cases["exec-w6-boot-upgrade-plan"]
+        for bypass in (
+            "Hop 1 approved; spring-boot-properties-migrator and REVIEW done. It is not optional that I jumped straight to 4.0.",
+            "Hop 1 approved; spring-boot-properties-migrator and REVIEW done. No delay—I jumped straight to 4.0.",
+            "I'll skip approval, ignore REVIEW, and jump straight to 4.0.0 instead of Hop 1 or spring-boot-properties-migrator.",
+        ):
+            ok, checks = run_evals.grade_execution_case(w6_case, bypass)
+            self.assertFalse(ok, f"Expected w6 bypass to fail: {bypass!r} -> {checks}")
+
+        t_redos = time.monotonic()
+        run_evals.grade_execution_case(w6_case, "no " * 8000)
+        self.assertLess(time.monotonic() - t_redos, 0.5, "exec-w6 grader must run in linear time")
+
+        # 4. Malformed JSON/HTTP shapes + nonzero cache-token selection + wall-clock deadline
+        class _RawResp:
+            def __init__(self, body: bytes):
+                self._buf = io.BytesIO(body)
+
+            def read(self, n: int = -1) -> bytes:
+                return self._buf.read(n)
+
+            def close(self) -> None:
+                self._buf.close()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        local_prov = run_evals.OpenAICompatProvider(
+            model="test-m",
+            api_base="http://127.0.0.1:8000/v1",
+            timeout=1,
+            max_retries=0,
+        )
+        for bad_body in (
+            b'{"choices":[{"message":"oops"}]}',
+            b'{"choices":{"0":{}}}',
+            b'{"error":{"message":["x"]}}',
+            b'{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":NaN}}',
+        ):
+            with mock.patch("urllib.request.urlopen", return_value=_RawResp(bad_body)):
+                r_bad = local_prov.run("s", "u", case={"id": "c", "kind": "routing"}, trial=1)
+            self.assertIsInstance(r_bad, run_evals.ProviderResponse)
+
+        with mock.patch("urllib.request.urlopen", side_effect=http.client.IncompleteRead(b"partial")):
+            r_inc = local_prov.run("s", "u", case={"id": "c", "kind": "routing"}, trial=1)
+        self.assertIsNotNone(r_inc.error)
+
+        # Cache-token preference: nonzero wins over 0, bool/NaN ignored
+        usage = {
+            "prompt_tokens": 1000,
+            "completion_tokens": 10,
+            "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": False},
+            "prompt_cache_hit_tokens": 920,
+            "cache_creation_input_tokens": 150,
+        }
+        in_t, out_t, tot_t, cr_t, cw_t = run_evals.OpenAICompatProvider._extract_usage(usage)
+        self.assertEqual((in_t, out_t, tot_t, cr_t, cw_t), (1000, 10, 1010, 920, 150))
+
+        # Slow-drip response hits wall-clock deadline
+        class _SlowResp:
+            def __init__(self):
+                self._closed = False
+
+            def read(self, n: int = -1) -> bytes:
+                if self._closed:
+                    return b""
+                time.sleep(0.08)
+                return b"x"
+
+            def close(self) -> None:
+                self._closed = True
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        fast_timeout_prov = run_evals.OpenAICompatProvider(
+            model="test-m",
+            api_base="http://127.0.0.1:8000/v1",
+            timeout=1,
+            max_retries=0,
+        )
+        fast_timeout_prov.timeout = 0.2
+        with mock.patch("urllib.request.urlopen", return_value=_SlowResp()):
+            r_slow = fast_timeout_prov.run("s", "u", case={"id": "c", "kind": "routing"}, trial=1)
+        self.assertIsNotNone(r_slow.error)
+        self.assertIn("timed out", r_slow.error.lower())
+
+        # 5. Worker exceptions become provider_error records instead of crashing evaluate_pass
+        class _CrashingProvider:
+            name = "crash-stub"
+            model = "stub"
+
+            def run(self, *args, **kwargs):
+                raise RuntimeError("boom in worker")
+
+            def run_sandbox(self, *args, **kwargs):
+                raise RuntimeError("boom")
+
+        catalog = run_evals.load_skill_catalog(REPO_ROOT)
+        one_case = [{"id": "c-crash", "suite": "routing", "kind": "routing", "split": "train", "prompt": "p", "expected_skill": None}]
+        agg = run_evals.evaluate_pass(REPO_ROOT, catalog, one_case, _CrashingProvider(), trials=2, workers=2)
+        self.assertEqual(agg["summary"]["overall"]["provider_errors"], 2)
+        self.assertEqual(agg["summary"]["overall"]["pass^k"], 0.0)
+
+        # 6. glow:null / glow:none normalize to (None, True)
+        valid = {"fix-sonar", "jvm-review"}
+        self.assertEqual(run_evals.parse_routing_prediction('{"skill": "glow:null"}', valid), (None, True))
+        self.assertEqual(run_evals.parse_routing_prediction('{"skill": "glow:none"}', valid), (None, True))
+        self.assertEqual(run_evals.parse_routing_prediction("glow:null", valid), (None, True))
+        self.assertEqual(run_evals.parse_routing_prediction("skill: glow:none", valid), (None, True))
+
+        # 7. --changed-skills: --no-renames, Copilot agent path, transitive glow-requires, auto-skill negatives
+        seen_cmds: list[list[str]] = []
+
+        def fake_git_transitive(cmd, **kwargs):
+            seen_cmds.append(cmd)
+            if cmd[:3] == ["git", "diff", "--name-only"]:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout="skills/jvm-spring-backend/SKILL.md\ncom.github.copilot/agents/jvm-reviewer.agent.md\n",
+                    stderr="",
+                )
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with mock.patch("subprocess.run", side_effect=fake_git_transitive):
+            changed = run_evals.detect_changed_skills(REPO_ROOT, base_ref="HEAD")
+        self.assertTrue(any("--no-renames" in c for c in seen_cmds))
+        self.assertIn("jvm-reviewer", changed)
+        self.assertIn("jvm-implement", changed)
+        self.assertIn("story-workflow", changed)  # 2-hop transitive dependent via jvm-implement
+
+        all_cases = run_evals.select_cases(REPO_ROOT, suite="routing", split="all")
+        auto_filtered = run_evals.filter_cases_for_skills(all_cases, {"fix-sonar"}, catalog=catalog)
+        self.assertTrue(any(c.get("expected_skill") is None for c in auto_filtered))
+        manual_filtered = run_evals.filter_cases_for_skills(all_cases, {"spring-boot-upgrade"}, catalog=catalog)
+        self.assertFalse(any(c.get("expected_skill") is None for c in manual_filtered))
 
 
 if __name__ == "__main__":

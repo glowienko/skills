@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run all syntax checks, manifest validations, and deterministic unit tests.
 set -euo pipefail
+export PYTHONDONTWRITEBYTECODE=1
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -113,17 +114,34 @@ if command -v ruby >/dev/null 2>&1; then
 fi
 
 LOG_DIR="$(mktemp -d)"
-trap 'rm -rf "$LOG_DIR"' EXIT
+SEC_TITLES=()
+SEC_PIDS=()
+SEC_LOGS=()
+
+cleanup() {
+  trap - EXIT INT TERM
+  local pid
+  for pid in "${SEC_PIDS[@]:-}"; do
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+    fi
+  done
+  for pid in "${SEC_PIDS[@]:-}"; do
+    if [ -n "$pid" ]; then
+      wait "$pid" 2>/dev/null || true
+    fi
+  done
+  rm -rf "$LOG_DIR"
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
 JOBS="${RUN_ALL_JOBS:-6}"
 VERBOSE="${RUN_ALL_VERBOSE:-0}"
 if ! [[ "$JOBS" =~ ^[0-9]+$ ]] || [ "$JOBS" -lt 1 ]; then
   JOBS=6
 fi
-
-SEC_TITLES=()
-SEC_PIDS=()
-SEC_LOGS=()
 
 active_job_count() {
   local count=0
@@ -206,7 +224,7 @@ run_section "28. Unit tests: boot-upgrade-plan, security-scan, dep-report & jvm-
 run_section "29. Cross-agent packaging drift check & unit tests" run_packages_section
 
 if [ "$JOBS" -gt 1 ]; then
-  FAILED=0
+  FAILED_RC=0
   for i in "${!SEC_TITLES[@]}"; do
     title="${SEC_TITLES[$i]}"
     pid="${SEC_PIDS[$i]}"
@@ -216,7 +234,9 @@ if [ "$JOBS" -gt 1 ]; then
     if [ "$rc" -ne 0 ]; then
       echo "== $title == [FAIL exit $rc]"
       cat "$log"
-      FAILED=1
+      if [ "$FAILED_RC" -eq 0 ]; then
+        FAILED_RC="$rc"
+      fi
     elif [ "$VERBOSE" = "1" ]; then
       echo "== $title == [PASS]"
       cat "$log"
@@ -224,8 +244,8 @@ if [ "$JOBS" -gt 1 ]; then
       echo "ok - $title"
     fi
   done
-  if [ "$FAILED" -ne 0 ]; then
-    exit 1
+  if [ "$FAILED_RC" -ne 0 ]; then
+    exit "$FAILED_RC"
   fi
 fi
 
