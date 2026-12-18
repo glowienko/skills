@@ -12,7 +12,7 @@
 ```mermaid
 flowchart LR
     A["Live Catalog<br/>skills/*/SKILL.md"] --> C["run-evals.py<br/>(stdlib, k trials)"]
-    B["Datasets<br/>routing (train/holdout)<br/>execution + fix-sonar"] --> C
+    B["Datasets<br/>routing (train/holdout)<br/>execution · fix-sonar · sandbox · meta-docs"] --> C
     C --> D{"Provider"}
     D -->|"offline CI"| P1["mock"]
     D -->|"local LLM"| P2["hermes-cli"]
@@ -26,13 +26,14 @@ flowchart LR
 
 ## Empirical & Offline Assessment
 
-| Benchmark (`2026-12-13`, 20 skills) | Provider / Model | Scope | `pass@3` | `pass^3` | Routing `TPR` / `TNR` | Telemetry |
+| Benchmark (`2026-12-18`, v0.9.11 · 20 skills) | Provider / Model | Scope | `pass@k` | `pass^k` | Routing `TPR` / `TNR` | Telemetry |
 |---|---|---|---:|---:|---:|---|
 | **Offline Gate** | `mock` | 105 cases × 3 (`315` trials) | `1.000` | `1.000` | `1.00` / `1.00` (`0` parse err) | `36/36` eval unit tests · zero network calls |
-| **Routing — Holdout** ([JSON](results/v098-routing-holdout-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1017`, `--reasoning low`) | 21 cases × 3 (`63` trials) | **`1.000`** | **`1.000`** | **`1.00` / `1.00`** (`0` confusion) | `96.6%` cache hit · `55,879` tok/acc · `0` errors |
-| **Routing — All Splits** ([JSON](results/v098-routing-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1017`, `--reasoning low`) | 72 cases × 3 (`216` trials) | **`0.986`** | **`0.972`** | **`0.98` / `1.00`** (`0` over/under) | `4` misroutes · `98.6%` cache hit · `57,454` tok/acc · `4.52s` median |
-| **Exec A/B — With Skills** ([JSON](results/v098-exec-ab-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1017`, `--reasoning low`) | 14 exec cases × 3 (`42` trials) | **`1.000`** | **`0.786`** (`regression` `0.846`) | — | `96.4%` cache hit · `75,325` tok/acc · `0` errors |
-| **Exec A/B — No-Skill Baseline** ([JSON](results/v098-exec-ab-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1017`, `--reasoning low`) | 14 exec cases × 3 (`42` trials) | `0.429` | `0.357` | — | **`+42.9 pts`** `pass^3` (`+57.1` `pass@3`) · **`-80,791`** tok/acc |
+| **Routing — Holdout** ([JSON](results/v0911-routing-holdout-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1214`, `--reasoning low`) | 21 cases × 3 (`63` trials) | **`1.000`** | **`1.000`** | **`1.00` / `1.00`** (`0` confusion) | `0` misroutes · `55,882` tok/acc · `0` errors |
+| **Routing — All Splits** ([JSON](results/v0911-routing-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1214`, `--reasoning low`) | 72 cases × 3 (`216` trials) | **`1.000`** | **`0.972`** | **`0.99` / `1.00`** (`0` over/under) | `99.1%` exact · `2` misroutes · `82.7%` cache hit · `57,441` tok/acc |
+| **Exec A/B — With Skills** ([JSON](results/v0911-exec-ab-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1214`, `--reasoning low`) | 15 exec cases × 3 (`45` trials) | **`1.000`** | **`0.867`** (`regression` `0.857`) | — | `95.6%` trials · `jvm-reviewer` `6/6` (`1.000`) · `67,439` tok/acc |
+| **Exec A/B — No-Skill Baseline** ([JSON](results/v0911-exec-ab-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1214`, `--reasoning low`) | 15 exec cases × 3 (`45` trials) | `0.467` | `0.333` | — | **`+53.3 pts`** `pass^3` &amp; `pass@3` · **`-99,975`** tok/acc |
+| **Tier 2 Live Sandbox** ([JSON](results/v0911-sandbox-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1214`, `--reasoning low`) | 10 real-repo cases × 1 (`10` trials) | **`1.000`** | **`1.000`** | — | `9/9` `jvm-implement` + `1/1` `jvm-review` · `77.6%` cache hit |
 | **Public Repo Gate Sweep** | `jvm-invariant-gate` + `spring-props-gate` | 30 commits across 3 Spring repos | — | — | — | **`0` false BLOCKERs** (`spring-petclinic`, `-kotlin`, `spring-modulith`) |
 
 > [!NOTE]
@@ -104,5 +105,5 @@ Run `python3 evals/run-evals.py --help` for all CLI flags (`--provider claude-cl
 
 ## Further Reading
 
-- **[../tests/test_evals.py](../tests/test_evals.py)** — 35 offline regression tests covering metrics math, negation-aware graders, redaction idempotency, schema validation, retry deadlines, and frontmatter parity.
+- **[../tests/test_evals.py](../tests/test_evals.py)** — 36 offline regression tests covering metrics math, negation-aware graders, redaction idempotency, schema validation, read-only review sandbox checks, retry deadlines, and frontmatter parity.
 - **[results/](results/)** — Committed JSON scorecards and the visual assessment graphic.
