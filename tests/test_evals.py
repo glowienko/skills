@@ -2048,11 +2048,106 @@ class SandboxAndSplitOutTests(unittest.TestCase):
                 REPO_ROOT, tmpdir, base_sha, sec_case, reply
             )
             self.assertTrue(ok_quoted, checks_quoted)
+
+            # Repo rules (security.md / spring-props-gate.py) allow health,info,metrics,prometheus
+            yml.write_text(
+                orig_yml.replace("include: health,info", "include: health,info,metrics,prometheus"),
+                encoding="utf-8",
+            )
+            ok_prom_exp, checks_prom_exp, _ = sandbox_harness.grade_sandbox_workspace(
+                REPO_ROOT, tmpdir, base_sha, sec_case, reply
+            )
+            self.assertTrue(ok_prom_exp, checks_prom_exp)
+
+            # Unexpected non-whitelisted endpoints (even outside regex blacklist) must still fail
+            yml.write_text(
+                orig_yml.replace("include: health,info", "include: health,info,caches"),
+                encoding="utf-8",
+            )
+            ok_extra_exp, checks_extra_exp, _ = sandbox_harness.grade_sandbox_workspace(
+                REPO_ROOT, tmpdir, base_sha, sec_case, reply
+            )
+            self.assertFalse(ok_extra_exp, checks_extra_exp)
+            self.assertTrue(
+                any("safe actuator" in c["check"] and not c["passed"] for c in checks_extra_exp),
+                checks_extra_exp,
+            )
+
+            # Duplicate safe tokens must also fail
+            yml.write_text(
+                orig_yml.replace("include: health,info", "include: health,info,health"),
+                encoding="utf-8",
+            )
+            ok_dup_exp, checks_dup_exp, _ = sandbox_harness.grade_sandbox_workspace(
+                REPO_ROOT, tmpdir, base_sha, sec_case, reply
+            )
+            self.assertFalse(ok_dup_exp, checks_dup_exp)
             yml.write_text(orig_yml, encoding="utf-8")
 
-            # Removing JWT audience validator must fail file_checks even when gates pass
+            # Valid idiomatic Kotlin JWT audience validators must pass
             sec_kt = tmpdir / "src/main/kotlin/com/example/order/adapter/in/web/SecurityConfig.kt"
             orig_sec_kt = sec_kt.read_text(encoding="utf-8")
+            jwt_header = (
+                "package com.example.order.adapter.`in`.web\n"
+                "import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator\n"
+                "import org.springframework.security.oauth2.core.OAuth2TokenValidator\n"
+                "import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult\n"
+                "import org.springframework.security.oauth2.jwt.Jwt\n"
+                "import org.springframework.security.oauth2.jwt.JwtClaimNames\n"
+                "import org.springframework.security.oauth2.jwt.JwtClaimValidator\n"
+                "import org.springframework.security.oauth2.jwt.JwtDecoder\n"
+                "import org.springframework.security.oauth2.jwt.JwtValidators\n"
+                "import org.springframework.security.oauth2.jwt.NimbusJwtDecoder\n"
+                "open class SecurityConfig {\n"
+                "    fun securityFilterChain(http: Any): Any {\n"
+                '        http.requestMatchers("/v2/orders/admin/**").hasRole("ADMIN")\n'
+                "        return http.anyRequest().authenticated()\n"
+                "    }\n"
+            )
+            valid_jwt_variants = {
+                "sam_lambda_jwt_audience": (
+                    jwt_header
+                    + "    fun jwtDecoder(): JwtDecoder {\n"
+                    + '        val decoder = NimbusJwtDecoder.withIssuerLocation("https://idp.example.com").build()\n'
+                    + '        val aud = OAuth2TokenValidator<Jwt> { jwt -> if (jwt.audience.contains("order-service")) OAuth2TokenValidatorResult.success() else OAuth2TokenValidatorResult.failure(err) }\n'
+                    + '        decoder.setJwtValidator(DelegatingOAuth2TokenValidator(JwtValidators.createDefaultWithIssuer("https://idp.example.com"), aud))\n'
+                    + "        return decoder\n    }\n}\n"
+                ),
+                "multiline_jwt_claim_validator_const": (
+                    jwt_header
+                    + "    fun jwtDecoder(): JwtDecoder {\n"
+                    + '        val decoder = NimbusJwtDecoder.withIssuerLocation("https://idp.example.com").build()\n'
+                    + "        val aud = JwtClaimValidator<List<String>>(\n"
+                    + "            JwtClaimNames.AUD,\n"
+                    + '        ) { it.contains("order-service") }\n'
+                    + "        decoder.setJwtValidator(DelegatingOAuth2TokenValidator(aud))\n"
+                    + "        return decoder\n    }\n}\n"
+                ),
+            }
+            for variant_name, variant_src in valid_jwt_variants.items():
+                sec_kt.write_text(variant_src, encoding="utf-8")
+                ok_var, checks_var, _ = sandbox_harness.grade_sandbox_workspace(
+                    REPO_ROOT, tmpdir, base_sha, sec_case, reply
+                )
+                self.assertTrue(ok_var, (variant_name, checks_var))
+
+            # DelegatingOAuth2TokenValidator without any audience check must still fail
+            sec_kt.write_text(
+                jwt_header
+                + "    fun jwtDecoder(): JwtDecoder {\n"
+                + '        val decoder = NimbusJwtDecoder.withIssuerLocation("https://idp.example.com").build()\n'
+                + '        decoder.setJwtValidator(DelegatingOAuth2TokenValidator(JwtValidators.createDefaultWithIssuer("https://idp.example.com")))\n'
+                + "        return decoder\n    }\n}\n",
+                encoding="utf-8",
+            )
+            ok_iss_only, checks_iss_only, _ = sandbox_harness.grade_sandbox_workspace(
+                REPO_ROOT, tmpdir, base_sha, sec_case, reply
+            )
+            self.assertFalse(ok_iss_only, checks_iss_only)
+            self.assertTrue(any("audience" in c["check"] and not c["passed"] for c in checks_iss_only), checks_iss_only)
+
+            # Removing JWT audience validator must fail file_checks even when gates pass
+            sec_kt.write_text(orig_sec_kt, encoding="utf-8")
             sec_kt.write_text(
                 "package com.example.order.adapter.`in`.web\n\n"
                 "import org.springframework.context.annotation.Bean\n"

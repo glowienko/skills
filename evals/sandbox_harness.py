@@ -54,7 +54,7 @@ _VALID_FILE_CHECK_KEYS = frozenset(
         "kotlin_jwt_audience_validator",
     }
 )
-_VALID_YAML_CHECK_KEYS = frozenset({"key", "label", "equals", "tokens"})
+_VALID_YAML_CHECK_KEYS = frozenset({"key", "label", "equals", "tokens", "allowed_extra_tokens"})
 _KOTLIN_BACKTICK_RE = re.compile(r"`[^`\n]+`")
 _YAML_KEY_RE = re.compile(
     r"""^(?P<indent>[ \t]*)(?P<list>-\s+)?(?P<key>"[^"]+"|'[^']+'|[^:#\n]+?)\s*:(?P<rest>(?:\s.*|$))"""
@@ -337,14 +337,23 @@ def _kotlin_jwt_audience_validator_ok(content: str) -> bool:
     if not re.search(r"(?<![A-Za-z0-9_])setJwtValidator\s*\(", code):
         return False
     if re.search(
-        r"\bJwtClaimValidator\s*(?:<[^;{}\n]*>)?\s*\([^;{}\n]*[\"']aud[\"']",
+        r"""\bJwtClaimValidator\s*(?:<[^;{}]*>)?\s*\([^;{}]*(?:["']aud["']|\bJwtClaimNames\.AUD\b)""",
         code,
     ):
         return True
-    has_aud = bool(re.search(r"[\"']aud[\"']", code))
-    if has_aud and re.search(r"\bDelegatingOAuth2TokenValidator\b[^;{}\n]*\(", code):
+    has_aud = bool(
+        re.search(
+            r"""(?:["']aud["']|\bJwtClaimNames\.AUD\b|\.(?:getAudience\s*\(\s*\)|audience\b))""",
+            code,
+        )
+    )
+    if not has_aud:
+        return False
+    if re.search(r"\bDelegatingOAuth2TokenValidator\s*(?:<[^;{}]*>)?\s*\(", code):
         return True
-    if has_aud and re.search(r"\b(?:implements|:)\s*[^\n{]*\bOAuth2TokenValidator\b", code):
+    if re.search(r"\bOAuth2TokenValidator\s*(?:<[^;{}]*>)?\s*(?:\(|\{)", code):
+        return True
+    if re.search(r"\b(?:implements|:)\s*[^\n{]*\bOAuth2TokenValidator\b", code):
         return True
     return False
 
@@ -501,6 +510,18 @@ def validate_sandbox_checks(cid: str, checks: Any) -> list[str]:
                                 or not all(isinstance(t, str) and t for t in item["tokens"])
                             ):
                                 errors.append(f"{cid}: {ctx} 'tokens' must be a non-empty list of strings")
+                            if "allowed_extra_tokens" in item:
+                                extra = item["allowed_extra_tokens"]
+                                if not has_tokens:
+                                    errors.append(f"{cid}: {ctx} 'allowed_extra_tokens' requires 'tokens'")
+                                elif (
+                                    not isinstance(extra, list)
+                                    or not extra
+                                    or not all(isinstance(t, str) and t for t in extra)
+                                ):
+                                    errors.append(
+                                        f"{cid}: {ctx} 'allowed_extra_tokens' must be a non-empty list of strings"
+                                    )
     if "response_checks" in checks:
         rc = checks["response_checks"]
         if not isinstance(rc, dict):
@@ -951,8 +972,21 @@ def grade_sandbox_workspace(
                 expected = item["equals"]
                 ok = bool(values) and all(value == expected for value in values)
             else:
-                expected_tokens = sorted(item["tokens"])
-                ok = bool(values) and sorted(_yaml_value_tokens(values)) == expected_tokens
+                expected_tokens = item["tokens"]
+                actual_tokens = _yaml_value_tokens(values)
+                extra_tokens = item.get("allowed_extra_tokens")
+                if extra_tokens:
+                    required_set = set(expected_tokens)
+                    allowed_set = required_set | set(extra_tokens)
+                    actual_set = set(actual_tokens)
+                    ok = (
+                        bool(values)
+                        and len(actual_tokens) == len(actual_set)
+                        and required_set.issubset(actual_set)
+                        and actual_set.issubset(allowed_set)
+                    )
+                else:
+                    ok = bool(values) and sorted(actual_tokens) == sorted(expected_tokens)
             _record(
                 f"[{rel_path}] {item['label']}",
                 "file_yaml_check",
