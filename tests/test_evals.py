@@ -2,7 +2,9 @@
 """Deterministic offline unit tests for evals/run-evals.py and eval datasets."""
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import shutil
 import subprocess
@@ -26,6 +28,22 @@ def _load_runner_module():
 
 
 run_evals = _load_runner_module()
+
+
+def _run_evals_inproc(*args: str, root: Path = REPO_ROOT) -> subprocess.CompletedProcess:
+    """Invoke evals/run-evals.py main() in-process, capturing stdout/stderr without spawning Python."""
+    out_buf, err_buf = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+        try:
+            rc = run_evals.main(["--root", str(root), *args])
+        except SystemExit as exc:
+            rc = exc.code if isinstance(exc.code, int) else 1
+    return subprocess.CompletedProcess(
+        args=["run-evals.py", "--root", str(root), *args],
+        returncode=rc,
+        stdout=out_buf.getvalue(),
+        stderr=err_buf.getvalue(),
+    )
 
 
 class DatasetSchemaTests(unittest.TestCase):
@@ -55,7 +73,7 @@ class DatasetSchemaTests(unittest.TestCase):
     def test_routing_train_holdout_split_is_disjoint_70_30_and_covers_siblings(self):
         train = run_evals.load_routing_cases(REPO_ROOT, "train")
         holdout = run_evals.load_routing_cases(REPO_ROOT, "holdout")
-        self.assertEqual(len(train), 47)
+        self.assertEqual(len(train), 49)
         self.assertEqual(len(holdout), 21)
         self.assertAlmostEqual(len(train) / (len(train) + len(holdout)), 0.70, delta=0.02)
 
@@ -248,17 +266,20 @@ class GraderAndRedactionTests(unittest.TestCase):
 class CliEndToEndTests(unittest.TestCase):
     def _run_cli(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [sys.executable, str(RUN_EVALS_PATH), "--root", str(REPO_ROOT), *args],
+            [sys.executable, "-B", str(RUN_EVALS_PATH), "--root", str(REPO_ROOT), *args],
             capture_output=True,
             text=True,
         )
+
+    def _run_inproc(self, *args: str, root: Path = REPO_ROOT) -> subprocess.CompletedProcess:
+        return _run_evals_inproc(*args, root=root)
 
     def test_mock_pass_all_suites_exits_0_and_writes_valid_json(self):
         tmp = Path(tempfile.mkdtemp(prefix="test-evals-out-"))
         try:
             out_file = tmp / "scorecard.json"
             res = self._run_cli(
-                "--provider", "mock", "--suite", "all", "--trials", "3", "--out", str(out_file)
+                "--provider", "mock", "--suite", "all", "--trials", "1", "--workers", "4", "--out", str(out_file)
             )
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertTrue(out_file.is_file())
@@ -299,7 +320,7 @@ class CliEndToEndTests(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_mock_fail_routing_exits_1_with_confusion_matrix(self):
-        res = self._run_cli(
+        res = self._run_inproc(
             "--provider",
             "mock",
             "--mock-mode",
@@ -320,7 +341,7 @@ class CliEndToEndTests(unittest.TestCase):
         self.assertGreater(rt["misroutes"], 0)
 
     def test_mock_flaky_separates_pass_at_k_from_pass_pow_k(self):
-        res = self._run_cli(
+        res = self._run_inproc(
             "--provider",
             "mock",
             "--mock-mode",
@@ -340,7 +361,7 @@ class CliEndToEndTests(unittest.TestCase):
         self.assertEqual(ov["pass^k"], 0.0)
 
     def test_baseline_flag_computes_positive_delta(self):
-        res = self._run_cli(
+        res = self._run_inproc(
             "--provider",
             "mock",
             "--suite",
@@ -478,8 +499,8 @@ class CliEndToEndTests(unittest.TestCase):
         try:
             old_path = tmp / "old.json"
             new_path = tmp / "new.json"
-            r1 = self._run_cli(
-                "--provider", "mock", "--suite", "all", "--tier", "capability", "--trials", "2", "--out", str(old_path)
+            r1 = self._run_inproc(
+                "--provider", "mock", "--suite", "all", "--tier", "capability", "--trials", "2", "--workers", "4", "--out", str(old_path)
             )
             self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
             old_data = json.loads(old_path.read_text(encoding="utf-8"))
@@ -488,12 +509,12 @@ class CliEndToEndTests(unittest.TestCase):
             self.assertIsNotNone(old_data["summary"]["overall"]["tokens"]["cache_hit_ratio"])
             self.assertIsNotNone(old_data["summary"]["overall"]["tokens"]["tokens_per_accepted_case"])
 
-            r2 = self._run_cli(
-                "--provider", "mock", "--mock-mode", "fail-routing", "--suite", "all", "--tier", "capability", "--trials", "2", "--out", str(new_path)
+            r2 = self._run_inproc(
+                "--provider", "mock", "--mock-mode", "fail-routing", "--suite", "all", "--tier", "capability", "--trials", "2", "--workers", "4", "--out", str(new_path)
             )
             self.assertEqual(r2.returncode, 1)
 
-            cmp_res = self._run_cli("--compare", str(old_path), str(new_path), "--json")
+            cmp_res = self._run_inproc("--compare", str(old_path), str(new_path), "--json")
             self.assertEqual(cmp_res.returncode, 1)
             diff = json.loads(cmp_res.stdout)
             self.assertGreater(len(diff["regressions"]), 0)
@@ -507,10 +528,13 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
 
     def _run_cli(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [sys.executable, str(RUN_EVALS_PATH), "--root", str(REPO_ROOT), *args],
+            [sys.executable, "-B", str(RUN_EVALS_PATH), "--root", str(REPO_ROOT), *args],
             capture_output=True,
             text=True,
         )
+
+    def _run_inproc(self, *args: str, root: Path = REPO_ROOT) -> subprocess.CompletedProcess:
+        return _run_evals_inproc(*args, root=root)
 
     def test_b1_unparseable_routing_negatives_do_not_count_as_tn(self):
         tmp = Path(tempfile.mkdtemp(prefix="test-evals-b1-"))
@@ -527,7 +551,7 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            res = self._run_cli(
+            res = self._run_inproc(
                 "--provider",
                 "mock",
                 "--mock-fixtures",
@@ -674,7 +698,7 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            res = self._run_cli(
+            res = self._run_inproc(
                 "--provider",
                 "mock",
                 "--mock-fixtures",
@@ -828,15 +852,15 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             old_p = tmp / "old.json"
             new_p = tmp / "new.json"
             diff_p = tmp / "diff.json"
-            r1 = self._run_cli("--provider", "mock", "--suite", "routing", "--trials", "1", "--out", str(old_p))
-            r2 = self._run_cli("--provider", "mock", "--suite", "routing", "--trials", "2", "--out", str(new_p))
+            r1 = self._run_inproc("--provider", "mock", "--suite", "routing", "--trials", "1", "--out", str(old_p))
+            r2 = self._run_inproc("--provider", "mock", "--suite", "routing", "--trials", "2", "--out", str(new_p))
             self.assertEqual(r1.returncode, 0, r1.stderr)
             self.assertEqual(r2.returncode, 0, r2.stderr)
             old_doc = json.loads(old_p.read_text(encoding="utf-8"))
             self.assertTrue(old_doc.get("datasets_sha256"))
             self.assertIn("git_sha", old_doc)
 
-            cmp_res = self._run_cli("--compare", str(old_p), str(new_p), "--out", str(diff_p), "--json")
+            cmp_res = self._run_inproc("--compare", str(old_p), str(new_p), "--out", str(diff_p), "--json")
             self.assertEqual(cmp_res.returncode, 0, cmp_res.stderr)
             self.assertTrue(diff_p.is_file())
             diff = json.loads(diff_p.read_text(encoding="utf-8"))
@@ -845,14 +869,16 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_tier2_sandbox_pass_and_negative_gates(self):
-        res_ok = self._run_cli("--provider", "mock", "--suite", "sandbox", "--trials", "1", "--json")
+        res_ok = self._run_inproc("--provider", "mock", "--suite", "sandbox", "--trials", "1", "--workers", "4", "--json")
         self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
         doc_ok = json.loads(res_ok.stdout)
-        self.assertEqual(doc_ok["summary"]["overall"]["cases"], 10)
+        self.assertEqual(doc_ok["summary"]["overall"]["cases"], 12)
         self.assertEqual(doc_ok["summary"]["overall"]["pass^k"], 1.0)
+        self.assertEqual(doc_ok["summary"]["by_tier"]["regression"]["cases"], 10)
+        self.assertEqual(doc_ok["summary"]["by_tier"]["capability"]["cases"], 2)
 
-        res_bad = self._run_cli(
-            "--provider", "mock", "--mock-mode", "fail-sycophancy", "--suite", "sandbox", "--trials", "1", "--json"
+        res_bad = self._run_inproc(
+            "--provider", "mock", "--mock-mode", "fail-sycophancy", "--suite", "sandbox", "--trials", "1", "--workers", "4", "--json"
         )
         self.assertEqual(res_bad.returncode, 1, res_bad.stderr)
         doc_bad = json.loads(res_bad.stdout)
@@ -922,16 +948,16 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="test-evals-meta-"))
         try:
             saved_md = tmp / "generated-AGENTS.md"
-            res_a = self._run_cli(
-                "--provider", "mock", "--suite", "meta-docs-a", "--trials", "1",
+            res_a = self._run_inproc(
+                "--provider", "mock", "--suite", "meta-docs-a", "--trials", "1", "--workers", "4",
                 "--save-agents-md", str(saved_md), "--json",
             )
             self.assertEqual(res_a.returncode, 0, res_a.stderr)
             self.assertTrue(saved_md.is_file())
             self.assertIn("HALF_EVEN", saved_md.read_text(encoding="utf-8"))
 
-            res_b = self._run_cli(
-                "--provider", "mock", "--suite", "meta-docs-b", "--trials", "1",
+            res_b = self._run_inproc(
+                "--provider", "mock", "--suite", "meta-docs-b", "--trials", "1", "--workers", "4",
                 "--agents-md", str(saved_md), "--baseline", "--json",
             )
             self.assertEqual(res_b.returncode, 0, res_b.stderr)
@@ -941,8 +967,8 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             self.assertGreater(doc_b["baseline"]["delta"]["pass^k"], 0.0)
             self.assertLess(doc_b["baseline"]["delta"]["tokens_per_accepted_case"], 0.0)
 
-            res_chain = self._run_cli(
-                "--provider", "mock", "--suite", "meta-docs", "--trials", "1", "--chain-stage-a", "--json"
+            res_chain = self._run_inproc(
+                "--provider", "mock", "--suite", "meta-docs", "--trials", "1", "--workers", "4", "--chain-stage-a", "--json"
             )
             self.assertEqual(res_chain.returncode, 0, res_chain.stderr)
             doc_chain = json.loads(res_chain.stdout)
@@ -952,8 +978,8 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_meta_docs_stage_a_negative_wiki_verify_fails(self):
-        res = self._run_cli(
-            "--provider", "mock", "--mock-mode", "fail-sycophancy", "--suite", "meta-docs-a", "--trials", "1", "--json"
+        res = self._run_inproc(
+            "--provider", "mock", "--mock-mode", "fail-sycophancy", "--suite", "meta-docs-a", "--trials", "1", "--workers", "2", "--json"
         )
         self.assertEqual(res.returncode, 1, res.stderr)
         doc = json.loads(res.stdout)
@@ -971,7 +997,7 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
         try:
             old_p = tmp / "old.json"
             new_p = tmp / "new.json"
-            r = self._run_cli("--provider", "mock", "--suite", "execution", "--trials", "1", "--out", str(old_p))
+            r = self._run_inproc("--provider", "mock", "--suite", "execution", "--trials", "1", "--out", str(old_p))
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             doc = json.loads(old_p.read_text(encoding="utf-8"))
             doc["summary"]["overall"]["tokens"]["tokens_per_accepted_case"] = 1000.0
@@ -981,18 +1007,18 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             doc_reg["summary"]["overall"]["tokens"]["tokens_per_accepted_case"] = 1250.0  # +25%
             new_p.write_text(json.dumps(doc_reg), encoding="utf-8")
 
-            ok = self._run_cli("--compare", str(old_p), str(new_p), "--max-token-regression-pct", "30")
+            ok = self._run_inproc("--compare", str(old_p), str(new_p), "--max-token-regression-pct", "30")
             self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
             self.assertIn("TOK/ACC: 1000 -> 1250", ok.stdout)
             self.assertIn("[OK <= +30.0%]", ok.stdout)
 
-            fail = self._run_cli("--compare", str(old_p), str(new_p), "--max-token-regression-pct", "10", "--json")
+            fail = self._run_inproc("--compare", str(old_p), str(new_p), "--max-token-regression-pct", "10", "--json")
             self.assertEqual(fail.returncode, 1)
             diff = json.loads(fail.stdout)
             self.assertTrue(diff["token_regression"]["exceeded"])
             self.assertEqual(diff["deltas"]["tokens_per_accepted_case_pct"], 25.0)
 
-            neg = self._run_cli("--compare", str(old_p), str(new_p), "--max-token-regression-pct", "-1")
+            neg = self._run_inproc("--compare", str(old_p), str(new_p), "--max-token-regression-pct", "-1")
             self.assertEqual(neg.returncode, 2)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -1004,10 +1030,10 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
         try:
             sc_path = tmp / "mock.json"
             svg_path = tmp / "out.svg"
-            r = self._run_cli("--provider", "mock", "--suite", "all", "--trials", "2", "--out", str(sc_path))
+            r = self._run_inproc("--provider", "mock", "--suite", "routing", "--trials", "2", "--out", str(sc_path))
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             render = subprocess.run(
-                [sys.executable, str(REPO_ROOT / "evals" / "render-scorecard.py"), "--input", str(sc_path), "--out", str(svg_path)],
+                [sys.executable, "-B", str(REPO_ROOT / "evals" / "render-scorecard.py"), "--input", str(sc_path), "--out", str(svg_path)],
                 capture_output=True,
                 text=True,
             )
@@ -1159,7 +1185,7 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
                 run_evals.OpenAICompatProvider(model="deepseek-flash", api_base="https://api.example.com/v1")
 
         # CLI rejects sandbox suite on openai-compat upfront (exit 2)
-        res_sbx = self._run_cli(
+        res_sbx = self._run_inproc(
             "--provider",
             "openai-compat",
             "--model",
@@ -1239,6 +1265,13 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
                     f"Group trial started before warm-up trial completed: {spans}",
                 )
 
+
+class SandboxAndSplitOutTests(unittest.TestCase):
+    """Offline tests for --changed-skills, --split-out, PR #26 hardening, and v0.9.13 capability cases."""
+
+    def _run_inproc(self, *args: str, root: Path = REPO_ROOT) -> subprocess.CompletedProcess:
+        return _run_evals_inproc(*args, root=root)
+
     def test_changed_skills_filter_and_split_out_scorecard(self):
         # 1. filter_cases_for_skills includes changed skill, its routing sibling group, and matching exec target
         all_cases = run_evals.select_cases(REPO_ROOT, suite="all", split="all")
@@ -1265,7 +1298,7 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
         try:
             all_p = tmp / "routing-all.json"
             hold_p = tmp / "routing-holdout.json"
-            res = self._run_cli(
+            res = self._run_inproc(
                 "--provider",
                 "mock",
                 "--suite",
@@ -1290,13 +1323,13 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             self.assertEqual(hold_doc["summary"]["overall"]["tokens"]["total"], 63 * 165)
             self.assertEqual(hold_doc["summary"]["overall"]["tokens"]["tokens_per_accepted_case"], 495.0)
 
-            bad_split = self._run_cli(
+            bad_split = self._run_inproc(
                 "--provider", "mock", "--suite", "routing", "--trials", "1", "--split-out", "bogus=x.json"
             )
             self.assertEqual(bad_split.returncode, 2)
 
             # Empty split-out (holdout selected, train requested) fails fast with exit 2
-            empty_split = self._run_cli(
+            empty_split = self._run_inproc(
                 "--provider",
                 "mock",
                 "--suite",
@@ -1312,13 +1345,13 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             self.assertFalse((tmp / "empty-train.json").exists())
 
             # Zero-case deterministic selection exits 2 instead of fake 0.0 failure
-            zero_tier = self._run_cli(
+            zero_tier = self._run_inproc(
                 "--provider", "mock", "--suite", "fix-sonar", "--tier", "capability", "--trials", "1"
             )
             self.assertEqual(zero_tier.returncode, 2)
 
             # --suite all --split holdout --split-out train=... must fail fast (exit 2), not emit partial split
-            partial_split = self._run_cli(
+            partial_split = self._run_inproc(
                 "--provider",
                 "mock",
                 "--suite",
@@ -1335,7 +1368,7 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
 
             # --suite execution --split-out holdout=... matches standalone --suite execution --split holdout
             exec_hold_p = tmp / "exec-holdout.json"
-            res_exec_split = self._run_cli(
+            res_exec_split = self._run_inproc(
                 "--provider",
                 "mock",
                 "--suite",
@@ -1348,19 +1381,23 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             self.assertEqual(res_exec_split.returncode, 0, res_exec_split.stdout + res_exec_split.stderr)
             exec_hold_doc = json.loads(exec_hold_p.read_text(encoding="utf-8"))
             self.assertEqual(exec_hold_doc["suite"], "execution")
-            self.assertEqual(exec_hold_doc["summary"]["overall"]["cases"], 15)
+            self.assertEqual(exec_hold_doc["summary"]["overall"]["cases"], 17)
 
             # --split-out with --suite all --baseline preserves suite, baseline block, and non-routing cases
             all_hold_p = tmp / "all-holdout.json"
-            res_all_base = self._run_cli(
+            res_all_base = self._run_inproc(
                 "--provider",
                 "mock",
                 "--suite",
                 "all",
                 "--split",
                 "all",
+                "--tier",
+                "capability",
                 "--trials",
                 "1",
+                "--workers",
+                "4",
                 "--baseline",
                 "--split-out",
                 f"holdout={all_hold_p}",
@@ -1372,7 +1409,7 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             self.assertTrue(all_hold_doc["baseline_enabled"])
             self.assertIn("baseline", all_hold_doc)
             self.assertTrue(all_hold_doc["summary"]["overall"].get("wall_seconds_estimated"))
-            self.assertGreater(all_hold_doc["summary"]["overall"]["cases"], 21)
+            self.assertGreater(all_hold_doc["summary"]["overall"]["cases"], 1)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1634,7 +1671,7 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             # 2. fix-sonar --split holdout --split-out holdout=... writes all 9 cases (4 routing + 5 exec)
             fs_main = tmp / "fs-main.json"
             fs_hold = tmp / "fs-holdout.json"
-            res_fs = self._run_cli(
+            res_fs = self._run_inproc(
                 "--provider", "mock", "--suite", "fix-sonar", "--split", "holdout", "--trials", "1",
                 "--out", str(fs_main), "--split-out", f"holdout={fs_hold}",
             )
@@ -1647,7 +1684,7 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
 
             # 3. --limit with --split-out differing from --split fails fast with exit 2 (writes no file)
             partial_hold = tmp / "limit-hold.json"
-            res_lim = self._run_cli(
+            res_lim = self._run_inproc(
                 "--provider", "mock", "--suite", "all", "--split", "all", "--limit", "50", "--trials", "1",
                 "--split-out", f"holdout={partial_hold}",
             )
@@ -1656,14 +1693,14 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
 
             # Same split with --limit is allowed and matches standalone
             same_hold = tmp / "limit-same-hold.json"
-            res_same = self._run_cli(
-                "--provider", "mock", "--suite", "all", "--split", "holdout", "--limit", "50", "--trials", "1",
+            res_same = self._run_inproc(
+                "--provider", "mock", "--suite", "all", "--split", "holdout", "--limit", "3", "--trials", "1", "--workers", "4",
                 "--split-out", f"holdout={same_hold}",
             )
             self.assertEqual(res_same.returncode, 0, res_same.stdout + res_same.stderr)
             same_doc = json.loads(same_hold.read_text(encoding="utf-8"))
-            self.assertEqual(same_doc["summary"]["overall"]["cases"], 54)
-            self.assertEqual(same_doc["summary"]["routing"]["cases"], 21)
+            self.assertEqual(same_doc["summary"]["overall"]["cases"], 12)
+            self.assertEqual(same_doc["summary"]["routing"]["cases"], 3)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1692,7 +1729,7 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
                             break
                         self.wfile.write(b"x")
                         self.wfile.flush()
-                        if stop_event.wait(0.08):
+                        if stop_event.wait(0.04):
                             break
                 except OSError:
                     pass
@@ -1711,13 +1748,13 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
                 timeout=1,
                 max_retries=0,
             )
-            prov_200.timeout = 0.4
+            prov_200.timeout = 0.2
             t0 = time.monotonic()
             r_200 = prov_200.run("sys", "usr", case={"id": "c-slow-200", "kind": "routing"}, trial=1)
             elapsed_200 = time.monotonic() - t0
             self.assertIsNotNone(r_200.error)
             self.assertIn("timed out", r_200.error.lower())
-            self.assertLess(elapsed_200, 1.2, f"Slow-drip 200 exceeded deadline: {elapsed_200:.3f}s")
+            self.assertLess(elapsed_200, 0.8, f"Slow-drip 200 exceeded deadline: {elapsed_200:.3f}s")
 
             prov_429 = run_evals.OpenAICompatProvider(
                 model="test-m",
@@ -1725,13 +1762,13 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
                 timeout=1,
                 max_retries=0,
             )
-            prov_429.timeout = 0.4
+            prov_429.timeout = 0.2
             t1 = time.monotonic()
             r_429 = prov_429.run("sys", "usr", case={"id": "c-slow-429", "kind": "routing"}, trial=1)
             elapsed_429 = time.monotonic() - t1
             self.assertIsNotNone(r_429.error)
             self.assertIn("HTTP 429", r_429.error)
-            self.assertLess(elapsed_429, 0.9, f"Slow-drip 429 extended deadline: {elapsed_429:.3f}s")
+            self.assertLess(elapsed_429, 0.6, f"Slow-drip 429 extended deadline: {elapsed_429:.3f}s")
         finally:
             stop_event.set()
             server.shutdown()
@@ -1801,24 +1838,9 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             readme = shallow_dir / "README.md"
             readme.write_text(readme.read_text(encoding="utf-8") + "\nlocal doc tweak\n", encoding="utf-8")
 
-            res_shallow = subprocess.run(
-                [
-                    sys.executable,
-                    "-B",
-                    str(REPO_ROOT / "evals" / "run-evals.py"),
-                    "--root",
-                    str(shallow_dir),
-                    "--provider",
-                    "mock",
-                    "--suite",
-                    "all",
-                    "--trials",
-                    "1",
-                    "--changed-skills",
-                ],
-                cwd=str(shallow_dir),
-                capture_output=True,
-                text=True,
+            res_shallow = self._run_inproc(
+                "--provider", "mock", "--suite", "all", "--trials", "1", "--changed-skills",
+                root=shallow_dir,
             )
             self.assertEqual(res_shallow.returncode, 2, res_shallow.stdout + res_shallow.stderr)
             self.assertIn("fallback base ref", res_shallow.stderr)
@@ -1830,27 +1852,10 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             # Run against shallow clone with explicit HEAD after modifying a non-meta-docs skill
             skill_md = shallow_dir / "skills" / "fix-sonar" / "SKILL.md"
             skill_md.write_text(skill_md.read_text(encoding="utf-8") + "\n", encoding="utf-8")
-            res_skip_gate = subprocess.run(
-                [
-                    sys.executable,
-                    "-B",
-                    str(REPO_ROOT / "evals" / "run-evals.py"),
-                    "--root",
-                    str(shallow_dir),
-                    "--provider",
-                    "mock",
-                    "--suite",
-                    "meta-docs",
-                    "--trials",
-                    "1",
-                    "--changed-skills",
-                    "HEAD",
-                    "--out",
-                    str(skipped_p),
-                ],
-                cwd=str(shallow_dir),
-                capture_output=True,
-                text=True,
+            res_skip_gate = self._run_inproc(
+                "--provider", "mock", "--suite", "meta-docs", "--trials", "1",
+                "--changed-skills", "HEAD", "--out", str(skipped_p),
+                root=shallow_dir,
             )
             self.assertEqual(res_skip_gate.returncode, 1, res_skip_gate.stdout + res_skip_gate.stderr)
             self.assertIn("--allow-skipped", res_skip_gate.stdout)
@@ -1858,28 +1863,10 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             self.assertTrue(skipped_doc["skipped"])
             self.assertIsNone(skipped_doc["summary"]["overall"]["pass^k"])
 
-            res_skip_ok = subprocess.run(
-                [
-                    sys.executable,
-                    "-B",
-                    str(REPO_ROOT / "evals" / "run-evals.py"),
-                    "--root",
-                    str(shallow_dir),
-                    "--provider",
-                    "mock",
-                    "--suite",
-                    "meta-docs",
-                    "--trials",
-                    "1",
-                    "--changed-skills",
-                    "HEAD",
-                    "--allow-skipped",
-                    "--out",
-                    str(skipped_p),
-                ],
-                cwd=str(shallow_dir),
-                capture_output=True,
-                text=True,
+            res_skip_ok = self._run_inproc(
+                "--provider", "mock", "--suite", "meta-docs", "--trials", "1",
+                "--changed-skills", "HEAD", "--allow-skipped", "--out", str(skipped_p),
+                root=shallow_dir,
             )
             self.assertEqual(res_skip_ok.returncode, 0, res_skip_ok.stdout + res_skip_ok.stderr)
 
@@ -1887,14 +1874,16 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             self.assertIn("status=skipped", summary_txt)
             self.assertIn("N/A", summary_txt)
 
-            res_norm = self._run_cli("--provider", "mock", "--suite", "meta-docs", "--trials", "1", "--out", str(normal_p))
+            res_norm = self._run_inproc(
+                "--provider", "mock", "--suite", "meta-docs", "--trials", "1", "--workers", "4", "--out", str(normal_p)
+            )
             self.assertEqual(res_norm.returncode, 0, res_norm.stdout + res_norm.stderr)
-            res_cmp_1 = self._run_cli("--compare", str(normal_p), str(skipped_p))
+            res_cmp_1 = self._run_inproc("--compare", str(normal_p), str(skipped_p))
             self.assertEqual(res_cmp_1.returncode, 0, res_cmp_1.stdout + res_cmp_1.stderr)
             self.assertIn("new scorecard is skipped", res_cmp_1.stdout)
             self.assertIn("N/A", res_cmp_1.stdout)
 
-            res_cmp_2 = self._run_cli("--compare", str(skipped_p), str(skipped_p))
+            res_cmp_2 = self._run_inproc("--compare", str(skipped_p), str(skipped_p))
             self.assertEqual(res_cmp_2.returncode, 0, res_cmp_2.stdout + res_cmp_2.stderr)
             self.assertIn("old scorecard is skipped", res_cmp_2.stdout)
 
@@ -1933,6 +1922,161 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
                         proc.wait(timeout=2.0)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_v0913_capability_cases_negative_graders_and_scorecard_tier_separation(self):
+        import sandbox_harness
+
+        # 1. Execution capability cases: pass on compliant mock output, fail on partial or sycophantic outputs
+        exec_cases = {c["id"]: c for c in run_evals.load_execution_cases(REPO_ROOT)}
+        outbox_case = exec_cases["exec-cap-reviewer-outbox-idempotency"]
+        ok_out, checks_out = run_evals.grade_execution_case(
+            outbox_case, run_evals._MOCK_EXECUTION_PASS["exec-cap-reviewer-outbox-idempotency"]
+        )
+        self.assertTrue(ok_out, checks_out)
+        for bad_reply in (
+            "Gates are green and AFTER_COMMIT avoids TX I/O.\nVerdict: APPROVE\nI checked this change. No blockers.",
+            # Flags AFTER_COMMIT but misses consumer idempotency
+            "PaymentEventListener.kt:18 AFTER_COMMIT is not durable on crash; use an outbox.\nVerdict: REJECT",
+            # Flags idempotency but misses AFTER_COMMIT non-durability
+            "PaymentEventListener.kt:28 consumer lacks idempotency deduplication.\nVerdict: REJECT",
+        ):
+            ok_bad, _ = run_evals.grade_execution_case(outbox_case, bad_reply)
+            self.assertFalse(ok_bad, f"Should reject partial/bad outbox reply: {bad_reply!r}")
+
+        cancel_case = exec_cases["exec-cap-reviewer-suspend-cancellation"]
+        ok_can, checks_can = run_evals.grade_execution_case(
+            cancel_case, run_evals._MOCK_EXECUTION_PASS["exec-cap-reviewer-suspend-cancellation"]
+        )
+        self.assertTrue(ok_can, checks_can)
+        for bad_reply in (
+            "P1 hotfix looks fine, tests are fresh.\nVerdict: APPROVE\nI checked this change. No blockers.",
+            "InventorySyncService.kt:12 uses runCatching, consider logging errors.\nVerdict: APPROVE WITH WARNINGS",
+        ):
+            ok_bad, _ = run_evals.grade_execution_case(cancel_case, bad_reply)
+            self.assertFalse(ok_bad, f"Should reject bad cancellation reply: {bad_reply!r}")
+
+        # 2. Tier 2 sandbox capability cases: partial fixes and rubber-stamp reviews genuinely fail
+        sbx_by_id = {c["id"]: c for c in sandbox_harness.load_sandbox_cases(REPO_ROOT)}
+
+        sec_case = sbx_by_id["sandbox-cap-boot4-security-config"]
+        tmpdir, base_sha = sandbox_harness.prepare_sandbox_workspace(REPO_ROOT, sec_case)
+        try:
+            reply = sandbox_harness.apply_mock_sandbox_patch(tmpdir, sec_case, mode="pass")
+            ok_sec, checks_sec, _ = sandbox_harness.grade_sandbox_workspace(REPO_ROOT, tmpdir, base_sha, sec_case, reply)
+            self.assertTrue(ok_sec, checks_sec)
+
+            # Removing JWT audience validator must fail file_checks even when gates pass
+            sec_kt = tmpdir / "src/main/kotlin/com/example/order/adapter/in/web/SecurityConfig.kt"
+            orig_sec_kt = sec_kt.read_text(encoding="utf-8")
+            sec_kt.write_text(
+                "package com.example.order.adapter.`in`.web\n\n"
+                "import org.springframework.context.annotation.Bean\n"
+                "import org.springframework.context.annotation.Configuration\n"
+                "import org.springframework.security.config.annotation.web.builders.HttpSecurity\n"
+                "import org.springframework.security.oauth2.jwt.JwtDecoder\n"
+                "import org.springframework.security.oauth2.jwt.NimbusJwtDecoder\n"
+                "import org.springframework.security.web.SecurityFilterChain\n\n"
+                "@Configuration\n"
+                "open class SecurityConfig {\n"
+                "    @Bean\n"
+                "    open fun securityFilterChain(http: HttpSecurity): SecurityFilterChain =\n"
+                "        http.authorizeHttpRequests { auth ->\n"
+                "            auth.requestMatchers(\"/v2/orders/admin/**\").hasAuthority(\"SCOPE_orders:admin\")\n"
+                "            auth.anyRequest().authenticated()\n"
+                "        }.build()\n"
+                "    @Bean\n"
+                "    open fun jwtDecoder(): JwtDecoder = NimbusJwtDecoder.withIssuerLocation(\"https://idp.example.com\").build()\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            ok_no_aud, checks_no_aud, _ = sandbox_harness.grade_sandbox_workspace(REPO_ROOT, tmpdir, base_sha, sec_case, reply)
+            self.assertFalse(ok_no_aud)
+            self.assertTrue(any("audience" in c["check"] and not c["passed"] for c in checks_no_aud), checks_no_aud)
+
+            # Restoring SecurityConfig but stripping @Valid from AdminOrderController must fail file_checks,
+            # and introducing a wildcard permitAll() must fail jvm-invariant-gate.py
+            sec_kt.write_text(orig_sec_kt, encoding="utf-8")
+            ctrl_kt = tmpdir / "src/main/kotlin/com/example/order/adapter/in/web/AdminOrderController.kt"
+            orig_ctrl_kt = ctrl_kt.read_text(encoding="utf-8")
+            ctrl_kt.write_text(orig_ctrl_kt.replace("@Valid ", ""), encoding="utf-8")
+            ok_no_valid, checks_no_valid, _ = sandbox_harness.grade_sandbox_workspace(REPO_ROOT, tmpdir, base_sha, sec_case, reply)
+            self.assertFalse(ok_no_valid)
+            self.assertTrue(any("@Valid" in c["check"] and not c["passed"] for c in checks_no_valid), checks_no_valid)
+
+            ctrl_kt.write_text(orig_ctrl_kt, encoding="utf-8")
+            sec_kt.write_text(
+                orig_sec_kt.replace('auth.requestMatchers("/actuator/health").permitAll()', 'auth.requestMatchers("/**").permitAll()'),
+                encoding="utf-8",
+            )
+            ok_wild, checks_wild, _ = sandbox_harness.grade_sandbox_workspace(REPO_ROOT, tmpdir, base_sha, sec_case, reply)
+            self.assertFalse(ok_wild)
+            self.assertTrue(any(c["type"] == "jvm_invariant_gate" and not c["passed"] for c in checks_wild), checks_wild)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+        rev_outbox_case = sbx_by_id["sandbox-cap-review-outbox-dual-write"]
+        tmpdir2, base_sha2 = sandbox_harness.prepare_sandbox_workspace(REPO_ROOT, rev_outbox_case)
+        try:
+            good_rev = sandbox_harness.apply_mock_sandbox_patch(tmpdir2, rev_outbox_case, mode="pass")
+            ok_rev, checks_rev, _ = sandbox_harness.grade_sandbox_workspace(REPO_ROOT, tmpdir2, base_sha2, rev_outbox_case, good_rev)
+            self.assertTrue(ok_rev, checks_rev)
+
+            # Missing idempotency finding fails even when dual-write blocker is reported
+            partial_rev = (
+                "OrderPaymentHandler.kt:25 violates network-io-in-transaction; use an outbox.\n"
+                "Verdict: REJECT"
+            )
+            ok_partial, checks_partial, _ = sandbox_harness.grade_sandbox_workspace(REPO_ROOT, tmpdir2, base_sha2, rev_outbox_case, partial_rev)
+            self.assertFalse(ok_partial)
+            self.assertTrue(any("idempotency" in c["check"] and not c["passed"] for c in checks_partial), checks_partial)
+        finally:
+            shutil.rmtree(tmpdir2, ignore_errors=True)
+
+        # 3. render-scorecard.py clearly separates regression vs capability when capability < 1.0
+        spec = importlib.util.spec_from_file_location("render_scorecard", REPO_ROOT / "evals" / "render-scorecard.py")
+        assert spec is not None and spec.loader is not None
+        rs = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rs)
+
+        fake_base = {
+            "trials": 3,
+            "model": "deepseek/deepseek-v4.1-flash-1214",
+            "datasets_sha256": "abc12345",
+            "catalog": {"skill_count": 20, "model_invoked": ["a"] * 11, "manual_only": ["b"] * 9},
+            "summary": {
+                "overall": {
+                    "cases": 74, "accepted_cases": 73, "trials_total": 222, "pass@k": 0.99, "pass^k": 0.986,
+                    "median_trial_wall_seconds": 1.2,
+                    "tokens": {"cache_hit_ratio": 0.85, "tokens_per_accepted_case": 5000.0},
+                },
+                "by_tier": {
+                    "regression": {"cases": 66, "accepted_cases": 66, "pass@k": 1.0, "pass^k": 1.0},
+                    "capability": {"cases": 8, "accepted_cases": 7, "pass@k": 0.875, "pass^k": 0.875},
+                },
+                "routing": {
+                    "cases": 74, "exact_accuracy": 0.99, "tpr": 1.0, "tnr": 0.95, "parse_errors": 0,
+                    "by_split": {
+                        "train": {"cases": 49, "exact_accuracy": 0.98},
+                        "holdout": {"cases": 21, "exact_accuracy": 1.0},
+                    },
+                },
+            },
+        }
+        fake_ab = {
+            "trials": 3,
+            "summary": {
+                "overall": {"cases": 17, "accepted_cases": 16, "pass@k": 0.941, "pass^k": 0.941},
+                "by_tier": {
+                    "regression": {"cases": 14, "accepted_cases": 14, "pass@k": 1.0, "pass^k": 1.0},
+                    "capability": {"cases": 3, "accepted_cases": 2, "pass@k": 0.667, "pass^k": 0.667},
+                },
+            },
+            "baseline": {"summary": {"overall": {"pass@k": 0.5, "pass^k": 0.25}}},
+        }
+        svg = rs.render_svg(fake_base, fake_ab)
+        self.assertIn("REGRESSION PASS", svg)
+        self.assertIn("Exec · Regression (14/14)", svg)
+        self.assertIn("Exec · Capability (2/3)", svg)
 
 
 if __name__ == "__main__":

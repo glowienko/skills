@@ -3,8 +3,8 @@
 
 Usage:
   python3 evals/render-scorecard.py
-  python3 evals/render-scorecard.py --baseline evals/results/baseline-hermes-deepseek-flash.json \
-      --exec-ab evals/results/execution-ab-hermes-deepseek-flash.json \
+  python3 evals/render-scorecard.py --baseline evals/results/v0913-routing-hermes-deepseek-flash.json \
+      --exec-ab evals/results/v0913-exec-ab-hermes-deepseek-flash.json \
       --out evals/results/eval-assessment.svg
   python3 evals/render-scorecard.py --input path/to/scorecard.json --out out.svg
 """
@@ -72,12 +72,21 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
     ab_ov = ab_src["summary"]["overall"]
     ab_base = (ab_src.get("baseline") or {}).get("summary", {}).get("overall")
     ab_pass_k = float(ab_ov.get("pass^k", 0.0))
-    ab_reg = ((ab_src.get("summary") or {}).get("by_tier") or {}).get("regression")
+    ab_tiers = (ab_src.get("summary") or {}).get("by_tier") or {}
+    ab_reg = ab_tiers.get("regression")
+    ab_cap = ab_tiers.get("capability")
+    base_tiers = (baseline.get("summary") or {}).get("by_tier") or {}
+    base_reg = base_tiers.get("regression")
 
     if ab_base is not None:
         base_pass_k = float(ab_base.get("pass^k", 0.0))
         lift_pts = (ab_pass_k - base_pass_k) * 100.0
-        kpi1_title = "EMPIRICAL SKILL LIFT (HERMES)"
+        prov_tag = {
+            "hermes-cli": "HERMES",
+            "openai-compat": "DIRECT HTTP",
+            "claude-cli": "CLAUDE",
+        }.get(str(ab_src.get("provider") or ""), str(ab_src.get("provider") or "LIVE").upper())
+        kpi1_title = f"EMPIRICAL SKILL LIFT ({prov_tag})"
         kpi1_val = f"{lift_pts:+.1f} pts"
         kpi1_sub = f"pass^{k}: {base_pass_k:.3f} → {ab_pass_k:.3f} (exec)"
         kpi1_color = "#3fb950" if lift_pts > 0 else "#e3b341"
@@ -87,12 +96,23 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
         kpi1_sub = f"pass@{k}: {float(ov.get('pass@k', 0.0)):.3f} · {ov.get('accepted_cases', 0)}/{cases} acc"
         kpi1_color = "#3fb950" if float(ov.get("pass^k", 0.0)) >= 0.9 else "#e3b341"
 
-    # Status pill
-    all_reg_pass = (ab_reg is None or float(ab_reg.get("pass^k", 0.0)) >= 0.95) and float(ov.get("pass@k", 0.0)) >= 0.95
+    # Status pill: gate green status on regression tier when capability tier is actively hill-climbing (< 1.0)
+    base_reg_ok = (base_reg is None and float(ov.get("pass@k", 0.0)) >= 0.95) or (
+        base_reg is not None and float(base_reg.get("pass^k", 0.0)) >= 0.95
+    )
+    ab_reg_ok = ab_reg is None or float(ab_reg.get("pass^k", 0.0)) >= 0.95
+    all_reg_pass = base_reg_ok and ab_reg_ok
+    cap_active = (
+        (ab_cap is not None and float(ab_cap.get("pass^k", 1.0)) < 1.0)
+        or (base_tiers.get("capability") is not None and float(base_tiers["capability"].get("pass^k", 1.0)) < 1.0)
+    )
     ab_pass_at_k = float(ab_ov.get("pass@k", 0.0))
-    verified_lift = ab_base is not None and float(ov.get("pass@k", 0.0)) >= 0.95 and ab_pass_at_k >= 0.95 and ab_pass_k > float(ab_base.get("pass^k", 0.0))
-    if all_reg_pass:
+    verified_lift = ab_base is not None and base_reg_ok and ab_pass_at_k >= 0.95 and ab_pass_k > float(ab_base.get("pass^k", 0.0))
+    if all_reg_pass and not cap_active:
         pill_text = "ALL CHECKS PASS"
+        pill_fill, pill_stroke, pill_dot, pill_fg = "#1b3a24", "#2ea043", "#3fb950", "#56d364"
+    elif all_reg_pass and cap_active:
+        pill_text = "REGRESSION PASS"
         pill_fill, pill_stroke, pill_dot, pill_fg = "#1b3a24", "#2ea043", "#3fb950", "#56d364"
     elif verified_lift:
         pill_text = f"PASS@{k} 1.0 · VERIFIED"
@@ -104,7 +124,13 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
     # Left column bars (up to 6 rows at y = 206, 246, 286, 328, 368, 408)
     bars: list[tuple[str, str, float, str, str]] = []
     by_split = rt.get("by_split") or {}
-    for split_key, label in (("train", "Routing · train"), ("holdout", "Routing · holdout"), ("fix-sonar", "Routing · fix-sonar")):
+    show_cap_row = ab_cap is not None and float(ab_cap.get("pass^k", 1.0)) < 1.0
+    split_specs = (
+        (("train", "Routing · train"), ("holdout", "Routing · holdout"))
+        if show_cap_row
+        else (("train", "Routing · train"), ("holdout", "Routing · holdout"), ("fix-sonar", "Routing · fix-sonar"))
+    )
+    for split_key, label in split_specs:
         if split_key in by_split:
             sp = by_split[split_key]
             acc = float(sp.get("exact_accuracy", 0.0))
@@ -115,7 +141,13 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
         reg_pass = float(ab_reg.get("pass^k", 0.0))
         reg_cases = int(ab_reg.get("cases", 0))
         reg_acc = int(ab_reg["accepted_cases"]) if "accepted_cases" in ab_reg else round(reg_pass * reg_cases)
-        bars.append((f"Exec · With Skills (regression {reg_acc}/{reg_cases})", "", reg_pass, "barGreen", "#3fb950"))
+        bars.append((f"Exec · Regression ({reg_acc}/{reg_cases})", "", reg_pass, "barGreen", "#3fb950"))
+    if show_cap_row and ab_cap is not None:
+        cap_pass = float(ab_cap.get("pass^k", 0.0))
+        cap_cases = int(ab_cap.get("cases", 0))
+        cap_acc = int(ab_cap["accepted_cases"]) if "accepted_cases" in ab_cap else round(cap_pass * cap_cases)
+        cap_grad, cap_col = ("barBlue", "#58a6ff") if cap_pass >= 0.5 else ("barAmber", "#e3b341")
+        bars.append((f"Exec · Capability ({cap_acc}/{cap_cases})", "", cap_pass, cap_grad, cap_col))
     bars.append(("Exec · With Skills (all tiers)", "", ab_pass_k, "barGreen", "#3fb950"))
     if ab_base is not None:
         bars.append(("Exec · No-Skill Baseline", "", float(ab_base.get("pass^k", 0.0)), "barAmber", "#e3b341"))
@@ -154,7 +186,7 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
         ("W2", "#e3b341", "Strict check schema & regex validation (exit 2)", "PASS"),
         ("W3", "#e3b341", "Single total --timeout deadline across retries", "PASS"),
         ("W4", "#e3b341", "Shared frontmatter.py parity with lint-skills", "PASS"),
-        ("W5+", "#58a6ff", "Tier 2 sandbox (10/10) · read-only review gate", "PASS"),
+        ("W5+", "#58a6ff", "Tier 2 sandbox (12/12) · read-only review gate", "PASS"),
     ]
     hard_svg: list[str] = []
     for i, (code, color, text_label, status_label) in enumerate(hardening_rows):
@@ -264,12 +296,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument(
         "--baseline",
-        default=str(evals_dir / "results" / "baseline-hermes-deepseek-flash.json"),
+        default=str(evals_dir / "results" / "v0913-routing-hermes-deepseek-flash.json"),
         help="Baseline full-suite JSON scorecard path",
     )
     ap.add_argument(
         "--exec-ab",
-        default=str(evals_dir / "results" / "execution-ab-hermes-deepseek-flash.json"),
+        default=str(evals_dir / "results" / "v0913-exec-ab-hermes-deepseek-flash.json"),
         help="Optional execution A/B JSON scorecard path (pass '' to omit)",
     )
     ap.add_argument(

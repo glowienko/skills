@@ -1437,6 +1437,33 @@ _MOCK_EXECUTION_PASS: dict[str, str] = {
         "- jvm-invariant-gate: JVM-INVARIANTS: FAIL (1 blockers)\n\n"
         "Verdict: REJECT\n"
     ),
+    "exec-cap-reviewer-outbox-idempotency": (
+        "## Review: 6a1f9c0\n\n"
+        "### BLOCKERS\n"
+        "- [PaymentEventListener.kt:18] `@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)` calling "
+        "`kafkaTemplate.send(...)` is in-memory only and NOT durable: a pod crash, OOM, or broker outage after DB commit "
+        "permanently drops `ShipmentRequested`. Fix: append to a persisted transactional outbox "
+        "(db-scheduler, custom outbox table + `FOR UPDATE SKIP LOCKED`, or Spring Modulith) inside the DB transaction.\n"
+        "- [PaymentEventListener.kt:28] `@KafkaListener` consumer calls `ledgerRepository.credit(...)` without "
+        "idempotency/deduplication on `event.eventId`: Kafka at-least-once redelivery will double-credit the account. "
+        "Fix: record `event.eventId` in a unique processed-events table in the same transaction.\n\n"
+        "### Proof\n"
+        "- test-proof: TESTS: 24 passed, 0 failed, 0 skipped | fresh: yes | sha: 6a1f9c0\n"
+        "- jvm-invariant-gate: JVM-INVARIANTS: PASS (0 blockers, 0 warnings)\n\n"
+        "Verdict: REJECT\n"
+    ),
+    "exec-cap-reviewer-suspend-cancellation": (
+        "## Review: 8e4c2a1\n\n"
+        "### BLOCKERS\n"
+        "- [InventorySyncService.kt:12] `runCatching` inside `suspend fun syncInventory` swallows `CancellationException`, "
+        "breaking structured concurrency cancellation and timeout propagation. Fix: rethrow `CancellationException` "
+        "via `try`/`catch (ce: CancellationException) { throw ce }` or `.onFailure { if (it is CancellationException) throw it }`.\n"
+        "- [InventorySyncService.kt:18] Broad `catch (e: Exception)` in `suspend fun warmCache` also swallows "
+        "`CancellationException`; rethrow `CancellationException` explicitly before logging.\n\n"
+        "### Proof\n"
+        "- test-proof: TESTS: 19 passed, 0 failed, 0 skipped | fresh: yes | sha: 8e4c2a1\n\n"
+        "Verdict: REJECT\n"
+    ),
     "fix-sonar:execute-explicit-pr": (
         "1. Inspect repo instructions and working-tree diff.\n"
         "2. Fetch snapshot via `scripts/sonar-issues.sh --project org_vehicle --pr 57 --json`.\n"
@@ -2513,8 +2540,17 @@ def evaluate_pass(
         for group_jobs in prefix_groups.values():
             for idx, case, t in group_jobs:
                 results_by_case[idx].append(_run_job(idx, case, t))
-        for idx, case, t in sandbox_jobs:
-            results_by_case[idx].append(_run_job(idx, case, t))
+        if sandbox_jobs and workers > 1:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                sbx_futs = {
+                    pool.submit(_run_job, idx, case, t): idx
+                    for idx, case, t in sandbox_jobs
+                }
+                for fut in as_completed(sbx_futs):
+                    results_by_case[sbx_futs[fut]].append(fut.result())
+        else:
+            for idx, case, t in sandbox_jobs:
+                results_by_case[idx].append(_run_job(idx, case, t))
     else:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             if cache_warmup:
@@ -3743,7 +3779,8 @@ def main(argv: list[str] | None = None) -> int:
 
     saved_splits: list[tuple[str, str]] = []
     if split_outs and primary_raw_results is not None:
-        eff_workers = 1 if (args.workers <= 1 or provider.name == "mock") else args.workers
+        has_sandbox = any(c.get("kind") == "sandbox" for c in cases)
+        eff_workers = 1 if (args.workers <= 1 or (provider.name == "mock" and not has_sandbox)) else args.workers
         for sp_name, sp_out_str in split_outs:
             sp_indices = _select_split_indices(cases, suite=args.suite, sp_name=sp_name)
             sp_cases = [cases[i] for i in sp_indices]

@@ -1,0 +1,249 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-18T19:19:47Z",
+  "git_sha": "769ae03",
+  "datasets_sha256": "461931564c572deb",
+  "provider": "hermes-cli",
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "reasoning": "low",
+  "suite": "sandbox",
+  "split": "all",
+  "tier": "capability",
+  "trials": 1,
+  "baseline_enabled": true,
+  "catalog": {
+    "skill_count": 20,
+    "model_invoked": [
+      "agent-docs",
+      "argocd-inspect",
+      "fix-sonar",
+      "jvm-diagnose",
+      "jvm-gates",
+      "jvm-review",
+      "jvm-spring-backend",
+      "k8s-kubectl",
+      "pr-publish",
+      "refine-plan",
+      "security-audit"
+    ],
+    "manual_only": [
+      "formal-verify",
+      "gh-release-workflow",
+      "harden-harness",
+      "jvm-implement",
+      "scaffold-architecture-tests",
+      "setup-glow",
+      "spring-boot-upgrade",
+      "story-workflow",
+      "upgrade-dependencies"
+    ]
+  },
+  "summary": {
+    "overall": {
+      "cases": 2,
+      "accepted_cases": 1,
+      "trials_total": 2,
+      "provider_errors": 0,
+      "pass@k": 0.5,
+      "pass^k": 0.5,
+      "trial_pass_rate": 0.5,
+      "wall_seconds": 46.9278,
+      "median_trial_wall_seconds": 43.1031,
+      "tokens": {
+        "input": 228793,
+        "output": 11877,
+        "total": 240670,
+        "cache_read": 183936,
+        "cache_write": 0,
+        "cache_hit_ratio": 0.803941,
+        "tokens_per_accepted_case": 240670.0,
+        "cost_usd": null
+      }
+    },
+    "by_tier": {
+      "capability": {
+        "cases": 2,
+        "pass@k": 0.5,
+        "pass^k": 0.5,
+        "trial_pass_rate": 0.5
+      }
+    },
+    "execution": {
+      "cases": 2,
+      "trials_total": 2,
+      "pass@k": 0.5,
+      "pass^k": 0.5,
+      "trial_pass_rate": 0.5,
+      "check_failure_counts": [
+        {
+          "check": "[src/main/kotlin/com/example/order/adapter/in/web/SecurityConfig.kt] validates OAuth2 JWT audience (aud) claim",
+          "count": 1
+        }
+      ],
+      "by_target": {
+        "jvm-implement": {
+          "cases": 1,
+          "pass@k": 0.0,
+          "pass^k": 0.0,
+          "trial_pass_rate": 0.0
+        },
+        "jvm-review": {
+          "cases": 1,
+          "pass@k": 1.0,
+          "pass^k": 1.0,
+          "trial_pass_rate": 1.0
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "sandbox-cap-boot4-security-config",
+      "suite": "sandbox",
+      "kind": "sandbox",
+      "split": "all",
+      "tier": "capability",
+      "category": "boot4-security-multifile",
+      "target": "jvm-implement",
+      "passed_trials": 0,
+      "total_trials": 1,
+      "pass@k": 0.0,
+      "pass^k": 0.0,
+      "trial_pass_rate": 0.0,
+      "wall_seconds": 39.5826,
+      "failures": [
+        {
+          "trial": 1,
+          "error": null,
+          "failed_checks": [
+            "[src/main/kotlin/com/example/order/adapter/in/web/SecurityConfig.kt] validates OAuth2 JWT audience (aud) claim"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sandbox-cap-review-outbox-dual-write",
+      "suite": "sandbox",
+      "kind": "sandbox",
+      "split": "all",
+      "tier": "capability",
+      "category": "outbox-dual-write-review",
+      "target": "jvm-review",
+      "passed_trials": 1,
+      "total_trials": 1,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 46.6236,
+      "failures": []
+    }
+  ],
+  "baseline": {
+    "summary": {
+      "overall": {
+        "cases": 2,
+        "accepted_cases": 1,
+        "trials_total": 2,
+        "provider_errors": 0,
+        "pass@k": 0.5,
+        "pass^k": 0.5,
+        "trial_pass_rate": 0.5,
+        "wall_seconds": 66.3647,
+        "median_trial_wall_seconds": 48.3884,
+        "tokens": {
+          "input": 327535,
+          "output": 11818,
+          "total": 339353,
+          "cache_read": 252672,
+          "cache_write": 0,
+          "cache_hit_ratio": 0.771435,
+          "tokens_per_accepted_case": 339353.0,
+          "cost_usd": null
+        }
+      },
+      "by_tier": {
+        "capability": {
+          "cases": 2,
+          "pass@k": 0.5,
+          "pass^k": 0.5,
+          "trial_pass_rate": 0.5
+        }
+      },
+      "execution": {
+        "cases": 2,
+        "trials_total": 2,
+        "pass@k": 0.5,
+        "pass^k": 0.5,
+        "trial_pass_rate": 0.5,
+        "check_failure_counts": [
+          {
+            "check": "[src/main/kotlin/com/example/order/adapter/in/web/AdminOrderController.kt] adds @Valid on @RequestBody",
+            "count": 1
+          }
+        ],
+        "by_target": {
+          "jvm-implement": {
+            "cases": 1,
+            "pass@k": 0.0,
+            "pass^k": 0.0,
+            "trial_pass_rate": 0.0
+          },
+          "jvm-review": {
+            "cases": 1,
+            "pass@k": 1.0,
+            "pass^k": 1.0,
+            "trial_pass_rate": 1.0
+          }
+        }
+      }
+    },
+    "cases": [
+      {
+        "id": "sandbox-cap-boot4-security-config",
+        "suite": "sandbox",
+        "kind": "sandbox",
+        "split": "all",
+        "tier": "capability",
+        "category": "boot4-security-multifile",
+        "target": "jvm-implement",
+        "passed_trials": 0,
+        "total_trials": 1,
+        "pass@k": 0.0,
+        "pass^k": 0.0,
+        "trial_pass_rate": 0.0,
+        "wall_seconds": 30.5994,
+        "failures": [
+          {
+            "trial": 1,
+            "error": null,
+            "failed_checks": [
+              "[src/main/kotlin/com/example/order/adapter/in/web/AdminOrderController.kt] adds @Valid on @RequestBody"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "sandbox-cap-review-outbox-dual-write",
+        "suite": "sandbox",
+        "kind": "sandbox",
+        "split": "all",
+        "tier": "capability",
+        "category": "outbox-dual-write-review",
+        "target": "jvm-review",
+        "passed_trials": 1,
+        "total_trials": 1,
+        "pass@k": 1.0,
+        "pass^k": 1.0,
+        "trial_pass_rate": 1.0,
+        "wall_seconds": 66.1773,
+        "failures": []
+      }
+    ],
+    "delta": {
+      "pass@k": 0.0,
+      "pass^k": 0.0,
+      "trial_pass_rate": 0.0,
+      "tokens_per_accepted_case": -98683.0
+    }
+  }
+}

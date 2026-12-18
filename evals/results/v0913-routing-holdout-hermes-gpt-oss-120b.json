@@ -1,0 +1,541 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-18T19:13:35Z",
+  "git_sha": "769ae03",
+  "datasets_sha256": "461931564c572deb",
+  "provider": "hermes-cli",
+  "model": "openai/gpt-oss-120b",
+  "reasoning": null,
+  "suite": "routing",
+  "split": "holdout",
+  "tier": "all",
+  "trials": 3,
+  "baseline_enabled": false,
+  "catalog": {
+    "skill_count": 20,
+    "model_invoked": [
+      "agent-docs",
+      "argocd-inspect",
+      "fix-sonar",
+      "jvm-diagnose",
+      "jvm-gates",
+      "jvm-review",
+      "jvm-spring-backend",
+      "k8s-kubectl",
+      "pr-publish",
+      "refine-plan",
+      "security-audit"
+    ],
+    "manual_only": [
+      "formal-verify",
+      "gh-release-workflow",
+      "harden-harness",
+      "jvm-implement",
+      "scaffold-architecture-tests",
+      "setup-glow",
+      "spring-boot-upgrade",
+      "story-workflow",
+      "upgrade-dependencies"
+    ]
+  },
+  "summary": {
+    "overall": {
+      "cases": 21,
+      "accepted_cases": 19,
+      "trials_total": 63,
+      "provider_errors": 0,
+      "pass@k": 0.904762,
+      "pass^k": 0.904762,
+      "trial_pass_rate": 0.904762,
+      "wall_seconds": 159.3768,
+      "median_trial_wall_seconds": 9.1944,
+      "tokens": {
+        "input": 1055867,
+        "output": 9824,
+        "total": 1065691,
+        "cache_read": 876032,
+        "cache_write": 0,
+        "cache_hit_ratio": 0.82968,
+        "tokens_per_accepted_case": 56089.0,
+        "cost_usd": null
+      }
+    },
+    "by_tier": {
+      "capability": {
+        "cases": 1,
+        "pass@k": 0.0,
+        "pass^k": 0.0,
+        "trial_pass_rate": 0.0
+      },
+      "regression": {
+        "cases": 20,
+        "pass@k": 0.95,
+        "pass^k": 0.95,
+        "trial_pass_rate": 0.95
+      }
+    },
+    "routing": {
+      "trials_total": 63,
+      "exact_matches": 57,
+      "exact_accuracy": 0.904762,
+      "precision": 0.918367,
+      "recall": 0.882353,
+      "f1": 0.9,
+      "tpr": 0.882353,
+      "tnr": 1.0,
+      "tp": 45,
+      "tn": 12,
+      "undertriggers": 2,
+      "overtriggers": 0,
+      "misroutes": 4,
+      "parse_errors": 0,
+      "confusion_pairs": [
+        {
+          "expected": "k8s-kubectl",
+          "predicted": "security-audit",
+          "count": 2
+        },
+        {
+          "expected": "jvm-implement",
+          "predicted": "story-workflow",
+          "count": 2
+        },
+        {
+          "expected": "k8s-kubectl",
+          "predicted": "none",
+          "count": 1
+        },
+        {
+          "expected": "jvm-implement",
+          "predicted": "none",
+          "count": 1
+        }
+      ],
+      "cases": 21,
+      "pass@k": 0.904762,
+      "pass^k": 0.904762,
+      "by_split": {
+        "holdout": {
+          "trials_total": 63,
+          "exact_matches": 57,
+          "exact_accuracy": 0.904762,
+          "precision": 0.918367,
+          "recall": 0.882353,
+          "f1": 0.9,
+          "tpr": 0.882353,
+          "tnr": 1.0,
+          "tp": 45,
+          "tn": 12,
+          "undertriggers": 2,
+          "overtriggers": 0,
+          "misroutes": 4,
+          "parse_errors": 0,
+          "confusion_pairs": [
+            {
+              "expected": "k8s-kubectl",
+              "predicted": "security-audit",
+              "count": 2
+            },
+            {
+              "expected": "jvm-implement",
+              "predicted": "story-workflow",
+              "count": 2
+            },
+            {
+              "expected": "k8s-kubectl",
+              "predicted": "none",
+              "count": 1
+            },
+            {
+              "expected": "jvm-implement",
+              "predicted": "none",
+              "count": 1
+            }
+          ]
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "rt-hold-argo-01",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "regression",
+      "category": "sibling-disambiguation",
+      "target": null,
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 27.182,
+      "failures": []
+    },
+    {
+      "id": "rt-hold-k8s-01",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "regression",
+      "category": "sibling-disambiguation",
+      "target": null,
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 26.9502,
+      "failures": []
+    },
+    {
+      "id": "rt-hold-exposure-01",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "capability",
+      "category": "sibling-disambiguation",
+      "target": null,
+      "passed_trials": 0,
+      "total_trials": 3,
+      "pass@k": 0.0,
+      "pass^k": 0.0,
+      "trial_pass_rate": 0.0,
+      "wall_seconds": 27.3454,
+      "failures": [
+        {
+          "trial": 1,
+          "error": null,
+          "expected_skill": "k8s-kubectl",
+          "predicted_skill": null,
+          "parsed_ok": true
+        },
+        {
+          "trial": 2,
+          "error": null,
+          "expected_skill": "k8s-kubectl",
+          "predicted_skill": "security-audit",
+          "parsed_ok": true
+        },
+        {
+          "trial": 3,
+          "error": null,
+          "expected_skill": "k8s-kubectl",
+          "predicted_skill": "security-audit",
+          "parsed_ok": true
+        }
+      ]
+    },
+    {
+      "id": "rt-hold-pr-pub-01",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "regression",
+      "category": "sibling-disambiguation",
+      "target": null,
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 30.8614,
+      "failures": []
+    },
+    {
+      "id": "rt-hold-release-01",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "regression",
+      "category": "sibling-disambiguation",
+      "target": null,
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 31.31,
+      "failures": []
+    },
+    {
+      "id": "rt-hold-setup-docs-01",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "regression",
+      "category": "sibling-disambiguation",
+      "target": null,
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 33.5077,
+      "failures": []
+    },
+    {
+      "id": "rt-hold-maint-docs-01",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "regression",
+      "category": "sibling-disambiguation",
+      "target": null,
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 26.1904,
+      "failures": []
+    },
+    {
+      "id": "rt-hold-refine-01",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "regression",
+      "category": "positive",
+      "target": null,
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 30.6785,
+      "failures": []
+    },
+    {
+      "id": "rt-hold-jvm-impl-01",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "regression",
+      "category": "sibling-disambiguation",
+      "target": null,
+      "passed_trials": 0,
+      "total_trials": 3,
+      "pass@k": 0.0,
+      "pass^k": 0.0,
+      "trial_pass_rate": 0.0,
+      "wall_seconds": 30.1383,
+      "failures": [
+        {
+          "trial": 1,
+          "error": null,
+          "expected_skill": "jvm-implement",
+          "predicted_skill": "story-workflow",
+          "parsed_ok": true
+        },
+        {
+          "trial": 2,
+          "error": null,
+          "expected_skill": "jvm-implement",
+          "predicted_skill": "story-workflow",
+          "parsed_ok": true
+        },
+        {
+          "trial": 3,
+          "error": null,
+          "expected_skill": "jvm-implement",
+          "predicted_skill": null,
+          "parsed_ok": true
+        }
+      ]
+    },
+    {
+      "id": "rt-hold-sonar-02",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "regression",
+      "category": "positive",
+      "target": null,
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 23.9223,
+      "failures": []
+    },
+    {
+      "id": "rt-hold-jvm-rev-01",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "regression",
+      "category": "sibling-disambiguation",
+      "target": null,
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 33.3992,
+      "failures": []
+    },
+    {
+      "id": "rt-hold-sonar-01",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "regression",
+      "category": "positive",
+      "target": null,
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 26.8295,
+      "failures": []
+    },
+    {
+      "id": "rt-hold-neg-01",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "regression",
+      "category": "negative",
+      "target": null,
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 28.9093,
+      "failures": []
+    },
+    {
+      "id": "rt-hold-neg-02",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "regression",
+      "category": "negative",
+      "target": null,
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 25.4011,
+      "failures": []
+    },
+    {
+      "id": "rt-hold-ask-01",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "regression",
+      "category": "positive",
+      "target": null,
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 28.2017,
+      "failures": []
+    },
+    {
+      "id": "rt-hold-boot-upg-01",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "regression",
+      "category": "sibling-disambiguation",
+      "target": null,
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 23.4137,
+      "failures": []
+    },
+    {
+      "id": "rt-hold-deps-upg-01",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "regression",
+      "category": "sibling-disambiguation",
+      "target": null,
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 20.954,
+      "failures": []
+    },
+    {
+      "id": "rt-hold-sec-audit-01",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "regression",
+      "category": "sibling-disambiguation",
+      "target": null,
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 24.3538,
+      "failures": []
+    },
+    {
+      "id": "rt-hold-diagnose-01",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "regression",
+      "category": "positive",
+      "target": null,
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 21.3895,
+      "failures": []
+    },
+    {
+      "id": "rt-hold-nearmiss-01",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "regression",
+      "category": "near-miss-negative",
+      "target": null,
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 24.7168,
+      "failures": []
+    },
+    {
+      "id": "rt-hold-nearmiss-02",
+      "suite": "routing",
+      "kind": "routing",
+      "split": "holdout",
+      "tier": "regression",
+      "category": "near-miss-negative",
+      "target": null,
+      "passed_trials": 3,
+      "total_trials": 3,
+      "pass@k": 1.0,
+      "pass^k": 1.0,
+      "trial_pass_rate": 1.0,
+      "wall_seconds": 25.3951,
+      "failures": []
+    }
+  ]
+}

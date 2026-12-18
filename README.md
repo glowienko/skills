@@ -35,7 +35,7 @@ Works across **Claude Code**, **GitHub Copilot CLI &amp; IntelliJ IDEA**, **Anti
   <tr>
     <td align="center" width="25%"><strong>20 Skills · 5 Groups</strong><br/><sub><code>jvm</code> · <code>verify</code> · <code>harness</code> · <code>gh</code> · <code>k8s</code></sub></td>
     <td align="center" width="25%"><strong>47+ Mechanical Checks</strong><br/><sub>35 JVM invariants · 12 Boot config rules</sub></td>
-    <td align="center" width="25%"><strong>+73.3 pts Skill Lift</strong><br/><sub><code>pass^3</code> 0.267 → 1.000 · 10/10 live sandbox</sub></td>
+    <td align="center" width="25%"><strong>+58.8 pts Skill Lift</strong><br/><sub><code>pass@3</code> 1.000 · 12/12 live sandbox</sub></td>
     <td align="center" width="25%"><strong>0 Runtime Deps</strong><br/><sub>Stdlib Python 3.9+ &amp; Node 18+ CLI</sub></td>
   </tr>
 </table>
@@ -201,22 +201,24 @@ flowchart TD
     <img src="evals/results/eval-assessment.svg" alt="glowienko/skills Eval Harness Assessment Scorecard" width="100%" />
   </a>
   <br/>
-  <sub><em>Live v0.9.12 evals (2026-12-18, Hermes <code>deepseek/deepseek-v4.1-flash-1214</code>, <code>--reasoning low</code>). Re-run <code>evals/run-evals.py</code> + <code>evals/render-scorecard.py</code> to refresh.</em></sub>
+  <sub><em>Live v0.9.13 evals (2026-12-18, Hermes <code>deepseek/deepseek-v4.1-flash-1214</code> + Direct HTTP <code>deepseek-chat</code> + <code>openai/gpt-oss-120b</code>). Re-run <code>evals/run-evals.py</code> + <code>evals/render-scorecard.py</code> to refresh.</em></sub>
 </p>
 
-| Benchmark (`2026-12-18`, v0.9.12 · 20 skills) | Model / Provider | Scope | `pass@k` | `pass^k` | Routing `TPR` / `TNR` | Proof &amp; Efficiency |
+| Benchmark (`2026-12-18`, v0.9.13 · 20 skills) | Model / Provider | Scope | `pass@k` | `pass^k` | Routing `TPR` / `TNR` | Proof &amp; Efficiency |
 |---|---|---|---:|---:|---:|---|
-| **Routing — Holdout** ([JSON](evals/results/v0912-routing-holdout-hermes-deepseek-flash.json)) | `deepseek-v4.1-flash-1214` (`hermes-cli`) | 21 cases × 3 (`63` trials) | **`1.000`** | **`1.000`** | **`1.00` / `1.00`** | `0` misroutes · `90.5%` cache hit · `55,922` tok/acc *(via `--split-out`)* |
-| **Routing — All Splits** ([JSON](evals/results/v0912-routing-hermes-deepseek-flash.json)) | `deepseek-v4.1-flash-1214` (`hermes-cli`) | 72 cases × 3 (`216` trials) | **`1.000`** | **`1.000`** | **`1.00` / `1.00`** | `100.0%` exact · `0` misroutes · `84.7%` cache hit · `55,874` tok/acc |
-| **Exec A/B — With Skills** ([JSON](evals/results/v0912-exec-ab-hermes-deepseek-flash.json)) | `deepseek-v4.1-flash-1214` (`hermes-cli`) | 15 cases × 3 (`45` trials) | **`1.000`** | **`1.000`** | — | `100.0%` trials · `jvm-reviewer` `6/6` · `fix-sonar` `5/5` · `57,453` tok/acc |
-| **Exec A/B — No-Skill Baseline** ([JSON](evals/results/v0912-exec-ab-hermes-deepseek-flash.json)) | `deepseek-v4.1-flash-1214` (`hermes-cli`) | 15 cases × 3 (`45` trials) | `0.533` | `0.267` | — | **`+73.3 pts`** `pass^3` lift · **`-72.3%`** (`-149,756`) tok/acc |
-| **Tier 2 Live Sandbox** ([JSON](evals/results/v0912-sandbox-hermes-deepseek-flash.json)) | `deepseek-v4.1-flash-1214` (`hermes-cli`) | 10 real-repo cases (`k=1`) | **`1.000`** | **`1.000`** | — | `9/9` `jvm-implement` + `1/1` read-only `jvm-review` · `97,596` tok/acc (`79.2s`) |
+| **Routing — Holdout (Direct HTTP)** ([JSON](evals/results/v0913-routing-holdout-openai-compat-deepseek-chat.json)) | `deepseek-chat` (`openai-compat`) | 21 cases × 3 (`63` trials) | **`1.000`** | **`1.000`** | **`1.00` / `1.00`** | **`5.7s`** · **`5,226`** tok/acc (**`-90.7%`** vs CLI) · `86.0%` cache hit *(via `--split-out`)* |
+| **Routing — All Splits (Direct HTTP)** ([JSON](evals/results/v0913-routing-openai-compat-deepseek-chat.json)) | `deepseek-chat` (`openai-compat`) | 74 cases × 3 (`222` trials) | `0.973` | `0.959` (`reg` `1.000`, `cap` `0.625`) | `1.00` / `0.88` | **`23.6s`** (**`19.3×` faster** than CLI) · **`5,392`** tok/acc (**`-90.4%`**) · `85.8%` cache hit |
+| **Routing — All Splits (Hermes)** ([JSON](evals/results/v0913-routing-hermes-deepseek-flash.json)) · [Holdout](evals/results/v0913-routing-holdout-hermes-deepseek-flash.json) | `deepseek-v4.1-flash-1214` (`hermes-cli`) | 74 cases × 3 (`222` trials) | **`1.000`** | **`1.000`** | **`1.00` / `1.00`** | `100.0%` exact · `0` misroutes · `56,010` tok/acc (`+0.2%` vs `v0.9.12`) |
+| **Exec A/B — Direct HTTP** ([JSON](evals/results/v0913-exec-ab-openai-compat-deepseek-chat.json)) | `deepseek-chat` (`openai-compat`) | 17 cases × 3 (`51` trials/arm) | **`1.000`** *(base `0.235`)* | `0.647` *(base `0.176`)* | — | **`+47.1 pts`** `pass^3` (`+76.5 pts` `pass@3`) · `63.2s` · **`9,688`** tok/acc (`-85.4%` vs CLI) · `cap` `77.8%` trials |
+| **Exec A/B — Hermes** ([JSON](evals/results/v0913-exec-ab-hermes-deepseek-flash.json)) | `deepseek-v4.1-flash-1214` (`hermes-cli`) | 17 cases × 3 (`51` trials/arm) | **`1.000`** *(base `0.529`)* | **`0.882`** *(base `0.294`)* | — | **`+58.8 pts`** `pass^3` lift · `jvm-reviewer` `8/8` (`cap` `3/3` vs `1/3` base) · `-65.7%` (`-126,582`) tok/acc |
+| **Exec A/B — 2nd Model Family** ([JSON](evals/results/v0913-exec-ab-hermes-gpt-oss-120b.json)) · [Holdout](evals/results/v0913-routing-holdout-hermes-gpt-oss-120b.json) | `openai/gpt-oss-120b` (`hermes-cli`) | 17 exec + 21 holdout × 3 | **`0.941`** *(base `0.235`)* | `0.412` *(base `0.176`)* | `0.88` / **`1.00`** | **`+70.6 pts`** `pass@3` (`+23.5 pts` `pass^3`) · **`-53.0%`** (`-139,898`) tok/acc · `cap` `44.4%` trials |
+| **Tier 2 Live Sandbox** ([JSON](evals/results/v0913-sandbox-hermes-deepseek-flash.json)) · [Cap A/B](evals/results/v0913-sandbox-cap-ab-hermes-deepseek-flash.json) | `deepseek-v4.1-flash-1214` (`hermes-cli`) | 12 real-repo cases (`10` reg + `2` cap) | **`1.000`** *(cap repeat `0.500`)* | **`1.000`** *(cap repeat `0.500`)* | — | `10/10` `jvm-implement` + `2/2` read-only `jvm-review` (`106,180` tok/acc); cap repeat hits `50%` (`-98,683` tok/acc vs base) |
 | **Public Repo Gate Sweep** | `jvm-invariant-gate` + `spring-props-gate` | 30 commits (3 Spring repos) | — | — | — | **`0` false BLOCKERs** (`spring-petclinic`, `-kotlin`, `spring-modulith`) |
-| **Offline Deterministic Gate** | `mock` + `./tests/run-all.sh` | 105 cases × 3 (`315` trials) | `1.000` | `1.000` | `1.00` / `1.00` | Zero network calls · 29 parallel verification sections · `46/46` eval tests |
+| **Offline Deterministic Gate** | `mock` + `./tests/run-all.sh` | 111 cases × 3 (`333` trials) | `1.000` | `1.000` | `1.00` / `1.00` | Zero network calls · **`14.7s`** full parallel suite (`3.9×` faster) · `47/47` eval tests |
 
 ```bash
-./tests/run-all.sh                                                            # Full parallel offline verification suite
-python3 evals/run-evals.py --provider mock --suite all --trials 3             # Offline eval smoke run (105 cases)
+./tests/run-all.sh                                                            # Full parallel offline verification suite (~15s)
+python3 evals/run-evals.py --provider mock --suite all --trials 3             # Offline eval smoke run (111 cases)
 python3 evals/run-evals.py --provider openai-compat --model deepseek-chat --suite routing --trials 3 --split-out holdout=out.json  # Fast direct-HTTP Tier 1 eval
 python3 evals/run-evals.py --provider hermes-cli --suite execution --trials 3 --baseline  # Live A/B eval
 ```

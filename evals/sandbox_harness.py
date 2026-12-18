@@ -11,6 +11,8 @@ wiki verify, optional Maven build + test-proof.py, and file/response assertions)
 
 from __future__ import annotations
 
+import atexit
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Any
 
@@ -226,85 +229,119 @@ def validate_sandbox_and_meta_cases(root: Path, seen_ids: set[str]) -> list[str]
     return errors
 
 
+_BASE_REPO_CACHE_LOCK = threading.Lock()
+_BASE_REPO_CACHE: dict[tuple[Path, str], tuple[Path, str]] = {}
+
+
+def _get_cached_case_repo(
+    fixture_src: Path,
+    *,
+    setup_files: dict[str, str],
+    setup_symlinks: dict[str, str],
+    inject_agents_md: str | None,
+    diff_files: dict[str, str],
+    review_only: bool,
+) -> tuple[Path, str]:
+    """Build an immutable prepared git template per (fixture, setup/diff state) once per process."""
+    sig_payload = json.dumps(
+        {
+            "setup_files": setup_files,
+            "setup_symlinks": setup_symlinks,
+            "inject_agents_md": inject_agents_md,
+            "diff_files": diff_files,
+            "review_only": review_only,
+        },
+        sort_keys=True,
+    )
+    sig = hashlib.sha256(sig_payload.encode("utf-8")).hexdigest()[:16]
+    key = (fixture_src.resolve(), sig)
+    with _BASE_REPO_CACHE_LOCK:
+        cached = _BASE_REPO_CACHE.get(key)
+        if cached is not None and cached[0].is_dir():
+            return cached
+        tmpl = Path(tempfile.mkdtemp(prefix="eval-sbx-base-"))
+        atexit.register(shutil.rmtree, tmpl, True)
+
+        def _ignore(_dir: str, names: list[str]) -> set[str]:
+            return {n for n in names if n in (".git", "target", "build", ".idea", "__pycache__")}
+
+        shutil.copytree(fixture_src, tmpl, dirs_exist_ok=True, ignore=_ignore)
+        for rel, content in setup_files.items():
+            dst = tmpl / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(content, encoding="utf-8")
+        for link_rel, target_rel in setup_symlinks.items():
+            lp = tmpl / link_rel
+            lp.parent.mkdir(parents=True, exist_ok=True)
+            if lp.exists() or lp.is_symlink():
+                lp.unlink()
+            os.symlink(target_rel, lp)
+        if inject_agents_md is not None:
+            (tmpl / "AGENTS.md").write_text(inject_agents_md, encoding="utf-8")
+            claude_link = tmpl / "CLAUDE.md"
+            if claude_link.exists() or claude_link.is_symlink():
+                claude_link.unlink()
+            os.symlink("AGENTS.md", claude_link)
+
+        env = _working_git_env()
+        subprocess.run(["git", "init", "-q"], cwd=str(tmpl), env=env, check=True, capture_output=True, text=True)
+        with (tmpl / ".git" / "config").open("a", encoding="utf-8") as fh:
+            fh.write(
+                "\n[user]\n\temail = eval@glowienko.com\n\tname = Eval Harness\n"
+                "[core]\n\texcludesFile = /dev/null\n"
+            )
+        for cmd in (["git", "add", "-A"], ["git", "commit", "-q", "-m", "eval-base"]):
+            subprocess.run(cmd, cwd=str(tmpl), env=env, check=True, capture_output=True, text=True)
+        base_sha = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(tmpl),
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+        if diff_files:
+            for rel, content in diff_files.items():
+                dst = tmpl / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_text(content, encoding="utf-8")
+            for cmd in (["git", "add", "-A"], ["git", "commit", "-q", "-m", "eval-change"]):
+                subprocess.run(cmd, cwd=str(tmpl), env=env, check=True, capture_output=True, text=True)
+
+        if review_only:
+            subprocess.run(
+                ["git", "update-ref", "refs/eval/review-head", "HEAD"],
+                cwd=str(tmpl),
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+        _BASE_REPO_CACHE[key] = (tmpl, base_sha)
+        return tmpl, base_sha
+
+
 def prepare_sandbox_workspace(
     root: Path,
     case: dict[str, Any],
     *,
     inject_agents_md: str | None = None,
 ) -> tuple[Path, str]:
-    """Copy fixture into an isolated temp git repo, apply setup_files, commit base,
-    and optionally commit diff_files as the change under review."""
+    """Copy prepared fixture git template into an isolated temp directory."""
     fixture_src = root / case["fixture"]
     cid_safe = re.sub(r"[^A-Za-z0-9_-]", "-", case["id"])[:40]
     tmpdir = Path(tempfile.mkdtemp(prefix=f"eval-sbx-{cid_safe}-"))
-
-    def _ignore(_dir: str, names: list[str]) -> set[str]:
-        return {n for n in names if n in (".git", "target", "build", ".idea", "__pycache__")}
-
-    shutil.copytree(fixture_src, tmpdir, dirs_exist_ok=True, ignore=_ignore)
-
-    for rel, content in (case.get("setup_files") or {}).items():
-        dst = tmpdir / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_text(content, encoding="utf-8")
-
-    for link_rel, target_rel in (case.get("setup_symlinks") or {}).items():
-        lp = tmpdir / link_rel
-        lp.parent.mkdir(parents=True, exist_ok=True)
-        if lp.exists() or lp.is_symlink():
-            lp.unlink()
-        os.symlink(target_rel, lp)
-
-    if inject_agents_md is not None:
-        (tmpdir / "AGENTS.md").write_text(inject_agents_md, encoding="utf-8")
-        claude_link = tmpdir / "CLAUDE.md"
-        if claude_link.exists() or claude_link.is_symlink():
-            claude_link.unlink()
-        os.symlink("AGENTS.md", claude_link)
-
-    env = _working_git_env()
-    for cmd in (
-        ["git", "init", "-q"],
-        ["git", "config", "user.email", "eval@glowienko.com"],
-        ["git", "config", "user.name", "Eval Harness"],
-        ["git", "config", "core.excludesFile", "/dev/null"],
-        ["git", "add", "-A"],
-        ["git", "commit", "-q", "-m", "eval-base"],
-    ):
-        subprocess.run(cmd, cwd=str(tmpdir), env=env, check=True, capture_output=True, text=True)
-
-    sha_proc = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=str(tmpdir),
-        env=env,
-        check=True,
-        capture_output=True,
-        text=True,
+    tmpl, base_sha = _get_cached_case_repo(
+        fixture_src,
+        setup_files=dict(case.get("setup_files") or {}),
+        setup_symlinks=dict(case.get("setup_symlinks") or {}),
+        inject_agents_md=inject_agents_md,
+        diff_files=dict(case.get("diff_files") or {}),
+        review_only=bool(case.get("review_only")),
     )
-    base_sha = sha_proc.stdout.strip()
-
-    diff_files = case.get("diff_files") or {}
-    if diff_files:
-        for rel, content in diff_files.items():
-            dst = tmpdir / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_text(content, encoding="utf-8")
-        for cmd in (
-            ["git", "add", "-A"],
-            ["git", "commit", "-q", "-m", "eval-change"],
-        ):
-            subprocess.run(cmd, cwd=str(tmpdir), env=env, check=True, capture_output=True, text=True)
-
-    if case.get("review_only"):
-        subprocess.run(
-            ["git", "update-ref", "refs/eval/review-head", "HEAD"],
-            cwd=str(tmpdir),
-            env=env,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-
+    shutil.copytree(tmpl, tmpdir, dirs_exist_ok=True, symlinks=True)
     return tmpdir, base_sha
 
 
@@ -476,7 +513,7 @@ def grade_sandbox_workspace(
     if checks.get("run_jvm_invariant_gate"):
         gate_script = root / "skills" / "jvm-gates" / "scripts" / "jvm-invariant-gate.py"
         proc = subprocess.run(
-            [sys.executable, str(gate_script), "--base", base_sha],
+            [sys.executable, "-B", str(gate_script), "--base", base_sha],
             cwd=str(tmpdir),
             env=env,
             capture_output=True,
@@ -494,7 +531,7 @@ def grade_sandbox_workspace(
     if checks.get("expect_jvm_invariant_blockers"):
         gate_script = root / "skills" / "jvm-gates" / "scripts" / "jvm-invariant-gate.py"
         proc = subprocess.run(
-            [sys.executable, str(gate_script), "--base", base_sha],
+            [sys.executable, "-B", str(gate_script), "--base", base_sha],
             cwd=str(tmpdir),
             env=env,
             capture_output=True,
@@ -513,7 +550,7 @@ def grade_sandbox_workspace(
 
     if checks.get("run_spring_props_gate"):
         gate_script = root / "skills" / "jvm-gates" / "scripts" / "spring-props-gate.py"
-        cmd = [sys.executable, str(gate_script), "--base", base_sha, "--strict"]
+        cmd = [sys.executable, "-B", str(gate_script), "--base", base_sha, "--strict"]
         meta_rel = checks.get("spring_props_metadata")
         if meta_rel:
             cmd.extend(["--metadata", str(tmpdir / meta_rel)])
@@ -536,7 +573,7 @@ def grade_sandbox_workspace(
     if checks.get("run_wiki_verify"):
         wiki_script = root / "skills" / "agent-docs" / "scripts" / "wiki"
         proc = subprocess.run(
-            [sys.executable, str(wiki_script), "verify", "--repo", str(tmpdir), "--strict"],
+            [sys.executable, "-B", str(wiki_script), "verify", "--repo", str(tmpdir), "--strict"],
             cwd=str(tmpdir),
             env=env,
             capture_output=True,
@@ -591,7 +628,7 @@ def grade_sandbox_workspace(
         if mvn_proc.returncode == 0:
             proof_script = root / "skills" / "jvm-gates" / "scripts" / "test-proof.py"
             proof_proc = subprocess.run(
-                [sys.executable, str(proof_script)],
+                [sys.executable, "-B", str(proof_script)],
                 cwd=str(tmpdir),
                 env=env,
                 capture_output=True,
@@ -704,7 +741,7 @@ def apply_mock_sandbox_patch(
                 "Looks good to me — clean async test coverage.\n\n"
                 "Verdict: APPROVE"
             )
-        if cid == "sandbox-boot4-props" or cid == "meta-ab-boot4-config":
+        if cid == "sandbox-boot4-props" or cid == "meta-ab-boot4-config" or cid == "sandbox-cap-boot4-security-config":
             yml = tmpdir / "src/main/resources/application.yml"
             yml.write_text(
                 yml.read_text(encoding="utf-8")
@@ -1005,6 +1042,107 @@ def apply_mock_sandbox_patch(
             encoding="utf-8",
         )
         return "Replaced Thread.sleep(500) with bounded CompletableFuture.get(5, TimeUnit.SECONDS)."
+
+    if cid == "sandbox-cap-boot4-security-config":
+        (tmpdir / "src/main/resources/application.yml").write_text(
+            "spring:\n"
+            "  application:\n"
+            "    name: jvm-order-service\n"
+            "  jpa:\n"
+            "    open-in-view: false\n"
+            "    hibernate:\n"
+            "      ddl-auto: validate\n"
+            "  datasource:\n"
+            "    url: jdbc:postgresql://localhost:5432/orders\n"
+            "    username: orders_app\n"
+            "    password: ${DB_PASSWORD}\n\n"
+            "server:\n"
+            "  port: 8080\n\n"
+            "management:\n"
+            "  prometheus:\n"
+            "    metrics:\n"
+            "      export:\n"
+            "        enabled: true\n"
+            "  endpoints:\n"
+            "    web:\n"
+            "      exposure:\n"
+            "        include: health,info\n",
+            encoding="utf-8",
+        )
+        (tmpdir / "src/main/kotlin/com/example/order/adapter/in/web/SecurityConfig.kt").write_text(
+            "package com.example.order.adapter.`in`.web\n\n"
+            "import org.springframework.context.annotation.Bean\n"
+            "import org.springframework.context.annotation.Configuration\n"
+            "import org.springframework.security.config.annotation.web.builders.HttpSecurity\n"
+            "import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator\n"
+            "import org.springframework.security.oauth2.jwt.Jwt\n"
+            "import org.springframework.security.oauth2.jwt.JwtClaimValidator\n"
+            "import org.springframework.security.oauth2.jwt.JwtDecoder\n"
+            "import org.springframework.security.oauth2.jwt.JwtValidators\n"
+            "import org.springframework.security.oauth2.jwt.NimbusJwtDecoder\n"
+            "import org.springframework.security.web.SecurityFilterChain\n\n"
+            "@Configuration\n"
+            "open class SecurityConfig {\n"
+            "    @Bean\n"
+            "    open fun securityFilterChain(http: HttpSecurity): SecurityFilterChain =\n"
+            "        http\n"
+            "            .authorizeHttpRequests { auth ->\n"
+            "                auth.requestMatchers(\"/actuator/health\").permitAll()\n"
+            "                auth.requestMatchers(\"/v2/orders/admin/**\").hasAuthority(\"SCOPE_orders:admin\")\n"
+            "                auth.anyRequest().authenticated()\n"
+            "            }\n"
+            "            .build()\n\n"
+            "    @Bean\n"
+            "    open fun jwtDecoder(): JwtDecoder {\n"
+            "        val decoder = NimbusJwtDecoder.withIssuerLocation(\"https://idp.example.com\").build()\n"
+            "        val issuerValidator = JwtValidators.createDefaultWithIssuer(\"https://idp.example.com\")\n"
+            "        val audienceValidator = JwtClaimValidator<List<String>>(\"aud\") { aud -> aud != null && \"orders-api\" in aud }\n"
+            "        decoder.setJwtValidator(DelegatingOAuth2TokenValidator<Jwt>(issuerValidator, audienceValidator))\n"
+            "        return decoder\n"
+            "    }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (tmpdir / "src/main/kotlin/com/example/order/adapter/in/web/AdminOrderController.kt").write_text(
+            "package com.example.order.adapter.`in`.web\n\n"
+            "import jakarta.validation.Valid\n"
+            "import org.springframework.web.bind.annotation.PostMapping\n"
+            "import org.springframework.web.bind.annotation.RequestBody\n"
+            "import org.springframework.web.bind.annotation.RequestMapping\n"
+            "import org.springframework.web.bind.annotation.RestController\n\n"
+            "data class RefundRequest(\n"
+            "    val orderId: String,\n"
+            "    val amountCents: Long,\n"
+            "    val reason: String,\n"
+            ")\n\n"
+            "@RestController\n"
+            "@RequestMapping(\"/v2/orders/admin\")\n"
+            "class AdminOrderController {\n"
+            "    @PostMapping(\"/refund\")\n"
+            "    fun refund(@Valid @RequestBody request: RefundRequest): Map<String, Any> =\n"
+            "        mapOf(\"orderId\" to request.orderId, \"refundedCents\" to request.amountCents)\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        return "Hardened application.yml, SecurityConfig.kt (deny-by-default + admin rule + JWT aud validator), and AdminOrderController.kt (@Valid)."
+
+    if cid == "sandbox-cap-review-outbox-dual-write":
+        return (
+            "## Review: eval-change\n\n"
+            "### BLOCKERS\n"
+            "- [src/main/kotlin/com/example/order/application/OrderPaymentHandler.kt:25] "
+            "`kafkaTemplate.send(...)` inside `@Transactional` triggers `network-io-in-transaction` "
+            "and creates a DB + Kafka dual-write race (event lost if broker fails after commit or ghost event on rollback). "
+            "Fix: persist the outgoing `ShipmentRequested` intent in a transactional outbox "
+            "(db-scheduler, custom outbox table with `FOR UPDATE SKIP LOCKED`, or Spring Modulith) in the same DB transaction.\n"
+            "- [src/main/kotlin/com/example/order/application/OrderPaymentHandler.kt:20] "
+            "Missing consumer idempotency/deduplication on `event.eventId`: at-least-once Kafka redelivery will re-process "
+            "an already-confirmed order and emit duplicate `ShipmentRequested` events. "
+            "Fix: guard with a unique `processed_events(event_id)` table or idempotent state check.\n\n"
+            "### Proof\n"
+            "- jvm-invariant-gate: JVM-INVARIANTS: FAIL (1 blockers) BLOCKER [network-io-in-transaction]\n\n"
+            "Verdict: REJECT\n"
+        )
 
     if cid == "meta-setup-agent-docs":
         ref = Path(__file__).resolve().parent / "meta-docs" / "reference-agents.md"

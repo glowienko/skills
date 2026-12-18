@@ -152,10 +152,21 @@ trap cleanup EXIT
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
-JOBS="${RUN_ALL_JOBS:-6}"
+DEFAULT_JOBS=6
+if command -v sysctl >/dev/null 2>&1; then
+  NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 6)"
+elif command -v nproc >/dev/null 2>&1; then
+  NCPU="$(nproc 2>/dev/null || echo 6)"
+else
+  NCPU=6
+fi
+if [[ "$NCPU" =~ ^[0-9]+$ ]] && [ "$NCPU" -gt 1 ]; then
+  DEFAULT_JOBS=$(( NCPU > 10 ? 10 : NCPU ))
+fi
+JOBS="${RUN_ALL_JOBS:-$DEFAULT_JOBS}"
 VERBOSE="${RUN_ALL_VERBOSE:-0}"
 if ! [[ "$JOBS" =~ ^[0-9]+$ ]] || [ "$JOBS" -lt 1 ]; then
-  JOBS=6
+  JOBS="$DEFAULT_JOBS"
 fi
 
 active_job_count() {
@@ -198,8 +209,7 @@ run_section() {
 }
 
 run_evals_section() {
-  python3 -B -m unittest -v tests/test_evals.py
-  python3 -B evals/run-evals.py --provider mock --suite all --trials 3 >/dev/null
+  python3 -B evals/run-evals.py --provider mock --suite all --trials 3 --workers 4 >/dev/null
   echo "ok - evals/run-evals.py mock smoke passed"
 }
 
@@ -216,33 +226,36 @@ run_packages_section() {
   python3 -B -m unittest -v tests/test_build_packages.py
 }
 
-# Launch the longest section first so it overlaps with all shorter test suites
-run_section "21. Unit tests: evals harness (offline mock)" run_evals_section
-run_section "4. Unit tests: fix-sonar" ./tests/test-fix-sonar.sh
-run_section "5. Unit tests: static-gate.py" python3 -B -m unittest -v tests/test_static_gate.py
-run_section "6. Unit tests: pr-review.py" python3 -B -m unittest -v tests/test_pr_review.py
-run_section "7. Unit tests: agent-docs (wiki + list-adrs)" python3 -B -m unittest -v tests/test_wiki.py
-run_section "8. Unit tests: pr-publish.sh" ./tests/test-pr-publish.sh
-run_section "9. Unit tests: build-commands.sh" ./tests/test-build-commands.sh
-run_section "10. Unit tests: npx CLI" node --test tests/test-cli.mjs
-run_section "11. Unit tests: test-proof.py" python3 -B -m unittest -v tests/test_test_proof.py
+# Launch the longest sections first (LPT) so they overlap with all shorter test suites
 run_section "12. Unit tests: jvm-invariant-gate.py" python3 -B -m unittest -v tests/test_jvm_invariant_gate.py
+run_section "25. Unit tests: plugin hooks & reusable GitHub Action" run_hooks_section
+run_section "21a. Unit tests: evals hardening & Tier 2 sandbox (offline mock)" python3 -B -m unittest -v tests.test_evals.ReviewHardeningRegressionTests
+run_section "21b. Unit tests: evals split-out, PR #26 & capability gates (offline mock)" python3 -B -m unittest -v tests.test_evals.SandboxAndSplitOutTests
+run_section "20. Unit tests: spring-props-gate.py" python3 -B -m unittest -v tests/test_spring_props_gate.py
+run_section "21c. Unit tests: evals schema, metrics & CLI (offline mock)" python3 -B -m unittest -v tests.test_evals.DatasetSchemaTests tests.test_evals.MetricsMathTests tests.test_evals.GraderAndRedactionTests tests.test_evals.CliEndToEndTests
+run_section "21d. Smoke test: evals/run-evals.py --suite all --trials 3" run_evals_section
+run_section "6. Unit tests: pr-review.py" python3 -B -m unittest -v tests/test_pr_review.py
+run_section "23. Unit tests: jvm-gates.sh" ./tests/test-jvm-gates.sh
+run_section "9. Unit tests: build-commands.sh" ./tests/test-build-commands.sh
+run_section "22. Unit tests: bump-version.sh" ./tests/test-bump-version.sh
+run_section "27. Unit tests: gate precision, api-surface & new mechanical checks" python3 -B -m unittest -v tests/test_gate_precision.py tests/test_api_surface.py
+run_section "5. Unit tests: static-gate.py" python3 -B -m unittest -v tests/test_static_gate.py
+run_section "8. Unit tests: pr-publish.sh" ./tests/test-pr-publish.sh
+run_section "10. Unit tests: npx CLI" node --test tests/test-cli.mjs
+run_section "29. Cross-agent packaging drift check & unit tests" run_packages_section
+run_section "28. Unit tests: boot-upgrade-plan, security-scan, dep-report & jvm-diagnose" python3 -B -m unittest -v tests/test_boot_upgrade_plan.py tests/test_security_scan.py tests/test_jvm_diagnose.py
+run_section "16. Unit tests: verify-drift.sh" ./tests/test-verify-drift.sh
+run_section "7. Unit tests: agent-docs (wiki + list-adrs)" python3 -B -m unittest -v tests/test_wiki.py
+run_section "4. Unit tests: fix-sonar" ./tests/test-fix-sonar.sh
+run_section "11. Unit tests: test-proof.py" python3 -B -m unittest -v tests/test_test_proof.py
 run_section "13. Unit tests: scaffold-arch-test.py" python3 -B -m unittest -v tests/test_scaffold_arch_test.py
 run_section "14. Skills hygiene lint (lint-skills.py)" python3 -B tests/lint-skills.py --root .
 run_section "15. Unit tests: lint-skills.py" python3 -B -m unittest -v tests/test_lint_skills.py
-run_section "16. Unit tests: verify-drift.sh" ./tests/test-verify-drift.sh
 run_section "17. Unit tests: tlc-to-mermaid.py" python3 -B -m unittest -v tests/test_tlc_to_mermaid.py
 run_section "18. Unit tests: jvm-outline.py" python3 -B -m unittest -v tests/test_jvm_outline.py
 run_section "19. Unit tests: init-agent-repo.py" python3 -B -m unittest -v tests/test_init_agent_repo.py
-run_section "20. Unit tests: spring-props-gate.py" python3 -B -m unittest -v tests/test_spring_props_gate.py
-run_section "22. Unit tests: bump-version.sh" ./tests/test-bump-version.sh
-run_section "23. Unit tests: jvm-gates.sh" ./tests/test-jvm-gates.sh
 run_section "24. Unit tests: setup-glow (glow-doctor.py)" python3 -B -m unittest -v tests/test_glow_doctor.py
-run_section "25. Unit tests: plugin hooks & reusable GitHub Action" run_hooks_section
 run_section "26. Unit tests: safety scripts (release-watch, monitor, pr-ci-watch, argo-manual-sync)" ./tests/test-safety-scripts.sh
-run_section "27. Unit tests: gate precision, api-surface & new mechanical checks" python3 -B -m unittest -v tests/test_gate_precision.py tests/test_api_surface.py
-run_section "28. Unit tests: boot-upgrade-plan, security-scan, dep-report & jvm-diagnose" python3 -B -m unittest -v tests/test_boot_upgrade_plan.py tests/test_security_scan.py tests/test_jvm_diagnose.py
-run_section "29. Cross-agent packaging drift check & unit tests" run_packages_section
 
 if [ "$JOBS" -gt 1 ]; then
   FAILED_RC=0

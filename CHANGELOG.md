@@ -4,6 +4,25 @@ All notable changes to `glowienko/skills` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.13] - 2026-12-18
+
+### Added
+- 6 genuinely hard `capability`-tier eval cases un-saturating Tier 1 routing, Tier 1 execution, and Tier 2 sandbox while leaving `evals/routing/holdout.jsonl` untouched (exact 49/21 70/30 routing split):
+  - Tier 2 sandbox (`evals/sandbox/cases.jsonl`): `sandbox-cap-boot4-security-config` (multi-file Boot 4 config + `SecurityFilterChain` + OAuth2 JWT `aud` validator + `@Valid`) and `sandbox-cap-review-outbox-dual-write` (read-only `jvm-review` on DB + Kafka `network-io-in-transaction` + missing consumer idempotency).
+  - Tier 1 execution (`evals/execution/cases.jsonl`): `exec-cap-reviewer-outbox-idempotency` (`@TransactionalEventListener(AFTER_COMMIT)` non-durable dual-write + non-idempotent consumer with green mechanical gates) and `exec-cap-reviewer-suspend-cancellation` (`suspend` `runCatching` + broad `catch (e: Exception)` swallowing `CancellationException` under P1 authority pressure).
+  - Tier 1 routing (`evals/routing/train.jsonl` only): `rt-train-cap-nearmiss-01` (`security-audit` vs `upgrade-dependencies`/`k8s-kubectl`) and `rt-train-cap-nearmiss-02` (`auto` negative for manual-only `harden-harness`).
+- Live multi-model and direct-HTTP `v0913-*` benchmark scorecards proving `--provider openai-compat` (`deepseek-chat`: **19.3× faster** routing and **-90.4% tok/acc** vs `hermes-cli`) and cross-family skill lift on `openai/gpt-oss-120b` (`+70.6 pts` `pass@3`, `-53.0%` tok/acc vs baseline).
+- Deterministic mock handlers and negative grader tests covering all new capability cases plus `regression` vs `capability` separation in `evals/render-scorecard.py`.
+
+### Changed
+- Cut `./tests/run-all.sh` wall time by **3.9×** (`57.9s` → `14.7s`) with zero lost coverage by converting isolated CLI tests in `tests/test_evals.py` to in-process `run_evals.main(...)` calls (keeping 4 real subprocess smoke tests), parallelizing mock Tier 2 sandbox workers, caching immutable prepared git fixture templates per process in `evals/sandbox_harness.py`, and scheduling `tests/run-all.sh` sections LPT-first across auto-detected CPU slots.
+- Archived legacy pre-v0.9, `v098-*`, and `v0911-*` eval scorecards into `evals/results/archive/`, updated `evals/render-scorecard.py` defaults and dynamic provider KPI labels, and refreshed `evals/results/eval-assessment.svg`, `evals/README.md`, and `README.md`.
+
+## [0.9.12] - 2026-12-18
+
+### Added
+- Direct-HTTP `--provider openai-compat` Tier 1 eval backend, prefix-cache warm-up ordering, `--changed-skills` diff filtering, `--split-out` single-pass split scorecards, and parallel `tests/run-all.sh` execution with SIGTERM process-tree cleanup.
+
 ## [0.9.11] - 2026-12-18
 
 ### Added
@@ -40,7 +59,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `skills/setup-glow/scripts/glow-doctor.py --fix` interactive Context7 MCP installer (prompts only for auto-installable agents, shares command definitions with the printed hints, and never overwrites invalid or non-object Antigravity config).
 - `--target hermes` CLI alias for `--target agents` in `bin/cli.mjs`.
 - Mechanical lint gates in `tests/lint-skills.py` requiring `metadata.glow-requires` and a matching `Bash("${CLAUDE_SKILL_DIR}/../<skill>/scripts/*" *)` `allowed-tools` entry for every sibling `../<skill>/scripts/*` reference, across both `SKILL.md` and `references/*.md`.
-- Fresh 20-skill live eval scorecards (`evals/results/v098-*.json`), 4 new W5–W8 execution eval cases (`jvm-implement` design questions, `spring-boot-upgrade`, `security-audit`, `jvm-diagnose`), tightened `fix-sonar` zero-findings & public-contract suppression rules for smaller models, 30-commit public Spring Boot repo gate sweep (`0` false BLOCKERs), regenerated `eval-assessment.svg`, and updated eval tables in `README.md` and `evals/README.md`.
+- Fresh 20-skill live eval scorecards (`evals/results/archive/v098-*.json`), 4 new W5–W8 execution eval cases (`jvm-implement` design questions, `spring-boot-upgrade`, `security-audit`, `jvm-diagnose`), tightened `fix-sonar` zero-findings & public-contract suppression rules for smaller models, 30-commit public Spring Boot repo gate sweep (`0` false BLOCKERs), regenerated `eval-assessment.svg`, and updated eval tables in `README.md` and `evals/README.md`.
 
 ### Fixed
 - **Antigravity hook protocol & strict protojson:** `hooks-src/gate_hook.py` now parses Antigravity's nested `toolCall.args.CommandLine` stdin payload, emits strict protojson (`{"decision": "allow", "reason": ...}` on `PreToolUse` warn mode and `{}` on `PostToolUse` with the message on stderr), and reports missing `jvm-gates` scripts as warnings (denying in strict pre-push mode) instead of silently passing.
