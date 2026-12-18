@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,19 @@ def _fmt_num(val: float | int | None, fmt: str = "{:.0f}") -> str:
 
 def _load_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _tier_pass_rate(tier: Any) -> float | None:
+    """Return a valid tier pass^k rate, or None when the tier data is missing/invalid."""
+    if not isinstance(tier, dict):
+        return None
+    value = tier.get("pass^k")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    rate = float(value)
+    if not math.isfinite(rate) or rate < 0.0 or rate > 1.0:
+        return None
+    return rate
 
 
 def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) -> str:
@@ -72,11 +86,20 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
     ab_ov = ab_src["summary"]["overall"]
     ab_base = (ab_src.get("baseline") or {}).get("summary", {}).get("overall")
     ab_pass_k = float(ab_ov.get("pass^k", 0.0))
-    ab_tiers = (ab_src.get("summary") or {}).get("by_tier") or {}
+    ab_tiers = (ab_src.get("summary") or {}).get("by_tier")
+    if not isinstance(ab_tiers, dict):
+        ab_tiers = {}
+    base_tiers = (baseline.get("summary") or {}).get("by_tier")
+    if not isinstance(base_tiers, dict):
+        base_tiers = {}
     ab_reg = ab_tiers.get("regression")
     ab_cap = ab_tiers.get("capability")
-    base_tiers = (baseline.get("summary") or {}).get("by_tier") or {}
     base_reg = base_tiers.get("regression")
+    base_cap = base_tiers.get("capability")
+    base_reg_rate = _tier_pass_rate(base_reg)
+    ab_reg_rate = _tier_pass_rate(ab_reg)
+    base_cap_rate = _tier_pass_rate(base_cap)
+    ab_cap_rate = _tier_pass_rate(ab_cap)
 
     if ab_base is not None:
         base_pass_k = float(ab_base.get("pass^k", 0.0))
@@ -96,39 +119,49 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
         kpi1_sub = f"pass@{k}: {float(ov.get('pass@k', 0.0)):.3f} · {ov.get('accepted_cases', 0)}/{cases} acc"
         kpi1_color = "#3fb950" if float(ov.get("pass^k", 0.0)) >= 0.9 else "#e3b341"
 
-    # Status pill: gate green status on regression tier when capability tier is actively hill-climbing (< 1.0)
-    base_reg_ok = (base_reg is None and float(ov.get("pass@k", 0.0)) >= 0.95) or (
-        base_reg is not None and float(base_reg.get("pass^k", 0.0)) >= 0.95
-    )
-    ab_reg_ok = ab_reg is None or float(ab_reg.get("pass^k", 0.0)) >= 0.95
+    # Status pill: missing/invalid tier data fails closed; green verified only when both tiers are present
+    # and regression is green. A failing regression tier always surfaces as NEEDS REVIEW.
+    base_reg_ok = base_reg_rate is not None and base_reg_rate >= 0.95
+    ab_reg_ok = ab_reg_rate is not None and ab_reg_rate >= 0.95
     all_reg_pass = base_reg_ok and ab_reg_ok
+    tiers_complete = (
+        base_reg_rate is not None
+        and ab_reg_rate is not None
+        and base_cap_rate is not None
+        and ab_cap_rate is not None
+    )
     cap_active = (
-        (ab_cap is not None and float(ab_cap.get("pass^k", 1.0)) < 1.0)
-        or (base_tiers.get("capability") is not None and float(base_tiers["capability"].get("pass^k", 1.0)) < 1.0)
+        (ab_cap_rate is not None and ab_cap_rate < 1.0)
+        or (base_cap_rate is not None and base_cap_rate < 1.0)
     )
     ab_pass_at_k = float(ab_ov.get("pass@k", 0.0))
-    verified_lift = ab_base is not None and base_reg_ok and ab_pass_at_k >= 0.95 and ab_pass_k > float(ab_base.get("pass^k", 0.0))
-    if all_reg_pass and not cap_active:
-        pill_text = "ALL CHECKS PASS"
-        pill_fill, pill_stroke, pill_dot, pill_fg = "#1b3a24", "#2ea043", "#3fb950", "#56d364"
-    elif all_reg_pass and cap_active:
+    verified_lift = (
+        ab_base is not None
+        and base_reg_ok
+        and ab_pass_at_k >= 0.95
+        and ab_pass_k > float(ab_base.get("pass^k", 0.0))
+    )
+    if not tiers_complete or not all_reg_pass:
+        pill_text = "NEEDS REVIEW"
+        pill_fill, pill_stroke, pill_dot, pill_fg = "#3b2300", "#d29922", "#e3b341", "#e3b341"
+    elif cap_active:
         pill_text = "REGRESSION PASS"
         pill_fill, pill_stroke, pill_dot, pill_fg = "#1b3a24", "#2ea043", "#3fb950", "#56d364"
     elif verified_lift:
-        pill_text = f"PASS@{k} 1.0 · VERIFIED"
+        pill_text = f"PASS@{k} {ab_pass_at_k:.3f} · VERIFIED"
         pill_fill, pill_stroke, pill_dot, pill_fg = "#1b3a24", "#2ea043", "#3fb950", "#56d364"
     else:
-        pill_text = "NEEDS REVIEW"
-        pill_fill, pill_stroke, pill_dot, pill_fg = "#3b2300", "#d29922", "#e3b341", "#e3b341"
+        pill_text = "ALL CHECKS PASS"
+        pill_fill, pill_stroke, pill_dot, pill_fg = "#1b3a24", "#2ea043", "#3fb950", "#56d364"
 
-    # Left column bars (up to 6 rows at y = 206, 246, 286, 328, 368, 408)
+    # Left column bars: include every measured split/tier (never silently truncate the list)
     bars: list[tuple[str, str, float, str, str]] = []
     by_split = rt.get("by_split") or {}
-    show_cap_row = ab_cap is not None and float(ab_cap.get("pass^k", 1.0)) < 1.0
+    show_cap_row = ab_cap_rate is not None and ab_cap_rate < 1.0
     split_specs = (
-        (("train", "Routing · train"), ("holdout", "Routing · holdout"))
-        if show_cap_row
-        else (("train", "Routing · train"), ("holdout", "Routing · holdout"), ("fix-sonar", "Routing · fix-sonar"))
+        ("train", "Routing · train"),
+        ("holdout", "Routing · holdout"),
+        ("fix-sonar", "Routing · fix-sonar"),
     )
     for split_key, label in split_specs:
         if split_key in by_split:
@@ -137,13 +170,13 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
             sp_cases = sp.get("cases") or (int(sp.get("trials_total", 0)) // max(1, k))
             bars.append((label, f"{sp_cases} cases", acc, "barBlue", "#58a6ff"))
 
-    if ab_reg is not None:
-        reg_pass = float(ab_reg.get("pass^k", 0.0))
+    if ab_reg_rate is not None:
+        reg_pass = ab_reg_rate
         reg_cases = int(ab_reg.get("cases", 0))
         reg_acc = int(ab_reg["accepted_cases"]) if "accepted_cases" in ab_reg else round(reg_pass * reg_cases)
         bars.append((f"Exec · Regression ({reg_acc}/{reg_cases})", "", reg_pass, "barGreen", "#3fb950"))
-    if show_cap_row and ab_cap is not None:
-        cap_pass = float(ab_cap.get("pass^k", 0.0))
+    if show_cap_row and ab_cap_rate is not None:
+        cap_pass = ab_cap_rate
         cap_cases = int(ab_cap.get("cases", 0))
         cap_acc = int(ab_cap["accepted_cases"]) if "accepted_cases" in ab_cap else round(cap_pass * cap_cases)
         cap_grad, cap_col = ("barBlue", "#58a6ff") if cap_pass >= 0.5 else ("barAmber", "#e3b341")
@@ -154,11 +187,15 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
 
     if len(bars) < 4:
         for tier_name, tm in sorted((ov_tiers := (baseline["summary"].get("by_tier") or {})).items()):
-            bars.append((f"Tier · {tier_name}", f"{tm.get('cases', 0)} cases", float(tm.get("pass^k", 0.0)), "barGreen", "#3fb950"))
+            tier_rate = _tier_pass_rate(tm)
+            if tier_rate is None:
+                continue
+            bars.append((f"Tier · {tier_name}", f"{tm.get('cases', 0)} cases", tier_rate, "barGreen", "#3fb950"))
 
-    bar_y_positions = [206, 246, 286, 328, 368, 408]
+    svg_height = max(470, 206 + 40 * max(0, len(bars) - 1) + 74)
+    bar_y_positions = [206 + 40 * idx for idx in range(max(6, len(bars)))]
     bar_svg: list[str] = []
-    for idx, (label, meta, val, grad, color) in enumerate(bars[:6]):
+    for idx, (label, meta, val, grad, color) in enumerate(bars):
         y = bar_y_positions[idx]
         w = _bar_width(val)
         bar_h = 9 if grad == "barBlue" else 10
@@ -202,7 +239,7 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
 
     return "\n".join(
         [
-            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 470" width="920" height="470" role="img" aria-label="Skills Eval Harness Visual Assessment Scorecard">',
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 {svg_height}" width="920" height="{svg_height}" role="img" aria-label="Skills Eval Harness Visual Assessment Scorecard">',
             "  <defs>",
             '    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">',
             '      <stop offset="0%" stop-color="#0d1117"/>',
@@ -236,7 +273,7 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
             "    </style>",
             "  </defs>",
             "",
-            '  <rect x="1" y="1" width="918" height="468" rx="14" fill="url(#bg)" stroke="#30363d" stroke-width="1.5"/>',
+            f'  <rect x="1" y="1" width="918" height="{svg_height - 2}" rx="14" fill="url(#bg)" stroke="#30363d" stroke-width="1.5"/>',
             '  <text x="28" y="36" class="sans title">glowienko/skills — Eval Harness Assessment</text>',
             f'  <text x="28" y="55" class="mono sub">{escape(subtitle)}</text>',
             "",
@@ -274,7 +311,7 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
             f'  <text x="28" y="192" class="sans sec">SUITE &amp; A/B RELIABILITY (pass^{k})</text>',
             *bar_svg,
             "",
-            '  <line x1="468" y1="180" x2="468" y2="444" stroke="#21262d" stroke-width="1"/>',
+            f'  <line x1="468" y1="180" x2="468" y2="{svg_height - 26}" stroke="#21262d" stroke-width="1"/>',
             '  <text x="492" y="192" class="sans sec">GRADER &amp; HARNESS HARDENING (VERIFIED)</text>',
             '  <g transform="translate(492, 206)">',
             '    <rect width="400" height="236" rx="10" fill="#161b22" stroke="#30363d"/>',

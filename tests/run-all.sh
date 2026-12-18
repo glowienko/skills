@@ -153,15 +153,22 @@ trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
 DEFAULT_JOBS=6
-if command -v sysctl >/dev/null 2>&1; then
-  NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 6)"
-elif command -v nproc >/dev/null 2>&1; then
-  NCPU="$(nproc 2>/dev/null || echo 6)"
+NCPU=""
+if NCPU="$(sysctl -n hw.ncpu 2>/dev/null)" && [[ "$NCPU" =~ ^[0-9]+$ ]] && [ "$NCPU" -ge 1 ]; then
+  :
+elif NCPU="$(nproc 2>/dev/null)" && [[ "$NCPU" =~ ^[0-9]+$ ]] && [ "$NCPU" -ge 1 ]; then
+  :
+elif NCPU="$(getconf _NPROCESSORS_ONLN 2>/dev/null)" && [[ "$NCPU" =~ ^[0-9]+$ ]] && [ "$NCPU" -ge 1 ]; then
+  :
 else
-  NCPU=6
+  NCPU=""
 fi
-if [[ "$NCPU" =~ ^[0-9]+$ ]] && [ "$NCPU" -gt 1 ]; then
-  DEFAULT_JOBS=$(( NCPU > 10 ? 10 : NCPU ))
+if [[ "$NCPU" =~ ^[0-9]+$ ]] && [ "$NCPU" -ge 1 ]; then
+  if [ "$NCPU" -gt 10 ]; then
+    DEFAULT_JOBS=10
+  else
+    DEFAULT_JOBS="$NCPU"
+  fi
 fi
 JOBS="${RUN_ALL_JOBS:-$DEFAULT_JOBS}"
 VERBOSE="${RUN_ALL_VERBOSE:-0}"
@@ -209,8 +216,20 @@ run_section() {
 }
 
 run_evals_section() {
-  python3 -B evals/run-evals.py --provider mock --suite all --trials 3 --workers 4 >/dev/null
-  echo "ok - evals/run-evals.py mock smoke passed"
+  local smoke_json="$LOG_DIR/evals-smoke.json"
+  python3 -B evals/run-evals.py --provider mock --suite all --trials 3 --workers 4 --out "$smoke_json" >/dev/null
+  python3 -B - "$smoke_json" <<'PY'
+import json
+import sys
+
+doc = json.loads(open(sys.argv[1], encoding="utf-8").read())
+overall = doc["summary"]["overall"]
+assert overall["cases"] == 111, overall
+assert overall["trials_total"] == 333, overall
+assert overall["pass@k"] == 1.0 and overall["pass^k"] == 1.0, overall
+assert set(doc["summary"]["by_tier"]) == {"regression", "capability"}, doc["summary"]["by_tier"]
+print("ok - evals/run-evals.py mock full-suite JSON verified (111 cases x 3 trials)")
+PY
 }
 
 run_hooks_section() {

@@ -29,7 +29,7 @@ flowchart LR
 
 | Benchmark (`2026-12-18`, v0.9.13 · 20 skills) | Provider / Model | Scope | `pass@k` | `pass^k` | Routing `TPR` / `TNR` | Telemetry |
 |---|---|---|---:|---:|---:|---|
-| **Offline Gate** | `mock` + `./tests/run-all.sh` | 111 cases × 3 (`333` trials) | `1.000` | `1.000` | `1.00` / `1.00` (`0` parse err) | `47/47` eval unit tests · `14.7s` full parallel suite (down from `57.9s`, `3.9×` faster) |
+| **Offline Gate** | `mock` + `./tests/run-all.sh` | 111 cases × 3 (`333` trials) | `1.000` | `1.000` | `1.00` / `1.00` (`0` parse err) | `49/49` eval unit tests · `~20s` full parallel suite (down from `57.9s`, `~2.9×` faster) |
 | **Routing — Holdout (Direct HTTP)** ([JSON](results/v0913-routing-holdout-openai-compat-deepseek-chat.json)) | `openai-compat` (`deepseek-chat`, `workers=8`) | 21 cases × 3 (`63` trials) | **`1.000`** | **`1.000`** | **`1.00` / `1.00`** (`0` confusion) | **`5.7s`** · **`5,226`** tok/acc (**`-90.7%`** vs `hermes-cli`) · `86.0%` cache hit *(via `--split-out`)* |
 | **Routing — All Splits (Direct HTTP)** ([JSON](results/v0913-routing-openai-compat-deepseek-chat.json)) | `openai-compat` (`deepseek-chat`, `workers=8`) | 74 cases × 3 (`222` trials) | `0.973` | `0.959` (`reg` `1.000`, `cap` `0.625`) | `1.00` / `0.88` (`0` misroutes) | **`23.6s`** (**`19.3×` faster** than `hermes-cli`) · **`5,392`** tok/acc (**`-90.4%`**) · `85.8%` cache hit |
 | **Routing — All Splits (Hermes)** ([JSON](results/v0913-routing-hermes-deepseek-flash.json)) · [Holdout](results/v0913-routing-holdout-hermes-deepseek-flash.json) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1214`, `--reasoning low`) | 74 cases × 3 (`222` trials) | **`1.000`** | **`1.000`** | **`1.00` / `1.00`** (`0` confusion) | `456.0s` · `73.6%` cache hit (`88.9%` holdout) · `56,010` tok/acc (`+0.2%` vs `v0.9.12`) |
@@ -41,7 +41,7 @@ flowchart LR
 | **Public Repo Gate Sweep** | `jvm-invariant-gate` + `spring-props-gate` | 30 commits across 3 Spring repos | — | — | — | **`0` false BLOCKERs** (`spring-petclinic`, `-kotlin`, `spring-modulith`) |
 
 > [!NOTE]
-> Every run embeds `git_sha` and `datasets_sha256`, and `--compare` warns when comparing runs with different suites, splits, tiers, trial counts, or dataset hashes. Legacy pre-v0.9, `v098-*`, and `v0911-*` scorecards are archived in [`results/archive/`](results/archive/), while `v0912-*` remains in [`results/`](results/) as the immediate baseline for `--compare`.
+> Every run embeds `git_sha`, `git_dirty` (`true` when tracked files have staged or unstaged changes), and `datasets_sha256`, and `--compare` warns when comparing runs with different suites, splits, tiers, trial counts, or dataset hashes. The checked-in `v0913-*` scorecards were generated from an uncommitted worktree and are explicitly stamped `"git_dirty": true`; reproduce them from a clean commit rather than relying on their base `git_sha`. Legacy pre-v0.9, `v098-*`, and `v0911-*` scorecards are archived in [`results/archive/`](results/archive/), while `v0912-*` remains in [`results/`](results/) as the immediate baseline for `--compare`.
 
 ---
 
@@ -113,5 +113,5 @@ Run `python3 evals/run-evals.py --help` for all CLI flags (`--provider openai-co
 
 ## Further Reading
 
-- **[../tests/test_evals.py](../tests/test_evals.py)** — 47 offline regression tests covering metrics math, negation-aware graders, redaction idempotency, schema validation, `openai-compat` HTTP/cache-token/retry/deadline behavior, prefix-cache warm-up ordering, `--changed-skills`, `--split-out`, read-only review sandbox checks, capability negative graders, scorecard tier separation, retry deadlines, and frontmatter parity.
+- **[../tests/test_evals.py](../tests/test_evals.py)** — 49 offline regression tests covering metrics math, negation-aware graders, redaction idempotency, schema validation, `openai-compat` HTTP/cache-token/retry/deadline behavior, prefix-cache warm-up ordering, `--changed-skills`, `--split-out`, read-only review sandbox checks, capability negative graders, scorecard tier separation, retry deadlines, and frontmatter parity.
 - **[results/](results/)** — Active JSON scorecards (`v0912-*`, `v0913-*`), the visual assessment graphic, and [`results/archive/`](results/archive/) for historical runs.

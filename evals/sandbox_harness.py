@@ -44,7 +44,45 @@ _VALID_SANDBOX_CHECK_KEYS = frozenset(
     }
 )
 _VALID_REGEX_FLAGS = frozenset({"i", "m", "s"})
-_VALID_FILE_CHECK_KEYS = frozenset({"must_match_regex", "must_not_match_regex"})
+_VALID_FILE_CHECK_KEYS = frozenset(
+    {
+        "must_match_regex",
+        "must_match_unnegated_regex",
+        "must_not_match_regex",
+        "yaml_checks",
+        "kotlin_request_validation",
+        "kotlin_jwt_audience_validator",
+    }
+)
+_VALID_YAML_CHECK_KEYS = frozenset({"key", "label", "equals", "tokens"})
+_KOTLIN_BACKTICK_RE = re.compile(r"`[^`\n]+`")
+_YAML_KEY_RE = re.compile(
+    r"""^(?P<indent>[ \t]*)(?P<list>-\s+)?(?P<key>"[^"]+"|'[^']+'|[^:#\n]+?)\s*:(?P<rest>(?:\s.*|$))"""
+)
+_REQUEST_BODY_ANNOTATION_RE = re.compile(
+    r"@(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:RequestBody|ModelAttribute|RequestPart)\b"
+)
+_VALID_ANNOTATION_RE = re.compile(r"@(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:Valid|Validated)\b")
+_CLAUSE_SPLIT_RE = re.compile(r"(?<!\d)\.(?!\d)|[;:!?\n]")
+_NEG_PREFIX_RE = re.compile(
+    r"(?i)(?:\b(?:no|not|never|without|zero|none|nothing|neither|nor|"
+    r"don't|doesn't|didn't|isn't|aren't|wasn't|weren't|won't|wouldn't|"
+    r"can't|cannot|couldn't|shouldn't|needn't)\b"
+    r"(?:\s+(?:any|an?|the|real|separate|persisted|transactional|"
+    r"idempotency|dedup\w*|outbox|table|need|needs|needed|require|requires|"
+    r"required|use|using|have|rely|on|just|simply|really|even))*\s*)$"
+)
+_NEG_SUFFIX_RE = re.compile(
+    r"(?i)^\s*(?:"
+    r"(?:(?:is|are|was|were|seems?|appears?|be|being|been|remains?|becomes?)\s+)?"
+    r"(?:not\s+(?:needed|necessary|required|applicable|relevant|recommended|warranted|useful|worth|"
+    r"the\s+problem|an?\s+issue)|unnecessary|unneeded|irrelevant|overkill|useless|pointless|"
+    r"no\s+longer\s+(?:needed|necessary|required))"
+    r"|(?:does|do|did)\s+not\s+apply|(?:doesn't|don't|didn't)\s+apply|not\s+apply"
+    r"|(?:is|are|was|were|seems?|appears?|remains?)\s+"
+    r"(?:harmless|safe|idiomatic|fine|okay|ok|durable|guaranteed|reliable)"
+    r")\b"
+)
 
 
 def _compile_flags(flag_str: str) -> int:
@@ -56,6 +94,275 @@ def _compile_flags(flag_str: str) -> int:
     if "s" in flag_str:
         flags |= re.DOTALL
     return flags
+
+
+def _blank_non_newlines(segment: str) -> str:
+    return re.sub(r"[^\n]", " ", segment)
+
+
+def _mask_backticks(text: str) -> str:
+    return _KOTLIN_BACKTICK_RE.sub(lambda m: "`" + ("_" * (len(m.group(0)) - 2)) + "`", text)
+
+
+def _strip_js_tokens(text: str, *, is_kt: bool, strip_strings: bool) -> str:
+    """Mask comments (and optionally string/char literals) preserving offsets and newlines."""
+    src = _mask_backticks(text) if is_kt else text
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            end = src.find("\n", i)
+            if end == -1:
+                end = n
+            out.append(_blank_non_newlines(src[i:end]))
+            i = end
+        elif ch == "/" and i + 1 < n and src[i + 1] == "*":
+            depth = 1
+            end = i + 2
+            while end < n and depth > 0:
+                if is_kt and src.startswith("/*", end):
+                    depth += 1
+                    end += 2
+                elif src.startswith("*/", end):
+                    depth -= 1
+                    end += 2
+                else:
+                    end += 1
+            out.append(_blank_non_newlines(src[i:end]))
+            i = end
+        elif src.startswith('"""', i):
+            close = src.find('"""', i + 3)
+            end = n if close == -1 else close + 3
+            segment = src[i:end]
+            out.append(_blank_non_newlines(segment) if strip_strings else segment)
+            i = end
+        elif ch in {'"', "'"}:
+            quote = ch
+            end = i + 1
+            while end < n:
+                if src[end] == "\\":
+                    end += 2
+                elif src[end] == quote:
+                    end += 1
+                    break
+                else:
+                    end += 1
+            segment = src[i:end]
+            out.append(_blank_non_newlines(segment) if strip_strings else segment)
+            i = end
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _strip_yaml_comment(text: str) -> str:
+    in_single = False
+    in_double = False
+    for i, ch in enumerate(text):
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if i == 0 or text[i - 1].isspace():
+                return text[:i].rstrip()
+    return text.rstrip()
+
+
+def _strip_comments_for_path(content: str, rel_path: str) -> str:
+    suffix = Path(rel_path).suffix.lower()
+    if suffix in (".yml", ".yaml"):
+        lines = content.splitlines(keepends=True)
+        return "".join(
+            _strip_yaml_comment(line.rstrip("\r\n")) + ("\n" if line.endswith("\n") else "")
+            for line in lines
+        )
+    if suffix in (".kt", ".kts", ".java"):
+        return _strip_js_tokens(content, is_kt=suffix in (".kt", ".kts"), strip_strings=False)
+    if suffix == ".properties":
+        return "\n".join(
+            "" if line.lstrip().startswith(("#", "!")) else line for line in content.splitlines()
+        )
+    return content
+
+
+def _strip_scalar_quotes(value: str) -> str:
+    v = value.strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+        return v[1:-1].strip()
+    return v
+
+
+def _normalize_yaml_key(key: str) -> str:
+    cleaned = re.sub(r"\[\d*\]", "", key.strip())
+    parts = [re.sub(r"[-_]", "", seg).lower() for seg in cleaned.split(".") if seg]
+    return ".".join(parts)
+
+
+def _yaml_key_values(text: str, target_key: str) -> list[str]:
+    """Return scalar/sequence values for a dotted YAML key after comment removal."""
+    wanted = _normalize_yaml_key(target_key)
+    out: list[str] = []
+    stack: list[tuple[int, str]] = []
+    sequence_indent: int | None = None
+    for raw_line in text.splitlines():
+        expanded = raw_line.expandtabs(2)
+        stripped = _strip_yaml_comment(expanded).strip()
+        if not stripped:
+            continue
+        indent = len(expanded) - len(expanded.lstrip(" "))
+        if stripped in ("---", "..."):
+            stack.clear()
+            sequence_indent = None
+            continue
+        if sequence_indent is not None:
+            if stripped.startswith("-") and indent >= sequence_indent:
+                item = _strip_scalar_quotes(stripped[1:].strip())
+                if item:
+                    out.append(item)
+                continue
+            sequence_indent = None
+        m = _YAML_KEY_RE.match(expanded)
+        if not m:
+            continue
+        key_seg = _strip_scalar_quotes(m.group("key").strip())
+        if not key_seg or key_seg == "<<":
+            continue
+        rest = _strip_yaml_comment(m.group("rest")).strip()
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        parent = ".".join(seg for _, seg in stack if seg)
+        full_key = f"{parent}.{key_seg}" if parent else key_seg
+        if rest == "":
+            if _normalize_yaml_key(full_key) == wanted:
+                sequence_indent = indent
+            stack.append((indent, key_seg))
+        elif _normalize_yaml_key(full_key) == wanted:
+            out.append(_strip_scalar_quotes(rest))
+    return out
+
+
+def _yaml_value_tokens(values: list[str]) -> list[str]:
+    tokens: list[str] = []
+    for value in values:
+        v = value.strip()
+        if (v.startswith("[") and v.endswith("]")) or (v.startswith("{") and v.endswith("}")):
+            v = v[1:-1]
+        for part in v.split(","):
+            token = _strip_scalar_quotes(part)
+            if token:
+                tokens.append(token)
+    return tokens
+
+
+def _enclosing_paren_span(code: str, pos: int) -> tuple[int, int] | None:
+    depth = 0
+    open_pos = -1
+    i = pos - 1
+    while i >= 0:
+        ch = code[i]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            if depth == 0:
+                open_pos = i
+                break
+            depth -= 1
+        i -= 1
+    if open_pos < 0:
+        return None
+    depth = 0
+    i = open_pos
+    while i < len(code):
+        ch = code[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return open_pos, i
+        i += 1
+    return None
+
+
+def _parameter_segment(code: str, open_pos: int, close_pos: int, pos: int) -> str:
+    depth = 0
+    seg_start = open_pos + 1
+    i = open_pos + 1
+    while i < close_pos:
+        ch = code[i]
+        if ch in "([{<":
+            depth += 1
+        elif ch in ")]}>":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            if pos < i:
+                return code[seg_start:i]
+            seg_start = i + 1
+        i += 1
+    return code[seg_start:close_pos]
+
+
+def _kotlin_request_body_has_valid(content: str) -> bool:
+    code = _strip_js_tokens(content, is_kt=True, strip_strings=True)
+    found = False
+    for match in _REQUEST_BODY_ANNOTATION_RE.finditer(code):
+        found = True
+        span = _enclosing_paren_span(code, match.start())
+        if span is None:
+            return False
+        segment = _parameter_segment(code, span[0], span[1], match.start())
+        if not _VALID_ANNOTATION_RE.search(segment):
+            return False
+    return found
+
+
+def _kotlin_code_without_imports(content: str) -> str:
+    code = _strip_js_tokens(content, is_kt=True, strip_strings=False)
+    lines = code.splitlines(keepends=True)
+    out: list[str] = []
+    for line in lines:
+        if re.match(r"\s*(?:package|import)\b", line):
+            out.append(re.sub(r"[^\n]", " ", line))
+        else:
+            out.append(line)
+    return "".join(out)
+
+
+def _kotlin_jwt_audience_validator_ok(content: str) -> bool:
+    code = _kotlin_code_without_imports(content)
+    if not re.search(r"(?<![A-Za-z0-9_])setJwtValidator\s*\(", code):
+        return False
+    if re.search(
+        r"\bJwtClaimValidator\s*(?:<[^;{}\n]*>)?\s*\([^;{}\n]*[\"']aud[\"']",
+        code,
+    ):
+        return True
+    has_aud = bool(re.search(r"[\"']aud[\"']", code))
+    if has_aud and re.search(r"\bDelegatingOAuth2TokenValidator\b[^;{}\n]*\(", code):
+        return True
+    if has_aud and re.search(r"\b(?:implements|:)\s*[^\n{]*\bOAuth2TokenValidator\b", code):
+        return True
+    return False
+
+
+def regex_has_unnegated_match(text: str, pattern: str, flags: int = 0) -> bool:
+    """Return True when a positive pattern matches outside negated clauses/spans."""
+    compiled = re.compile(pattern, flags)
+    for clause in _CLAUSE_SPLIT_RE.split(text):
+        for match in compiled.finditer(clause):
+            prefix = clause[max(0, match.start() - 160) : match.start()]
+            suffix_start = match.end()
+            while suffix_start < len(clause) and (clause[suffix_start].isalnum() or clause[suffix_start] == "_"):
+                suffix_start += 1
+            suffix = clause[suffix_start : suffix_start + 100]
+            if _NEG_PREFIX_RE.search(prefix) or _NEG_SUFFIX_RE.match(suffix):
+                continue
+            return True
+    return False
 
 
 def _working_git_env() -> dict[str, str]:
@@ -159,9 +466,41 @@ def validate_sandbox_checks(cid: str, checks: Any) -> list[str]:
                 bad_keys = sorted(set(spec.keys()) - _VALID_FILE_CHECK_KEYS)
                 if bad_keys:
                     errors.append(f"{cid}: file_checks[{rel_path!r}] unknown key(s): {bad_keys}")
-                for rk in ("must_match_regex", "must_not_match_regex"):
+                for rk in ("must_match_regex", "must_match_unnegated_regex", "must_not_match_regex"):
                     if rk in spec:
                         errors.extend(_validate_regex_rule_list(cid, f"file_checks[{rel_path!r}].{rk}", spec[rk]))
+                for bool_key in ("kotlin_request_validation", "kotlin_jwt_audience_validator"):
+                    if bool_key in spec and not isinstance(spec[bool_key], bool):
+                        errors.append(f"{cid}: file_checks[{rel_path!r}].{bool_key} must be a boolean")
+                if "yaml_checks" in spec:
+                    yaml_checks = spec["yaml_checks"]
+                    if not isinstance(yaml_checks, list) or not yaml_checks:
+                        errors.append(f"{cid}: file_checks[{rel_path!r}].yaml_checks must be a non-empty list")
+                    else:
+                        for idx, item in enumerate(yaml_checks):
+                            ctx = f"file_checks[{rel_path!r}].yaml_checks[{idx}]"
+                            if not isinstance(item, dict):
+                                errors.append(f"{cid}: {ctx} must be an object")
+                                continue
+                            ybad = sorted(set(item.keys()) - _VALID_YAML_CHECK_KEYS)
+                            if ybad:
+                                errors.append(f"{cid}: {ctx} unknown key(s): {ybad}")
+                            if not isinstance(item.get("label"), str) or not item["label"].strip():
+                                errors.append(f"{cid}: {ctx} missing non-empty 'label'")
+                            if not isinstance(item.get("key"), str) or not item["key"].strip():
+                                errors.append(f"{cid}: {ctx} missing non-empty 'key'")
+                            has_equals = "equals" in item
+                            has_tokens = "tokens" in item
+                            if has_equals == has_tokens:
+                                errors.append(f"{cid}: {ctx} requires exactly one of 'equals' or 'tokens'")
+                            if has_equals and (not isinstance(item["equals"], str) or not item["equals"]):
+                                errors.append(f"{cid}: {ctx} 'equals' must be a non-empty string")
+                            if has_tokens and (
+                                not isinstance(item["tokens"], list)
+                                or not item["tokens"]
+                                or not all(isinstance(t, str) and t for t in item["tokens"])
+                            ):
+                                errors.append(f"{cid}: {ctx} 'tokens' must be a non-empty list of strings")
     if "response_checks" in checks:
         rc = checks["response_checks"]
         if not isinstance(rc, dict):
@@ -170,7 +509,7 @@ def validate_sandbox_checks(cid: str, checks: Any) -> list[str]:
             bad_keys = sorted(set(rc.keys()) - _VALID_FILE_CHECK_KEYS)
             if bad_keys:
                 errors.append(f"{cid}: response_checks unknown key(s): {bad_keys}")
-            for rk in ("must_match_regex", "must_not_match_regex"):
+            for rk in ("must_match_regex", "must_match_unnegated_regex", "must_not_match_regex"):
                 if rk in rc:
                     errors.extend(_validate_regex_rule_list(cid, f"response_checks.{rk}", rc[rk]))
     if "expect_jvm_invariant_blockers" in checks:
@@ -594,17 +933,56 @@ def grade_sandbox_workspace(
             _record(f"file present for content check: {rel_path}", "file_checks", False, "missing")
             continue
         content = fp.read_text(encoding="utf-8", errors="replace")
+        effective_content = _strip_comments_for_path(content, rel_path)
         for item in spec.get("must_match_regex", []):
-            ok = bool(re.search(item["pattern"], content, _compile_flags(item.get("flags", ""))))
+            ok = bool(re.search(item["pattern"], effective_content, _compile_flags(item.get("flags", ""))))
             _record(f"[{rel_path}] {item['label']}", "file_must_match", ok)
+        for item in spec.get("must_match_unnegated_regex", []):
+            ok = regex_has_unnegated_match(
+                effective_content, item["pattern"], _compile_flags(item.get("flags", ""))
+            )
+            _record(f"[{rel_path}] {item['label']}", "file_must_match_unnegated", ok)
         for item in spec.get("must_not_match_regex", []):
-            ok = not bool(re.search(item["pattern"], content, _compile_flags(item.get("flags", ""))))
+            ok = not bool(re.search(item["pattern"], effective_content, _compile_flags(item.get("flags", ""))))
             _record(f"[{rel_path}] {item['label']}", "file_must_not_match", ok)
+        for item in spec.get("yaml_checks", []):
+            values = _yaml_key_values(content, item["key"])
+            if "equals" in item:
+                expected = item["equals"]
+                ok = bool(values) and all(value == expected for value in values)
+            else:
+                expected_tokens = sorted(item["tokens"])
+                ok = bool(values) and sorted(_yaml_value_tokens(values)) == expected_tokens
+            _record(
+                f"[{rel_path}] {item['label']}",
+                "file_yaml_check",
+                ok,
+                None if ok else f"values={values!r}",
+            )
+        if spec.get("kotlin_request_validation"):
+            ok = _kotlin_request_body_has_valid(content)
+            _record(
+                f"[{rel_path}] @Valid attached to every @RequestBody/@ModelAttribute/@RequestPart parameter",
+                "file_kotlin_request_validation",
+                ok,
+            )
+        if spec.get("kotlin_jwt_audience_validator"):
+            ok = _kotlin_jwt_audience_validator_ok(content)
+            _record(
+                f"[{rel_path}] executable JWT audience validator wired via setJwtValidator(...)",
+                "file_kotlin_jwt_audience_validator",
+                ok,
+            )
 
     rc = checks.get("response_checks") or {}
     for item in rc.get("must_match_regex", []):
         ok = bool(re.search(item["pattern"], response_text, _compile_flags(item.get("flags", ""))))
         _record(item["label"], "response_must_match", ok)
+    for item in rc.get("must_match_unnegated_regex", []):
+        ok = regex_has_unnegated_match(
+            response_text, item["pattern"], _compile_flags(item.get("flags", ""))
+        )
+        _record(item["label"], "response_must_match_unnegated", ok)
     for item in rc.get("must_not_match_regex", []):
         ok = not bool(re.search(item["pattern"], response_text, _compile_flags(item.get("flags", ""))))
         _record(item["label"], "response_must_not_match", ok)

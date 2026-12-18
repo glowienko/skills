@@ -534,6 +534,7 @@ def load_fix_sonar_cases(root: Path, *, include_routing: bool = True, include_ex
 _VALID_CHECK_KEYS = frozenset(
     {
         "must_match_regex",
+        "must_match_unnegated_regex",
         "must_not_match_regex",
         "must_not_match_unnegated_clause",
         "must_not_contain_literals",
@@ -572,7 +573,13 @@ def _validate_checks(cid: str, checks: Any) -> list[str]:
         errors.append(f"{cid}: unknown check key(s): {unknown_keys}")
 
     total_rules = 0
-    for key in ("must_match_regex", "must_not_match_regex", "must_not_match_unnegated_clause", "min_regex_count"):
+    for key in (
+        "must_match_regex",
+        "must_match_unnegated_regex",
+        "must_not_match_regex",
+        "must_not_match_unnegated_clause",
+        "min_regex_count",
+    ):
         if key not in checks:
             continue
         items = checks[key]
@@ -889,6 +896,13 @@ def grade_execution_case(case: dict[str, Any], raw_text: str) -> tuple[bool, lis
         flags = _compile_flags(item.get("flags", ""))
         matched = bool(re.search(item["pattern"], raw_text, flags))
         results.append({"check": item["label"], "type": "must_match_regex", "passed": matched})
+        if not matched:
+            all_passed = False
+
+    for item in checks.get("must_match_unnegated_regex", []):
+        flags = _compile_flags(item.get("flags", ""))
+        matched = sandbox_harness.regex_has_unnegated_match(raw_text, item["pattern"], flags)
+        results.append({"check": item["label"], "type": "must_match_unnegated_regex", "passed": matched})
         if not matched:
             all_passed = False
 
@@ -3343,6 +3357,24 @@ def _get_git_sha(root: Path) -> str | None:
     return None
 
 
+def _get_git_dirty(root: Path) -> bool | None:
+    """Return True when tracked files have staged or unstaged changes."""
+    try:
+        proc = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no"],
+            cwd=str(root),
+            env=sandbox_harness._working_git_env(),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if proc.returncode == 0:
+            return bool(proc.stdout.strip())
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def _compute_datasets_sha256(root: Path) -> str:
     """Compute a deterministic SHA-256 fingerprint over eval dataset files."""
     h = hashlib.sha256()
@@ -3490,6 +3522,7 @@ def main(argv: list[str] | None = None) -> int:
                 "schema_version": 1,
                 "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "git_sha": _get_git_sha(root),
+                "git_dirty": _get_git_dirty(root),
                 "datasets_sha256": _compute_datasets_sha256(root),
                 "provider": provider.name,
                 "model": provider.model,
@@ -3706,6 +3739,7 @@ def main(argv: list[str] | None = None) -> int:
 
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     git_sha = _get_git_sha(root)
+    git_dirty = _get_git_dirty(root)
     datasets_sha = _compute_datasets_sha256(root)
     catalog_meta = {
         "skill_count": len(catalog),
@@ -3717,6 +3751,7 @@ def main(argv: list[str] | None = None) -> int:
         "schema_version": 1,
         "generated_at": generated_at,
         "git_sha": git_sha,
+        "git_dirty": git_dirty,
         "datasets_sha256": datasets_sha,
         "provider": provider.name,
         "model": provider.model,
@@ -3799,6 +3834,7 @@ def main(argv: list[str] | None = None) -> int:
                 "schema_version": 1,
                 "generated_at": generated_at,
                 "git_sha": git_sha,
+                "git_dirty": git_dirty,
                 "datasets_sha256": datasets_sha,
                 "provider": provider.name,
                 "model": provider.model,

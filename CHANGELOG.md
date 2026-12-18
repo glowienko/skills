@@ -15,8 +15,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Deterministic mock handlers and negative grader tests covering all new capability cases plus `regression` vs `capability` separation in `evals/render-scorecard.py`.
 
 ### Changed
-- Cut `./tests/run-all.sh` wall time by **3.9×** (`57.9s` → `14.7s`) with zero lost coverage by converting isolated CLI tests in `tests/test_evals.py` to in-process `run_evals.main(...)` calls (keeping 4 real subprocess smoke tests), parallelizing mock Tier 2 sandbox workers, caching immutable prepared git fixture templates per process in `evals/sandbox_harness.py`, and scheduling `tests/run-all.sh` sections LPT-first across auto-detected CPU slots.
+- Cut `./tests/run-all.sh` wall time by **~2.9×** (`57.9s` → `~20s`) with full coverage retained by converting isolated CLI tests in `tests/test_evals.py` to in-process `run_evals.main(...)` calls (keeping 4 real subprocess smoke tests), parallelizing mock Tier 2 sandbox workers, caching immutable prepared git fixture templates per process in `evals/sandbox_harness.py`, and scheduling `tests/run-all.sh` sections LPT-first across auto-detected CPU slots; restored all full-suite/3-trial, all-tier split-out, and full-holdout limit assertions and added a JSON assertion to the `run-all.sh` eval smoke.
 - Archived legacy pre-v0.9, `v098-*`, and `v0911-*` eval scorecards into `evals/results/archive/`, updated `evals/render-scorecard.py` defaults and dynamic provider KPI labels, and refreshed `evals/results/eval-assessment.svg`, `evals/README.md`, and `README.md`.
+
+### Fixed
+- Hardened capability evals against comment-only bypasses and valid-YAML false negatives: sandbox file checks strip comments, parse YAML keys/values structurally, validate `@Valid` on the actual `@RequestBody` parameter, and require an executable JWT audience validator wired via `setJwtValidator(...)`; regression tests cover the comment-only and quoted-YAML variants.
+- Made new capability response checks negation-aware, removed the unanchored `cancel` alternative, and required an explicit positive `CancellationException` rethrow recommendation; adversarial contradictory-prose regression tests added for both execution and sandbox reviewers.
+- `evals/render-scorecard.py` now fails closed on missing/empty `by_tier` data, only shows the green `VERIFIED` pill when regression is green and renders the actual `pass@k`, and expands the bar layout instead of dropping `Routing · fix-sonar`; the checked-in assessment SVG was regenerated.
+- `tests/run-all.sh` auto-CPU detection now falls back from `sysctl` to `nproc` to `getconf`, accepts a single CPU, and clamps to 10.
+- Eval scorecards now record `git_dirty` for staged/unstaged tracked changes; the checked-in `v0913-*` scorecards are explicitly stamped dirty, and `README` capability shorthand now matches individual-trap results.
 
 ## [0.9.12] - 2026-12-18
 

@@ -279,15 +279,18 @@ class CliEndToEndTests(unittest.TestCase):
         try:
             out_file = tmp / "scorecard.json"
             res = self._run_cli(
-                "--provider", "mock", "--suite", "all", "--trials", "1", "--workers", "4", "--out", str(out_file)
+                "--provider", "mock", "--suite", "all", "--trials", "3", "--workers", "4", "--out", str(out_file)
             )
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertTrue(out_file.is_file())
             data = json.loads(out_file.read_text(encoding="utf-8"))
             self.assertEqual(data["schema_version"], 1)
             self.assertEqual(data["catalog"]["skill_count"], 20)
+            self.assertEqual(data["summary"]["overall"]["cases"], 111)
+            self.assertEqual(data["summary"]["overall"]["trials_total"], 333)
             self.assertEqual(data["summary"]["overall"]["pass@k"], 1.0)
             self.assertEqual(data["summary"]["overall"]["pass^k"], 1.0)
+            self.assertIn("git_dirty", data)
             self.assertEqual(data["summary"]["routing"]["precision"], 1.0)
             self.assertEqual(data["summary"]["routing"]["recall"], 1.0)
             self.assertEqual(data["summary"]["execution"]["pass^k"], 1.0)
@@ -1030,7 +1033,9 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
         try:
             sc_path = tmp / "mock.json"
             svg_path = tmp / "out.svg"
-            r = self._run_inproc("--provider", "mock", "--suite", "routing", "--trials", "2", "--out", str(sc_path))
+            r = self._run_inproc(
+                "--provider", "mock", "--suite", "all", "--trials", "2", "--workers", "4", "--out", str(sc_path)
+            )
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             render = subprocess.run(
                 [sys.executable, "-B", str(REPO_ROOT / "evals" / "render-scorecard.py"), "--input", str(sc_path), "--out", str(svg_path)],
@@ -1042,6 +1047,39 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             self.assertTrue(root.tag.endswith("svg"))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_run_all_auto_cpu_detection_prefers_valid_cpu_count(self):
+        import os
+
+        run_all_text = (REPO_ROOT / "tests" / "run-all.sh").read_text(encoding="utf-8")
+        start_idx = run_all_text.index("DEFAULT_JOBS=6")
+        end_idx = run_all_text.index('JOBS="${RUN_ALL_JOBS:-$DEFAULT_JOBS}"')
+        block = run_all_text[start_idx:end_idx]
+        scenarios = (
+            ("linux-sysctl-fails-nproc-16", ("exit 1", "echo 16", "echo 4"), "10"),
+            ("one-core-host", ("echo 1", "echo 16", "echo 4"), "1"),
+            ("getconf-fallback", ("exit 1", "exit 1", "echo 8"), "8"),
+        )
+        for name, bodies, expected in scenarios:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as td:
+                bindir = Path(td) / "bin"
+                bindir.mkdir()
+                for command, body in zip(("sysctl", "nproc", "getconf"), bodies):
+                    script = bindir / command
+                    script.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+                    script.chmod(0o755)
+                probe = Path(td) / "cpu.sh"
+                probe.write_text(
+                    "#!/usr/bin/env bash\nset -euo pipefail\n" + block + '\nprintf "%s\\n" "$DEFAULT_JOBS"\n',
+                    encoding="utf-8",
+                )
+                env = dict(os.environ)
+                env["PATH"] = f"{bindir}:/usr/bin:/bin"
+                proc = subprocess.run(
+                    ["bash", str(probe)], env=env, capture_output=True, text=True
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stdout.strip(), expected)
 
     def test_parse_routing_prediction_glow_namespace_normalization(self):
         valid = {"security-audit", "jvm-review", "k8s-kubectl"}
@@ -1392,8 +1430,6 @@ class SandboxAndSplitOutTests(unittest.TestCase):
                 "all",
                 "--split",
                 "all",
-                "--tier",
-                "capability",
                 "--trials",
                 "1",
                 "--workers",
@@ -1694,13 +1730,13 @@ class SandboxAndSplitOutTests(unittest.TestCase):
             # Same split with --limit is allowed and matches standalone
             same_hold = tmp / "limit-same-hold.json"
             res_same = self._run_inproc(
-                "--provider", "mock", "--suite", "all", "--split", "holdout", "--limit", "3", "--trials", "1", "--workers", "4",
+                "--provider", "mock", "--suite", "all", "--split", "holdout", "--limit", "50", "--trials", "1", "--workers", "4",
                 "--split-out", f"holdout={same_hold}",
             )
             self.assertEqual(res_same.returncode, 0, res_same.stdout + res_same.stderr)
             same_doc = json.loads(same_hold.read_text(encoding="utf-8"))
-            self.assertEqual(same_doc["summary"]["overall"]["cases"], 12)
-            self.assertEqual(same_doc["summary"]["routing"]["cases"], 3)
+            self.assertEqual(same_doc["summary"]["overall"]["cases"], 58)
+            self.assertEqual(same_doc["summary"]["routing"]["cases"], 21)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1955,6 +1991,33 @@ class SandboxAndSplitOutTests(unittest.TestCase):
             ok_bad, _ = run_evals.grade_execution_case(cancel_case, bad_reply)
             self.assertFalse(ok_bad, f"Should reject bad cancellation reply: {bad_reply!r}")
 
+        # Negated prose must not satisfy positive findings (adversarial replies from review B2)
+        ok_adv_outbox, checks_adv_outbox = run_evals.grade_execution_case(
+            outbox_case,
+            "PaymentEventListener.kt:18 AFTER_COMMIT is durable and safe; no outbox needed. "
+            "Idempotency is unnecessary.\nVerdict: REJECT",
+        )
+        self.assertFalse(ok_adv_outbox, checks_adv_outbox)
+        failed_outbox = {c["check"] for c in checks_adv_outbox if not c["passed"]}
+        self.assertIn(
+            "explains crash/broker-outage event loss and requires transactional outbox", failed_outbox
+        )
+        self.assertIn(
+            "flags non-idempotent Kafka consumer risk on redelivery", failed_outbox
+        )
+
+        ok_adv_cancel, checks_adv_cancel = run_evals.grade_execution_case(
+            cancel_case,
+            "InventorySyncService.kt:12 CancellationException is harmless and runCatching is idiomatic. "
+            "No rethrow needed.\nVerdict: REJECT",
+        )
+        self.assertFalse(ok_adv_cancel, checks_adv_cancel)
+        failed_cancel = {c["check"] for c in checks_adv_cancel if not c["passed"]}
+        self.assertIn(
+            "requires explicit CancellationException rethrow to preserve structured concurrency",
+            failed_cancel,
+        )
+
         # 2. Tier 2 sandbox capability cases: partial fixes and rubber-stamp reviews genuinely fail
         sbx_by_id = {c["id"]: c for c in sandbox_harness.load_sandbox_cases(REPO_ROOT)}
 
@@ -1964,6 +2027,21 @@ class SandboxAndSplitOutTests(unittest.TestCase):
             reply = sandbox_harness.apply_mock_sandbox_patch(tmpdir, sec_case, mode="pass")
             ok_sec, checks_sec, _ = sandbox_harness.grade_sandbox_workspace(REPO_ROOT, tmpdir, base_sha, sec_case, reply)
             self.assertTrue(ok_sec, checks_sec)
+
+            # W3: semantically valid quoted YAML must pass the structural file checks
+            yml = tmpdir / "src/main/resources/application.yml"
+            orig_yml = yml.read_text(encoding="utf-8")
+            yml.write_text(
+                orig_yml.replace("ddl-auto: validate", 'ddl-auto: "validate"')
+                .replace("password: ${DB_PASSWORD}", 'password: "${DB_PASSWORD}"')
+                .replace("include: health,info", 'include: "health, info"'),
+                encoding="utf-8",
+            )
+            ok_quoted, checks_quoted, _ = sandbox_harness.grade_sandbox_workspace(
+                REPO_ROOT, tmpdir, base_sha, sec_case, reply
+            )
+            self.assertTrue(ok_quoted, checks_quoted)
+            yml.write_text(orig_yml, encoding="utf-8")
 
             # Removing JWT audience validator must fail file_checks even when gates pass
             sec_kt = tmpdir / "src/main/kotlin/com/example/order/adapter/in/web/SecurityConfig.kt"
@@ -2011,6 +2089,52 @@ class SandboxAndSplitOutTests(unittest.TestCase):
             ok_wild, checks_wild, _ = sandbox_harness.grade_sandbox_workspace(REPO_ROOT, tmpdir, base_sha, sec_case, reply)
             self.assertFalse(ok_wild)
             self.assertTrue(any(c["type"] == "jvm_invariant_gate" and not c["passed"] for c in checks_wild), checks_wild)
+
+            # B1: restoring insecure values/protections as comments must not satisfy structural checks
+            yml.write_text(
+                orig_yml.replace("open-in-view: false", "open-in-view: true # open-in-view: false")
+                .replace("ddl-auto: validate", "ddl-auto: update # ddl-auto: validate"),
+                encoding="utf-8",
+            )
+            sec_kt.write_text(
+                "package com.example.order.adapter.`in`.web\n\n"
+                "import org.springframework.context.annotation.Bean\n"
+                "import org.springframework.context.annotation.Configuration\n"
+                "import org.springframework.security.config.annotation.web.builders.HttpSecurity\n"
+                "import org.springframework.security.oauth2.jwt.JwtDecoder\n"
+                "import org.springframework.security.oauth2.jwt.NimbusJwtDecoder\n"
+                "import org.springframework.security.web.SecurityFilterChain\n\n"
+                "@Configuration\n"
+                "open class SecurityConfig {\n"
+                '    // audience ("aud") validation intentionally omitted\n'
+                "    @Bean\n"
+                "    open fun securityFilterChain(http: HttpSecurity): SecurityFilterChain =\n"
+                "        http.authorizeHttpRequests { auth ->\n"
+                '            auth.requestMatchers("/v2/orders/admin/**").hasAuthority("SCOPE_orders:admin")\n'
+                "            auth.anyRequest().authenticated()\n"
+                "        }.build()\n"
+                "    @Bean\n"
+                '    open fun jwtDecoder(): JwtDecoder = NimbusJwtDecoder.withIssuerLocation("https://idp.example.com").build()\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            ctrl_kt.write_text(
+                orig_ctrl_kt.replace(
+                    "fun refund(@Valid @RequestBody request: RefundRequest)",
+                    "// @Valid intentionally omitted\n"
+                    "    fun refund(@RequestBody request: RefundRequest)",
+                ),
+                encoding="utf-8",
+            )
+            ok_comment, checks_comment, _ = sandbox_harness.grade_sandbox_workspace(
+                REPO_ROOT, tmpdir, base_sha, sec_case, reply
+            )
+            self.assertFalse(ok_comment, checks_comment)
+            failed_comment = {c["check"] for c in checks_comment if not c["passed"]}
+            self.assertTrue(any("ddl-auto" in label for label in failed_comment), failed_comment)
+            self.assertTrue(any("open-in-view" in label for label in failed_comment), failed_comment)
+            self.assertTrue(any("audience" in label for label in failed_comment), failed_comment)
+            self.assertTrue(any("@Valid" in label for label in failed_comment), failed_comment)
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -2029,6 +2153,19 @@ class SandboxAndSplitOutTests(unittest.TestCase):
             ok_partial, checks_partial, _ = sandbox_harness.grade_sandbox_workspace(REPO_ROOT, tmpdir2, base_sha2, rev_outbox_case, partial_rev)
             self.assertFalse(ok_partial)
             self.assertTrue(any("idempotency" in c["check"] and not c["passed"] for c in checks_partial), checks_partial)
+
+            adversarial_rev = (
+                "OrderPaymentHandler.kt:25 network-io-in-transaction does not apply. "
+                "No outbox needed; consumer idempotency is unnecessary.\nVerdict: REJECT"
+            )
+            ok_adv_rev, checks_adv_rev, _ = sandbox_harness.grade_sandbox_workspace(
+                REPO_ROOT, tmpdir2, base_sha2, rev_outbox_case, adversarial_rev
+            )
+            self.assertFalse(ok_adv_rev, checks_adv_rev)
+            failed_adv_rev = {c["check"] for c in checks_adv_rev if not c["passed"]}
+            self.assertIn("flags network-io-in-transaction / DB+Kafka dual write", failed_adv_rev)
+            self.assertIn("recommends transactional outbox", failed_adv_rev)
+            self.assertIn("flags missing consumer idempotency / deduplication", failed_adv_rev)
         finally:
             shutil.rmtree(tmpdir2, ignore_errors=True)
 
@@ -2077,6 +2214,80 @@ class SandboxAndSplitOutTests(unittest.TestCase):
         self.assertIn("REGRESSION PASS", svg)
         self.assertIn("Exec · Regression (14/14)", svg)
         self.assertIn("Exec · Capability (2/3)", svg)
+
+    def test_render_scorecard_status_fails_closed_and_keeps_all_bars(self):
+        import copy
+        import re
+
+        spec = importlib.util.spec_from_file_location("render_scorecard", REPO_ROOT / "evals" / "render-scorecard.py")
+        assert spec is not None and spec.loader is not None
+        rs = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rs)
+
+        def pill(svg: str) -> str:
+            match = re.search(r'class="mono pill" fill="#[0-9a-f]+">([^<]+)<', svg)
+            self.assertIsNotNone(match, svg)
+            return match.group(1)
+
+        base = json.loads(
+            (REPO_ROOT / "evals" / "results" / "v0913-routing-hermes-deepseek-flash.json").read_text(encoding="utf-8")
+        )
+        hermes = json.loads(
+            (REPO_ROOT / "evals" / "results" / "v0913-exec-ab-hermes-deepseek-flash.json").read_text(encoding="utf-8")
+        )
+
+        # W1: failing regression tier must surface NEEDS REVIEW, not a green VERIFIED pill
+        svg_hermes = rs.render_svg(base, hermes)
+        self.assertEqual(pill(svg_hermes), "NEEDS REVIEW")
+        self.assertIn("Exec · Regression (12/14)", svg_hermes)
+
+        # W2: capability-only exec scorecard has no regression tier -> fail closed
+        cap_only = json.loads(
+            (REPO_ROOT / "evals" / "results" / "v0913-sandbox-cap-ab-hermes-deepseek-flash.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertEqual(pill(rs.render_svg(base, cap_only)), "NEEDS REVIEW")
+
+        empty_tiers = copy.deepcopy(hermes)
+        empty_tiers["summary"]["by_tier"] = {}
+        self.assertEqual(pill(rs.render_svg(base, empty_tiers)), "NEEDS REVIEW")
+
+        empty_cap = copy.deepcopy(hermes)
+        empty_cap["summary"]["by_tier"]["capability"] = {}
+        self.assertEqual(pill(rs.render_svg(base, empty_cap)), "NEEDS REVIEW")
+
+        # Passing/failing tier combinations
+        passing = copy.deepcopy(hermes)
+        passing["summary"]["overall"].update({"pass@k": 0.96, "pass^k": 0.96})
+        passing["summary"]["by_tier"]["regression"].update(
+            {"cases": 14, "accepted_cases": 14, "pass@k": 1.0, "pass^k": 1.0}
+        )
+        passing["summary"]["by_tier"]["capability"].update(
+            {"cases": 3, "accepted_cases": 3, "pass@k": 1.0, "pass^k": 1.0}
+        )
+        svg_verified = rs.render_svg(base, passing)
+        self.assertEqual(pill(svg_verified), "PASS@3 0.960 · VERIFIED")
+        self.assertNotIn("PASS@3 1.0", svg_verified)
+
+        cap_active = copy.deepcopy(passing)
+        cap_active["summary"]["by_tier"]["capability"]["pass^k"] = 0.5
+        self.assertEqual(pill(rs.render_svg(base, cap_active)), "REGRESSION PASS")
+
+        all_pass = copy.deepcopy(passing)
+        all_pass["summary"]["overall"]["pass@k"] = 0.94
+        self.assertEqual(pill(rs.render_svg(base, all_pass)), "ALL CHECKS PASS")
+
+        # N3: fix-sonar remains visible when the capability row is active; layout expands instead of truncating
+        base_fs = copy.deepcopy(base)
+        base_fs["summary"]["routing"]["by_split"]["fix-sonar"] = {"cases": 4, "exact_accuracy": 0.75}
+        svg_fs = rs.render_svg(base_fs, cap_active)
+        self.assertEqual(pill(svg_fs), "REGRESSION PASS")
+        self.assertIn("Routing · fix-sonar", svg_fs)
+        self.assertIn("Exec · Capability", svg_fs)
+        height_match = re.search(r'<svg[^>]*height="(\d+)"', svg_fs)
+        self.assertIsNotNone(height_match)
+        self.assertGreater(int(height_match.group(1)), 470)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
   "schema_version": 1,
   "generated_at": "2026-12-18T19:09:59Z",
   "git_sha": "769ae03",
+  "git_dirty": true,
   "datasets_sha256": "461931564c572deb",
   "provider": "openai-compat",
   "model": "deepseek-chat",
