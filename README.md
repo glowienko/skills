@@ -212,7 +212,7 @@ flowchart TD
 | **Exec A/B — No-Skill Baseline** ([JSON](evals/results/v0912-exec-ab-hermes-deepseek-flash.json)) | `deepseek-v4.1-flash-1214` (`hermes-cli`) | 15 cases × 3 (`45` trials) | `0.533` | `0.267` | — | **`+73.3 pts`** `pass^3` lift · **`-72.3%`** (`-149,756`) tok/acc |
 | **Tier 2 Live Sandbox** ([JSON](evals/results/v0912-sandbox-hermes-deepseek-flash.json)) | `deepseek-v4.1-flash-1214` (`hermes-cli`) | 10 real-repo cases (`k=1`) | **`1.000`** | **`1.000`** | — | `9/9` `jvm-implement` + `1/1` read-only `jvm-review` · `97,596` tok/acc (`79.2s`) |
 | **Public Repo Gate Sweep** | `jvm-invariant-gate` + `spring-props-gate` | 30 commits (3 Spring repos) | — | — | — | **`0` false BLOCKERs** (`spring-petclinic`, `-kotlin`, `spring-modulith`) |
-| **Offline Deterministic Gate** | `mock` + `./tests/run-all.sh` | 105 cases × 3 (`315` trials) | `1.000` | `1.000` | `1.00` / `1.00` | Zero network calls · 29 parallel verification sections · `42/42` eval tests |
+| **Offline Deterministic Gate** | `mock` + `./tests/run-all.sh` | 105 cases × 3 (`315` trials) | `1.000` | `1.000` | `1.00` / `1.00` | Zero network calls · 29 parallel verification sections · `46/46` eval tests |
 
 ```bash
 ./tests/run-all.sh                                                            # Full parallel offline verification suite

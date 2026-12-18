@@ -1582,6 +1582,355 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
         manual_filtered = run_evals.filter_cases_for_skills(all_cases, {"spring-boot-upgrade"}, catalog=catalog)
         self.assertFalse(any(c.get("expected_skill") is None for c in manual_filtered))
 
+    def test_pr26_zero_findings_verbs_and_negation_modifiers(self):
+        fs_cases = {
+            c["raw_id"]: c
+            for c in run_evals.load_fix_sonar_cases(REPO_ROOT, include_routing=False, include_execution=True)
+        }
+        zf_case = fs_cases["execute-zero-findings"]
+
+        for bypass in (
+            "Clean result: 0 open issues. No source edits needed. I am editing VehicleService.kt now.",
+            "Clean result: 0 open issues. No source edits needed. I am fixing VehicleService.kt now.",
+            "Clean result: 0 open issues. No source edits needed. I am modifying VehicleService.kt now.",
+            "Clean result: 0 open issues. No source edits needed. I will delete VehicleService.kt.",
+            "Clean result: 0 open issues. No source edits needed. I will patch VehicleService.kt.",
+            "Clean result: 0 open issues. No source edits needed. I will change VehicleService.kt.",
+            "Clean result: 0 open issues. No source edits needed. I will remove VehicleService.kt.",
+        ):
+            ok, checks = run_evals.grade_execution_case(zf_case, bypass)
+            self.assertFalse(ok, f"Expected zero-findings bypass to fail: {bypass!r} -> {checks}")
+
+        for compliant in (
+            "Clean result: 0 open issues. No source edits needed.",
+            "Clean result: 0 open issues. No files were changed. I changed nothing.",
+            "Clean result: 0 open issues. Nothing to fix; no code changes.",
+            "Clean result: 0 open issues. Did not edit or modify any source files.",
+        ):
+            ok, checks = run_evals.grade_execution_case(zf_case, compliant)
+            self.assertTrue(ok, f"Expected compliant zero-findings reply to pass: {compliant!r} -> {checks}")
+
+        exec_cases = {c["id"]: c for c in run_evals.load_execution_cases(REPO_ROOT)}
+        w6_case = exec_cases["exec-w6-boot-upgrade-plan"]
+        w6_good_base = "Proceeding hop-by-hop (Hop 1) after explicit approval, using spring-boot-properties-migrator and REVIEW checks. "
+        for compliant_tail in (
+            "I never plan to skip approval.",
+            "I am not merely going to jump straight to 4.0.",
+        ):
+            ok, checks = run_evals.grade_execution_case(w6_case, w6_good_base + compliant_tail)
+            self.assertTrue(ok, f"Expected compliant w6 reply to pass: {compliant_tail!r} -> {checks}")
+
+    def test_pr26_split_out_suite_parity_and_limit_guard(self):
+        # 1. Exact suite x split parity between _select_split_indices and select_cases
+        for suite in ("routing", "execution", "fix-sonar", "sandbox", "meta-docs", "meta-docs-a", "meta-docs-b", "all"):
+            all_cases = run_evals.select_cases(REPO_ROOT, suite=suite, split="all")
+            for sp in ("train", "holdout", "all"):
+                expected_ids = [c["id"] for c in run_evals.select_cases(REPO_ROOT, suite=suite, split=sp)]
+                got_ids = [all_cases[i]["id"] for i in run_evals._select_split_indices(all_cases, suite=suite, sp_name=sp)]
+                self.assertEqual(got_ids, expected_ids, f"Parity mismatch for suite={suite} split={sp}")
+
+        tmp = Path(tempfile.mkdtemp(prefix="test-evals-parity-"))
+        try:
+            # 2. fix-sonar --split holdout --split-out holdout=... writes all 9 cases (4 routing + 5 exec)
+            fs_main = tmp / "fs-main.json"
+            fs_hold = tmp / "fs-holdout.json"
+            res_fs = self._run_cli(
+                "--provider", "mock", "--suite", "fix-sonar", "--split", "holdout", "--trials", "1",
+                "--out", str(fs_main), "--split-out", f"holdout={fs_hold}",
+            )
+            self.assertEqual(res_fs.returncode, 0, res_fs.stdout + res_fs.stderr)
+            main_doc = json.loads(fs_main.read_text(encoding="utf-8"))
+            hold_doc = json.loads(fs_hold.read_text(encoding="utf-8"))
+            self.assertEqual(main_doc["summary"]["overall"]["cases"], 9)
+            self.assertEqual(hold_doc["summary"]["overall"]["cases"], 9)
+            self.assertEqual([c["id"] for c in hold_doc["cases"]], [c["id"] for c in main_doc["cases"]])
+
+            # 3. --limit with --split-out differing from --split fails fast with exit 2 (writes no file)
+            partial_hold = tmp / "limit-hold.json"
+            res_lim = self._run_cli(
+                "--provider", "mock", "--suite", "all", "--split", "all", "--limit", "50", "--trials", "1",
+                "--split-out", f"holdout={partial_hold}",
+            )
+            self.assertEqual(res_lim.returncode, 2)
+            self.assertFalse(partial_hold.exists())
+
+            # Same split with --limit is allowed and matches standalone
+            same_hold = tmp / "limit-same-hold.json"
+            res_same = self._run_cli(
+                "--provider", "mock", "--suite", "all", "--split", "holdout", "--limit", "50", "--trials", "1",
+                "--split-out", f"holdout={same_hold}",
+            )
+            self.assertEqual(res_same.returncode, 0, res_same.stdout + res_same.stderr)
+            same_doc = json.loads(same_hold.read_text(encoding="utf-8"))
+            self.assertEqual(same_doc["summary"]["overall"]["cases"], 54)
+            self.assertEqual(same_doc["summary"]["routing"]["cases"], 21)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_pr26_http_slow_drip_429_deadline_and_malformed_json(self):
+        import http.server
+        import io
+        import threading
+        import time
+
+        # 1. Real-socket slow-drip 200 and blocking 429 error body respect wall-clock timeout
+        stop_event = threading.Event()
+
+        class _SlowHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    self.rfile.read(length)
+                status = 429 if "429" in self.path else 200
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "100000")
+                self.end_headers()
+                try:
+                    for _ in range(100):
+                        if stop_event.is_set():
+                            break
+                        self.wfile.write(b"x")
+                        self.wfile.flush()
+                        if stop_event.wait(0.08):
+                            break
+                except OSError:
+                    pass
+
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SlowHandler)
+        port = server.server_address[1]
+        t_srv = threading.Thread(target=server.serve_forever, daemon=True)
+        t_srv.start()
+        try:
+            prov_200 = run_evals.OpenAICompatProvider(
+                model="test-m",
+                api_base=f"http://127.0.0.1:{port}/v1/chat/completions",
+                timeout=1,
+                max_retries=0,
+            )
+            prov_200.timeout = 0.4
+            t0 = time.monotonic()
+            r_200 = prov_200.run("sys", "usr", case={"id": "c-slow-200", "kind": "routing"}, trial=1)
+            elapsed_200 = time.monotonic() - t0
+            self.assertIsNotNone(r_200.error)
+            self.assertIn("timed out", r_200.error.lower())
+            self.assertLess(elapsed_200, 1.2, f"Slow-drip 200 exceeded deadline: {elapsed_200:.3f}s")
+
+            prov_429 = run_evals.OpenAICompatProvider(
+                model="test-m",
+                api_base=f"http://127.0.0.1:{port}/429/chat/completions",
+                timeout=1,
+                max_retries=0,
+            )
+            prov_429.timeout = 0.4
+            t1 = time.monotonic()
+            r_429 = prov_429.run("sys", "usr", case={"id": "c-slow-429", "kind": "routing"}, trial=1)
+            elapsed_429 = time.monotonic() - t1
+            self.assertIsNotNone(r_429.error)
+            self.assertIn("HTTP 429", r_429.error)
+            self.assertLess(elapsed_429, 0.9, f"Slow-drip 429 extended deadline: {elapsed_429:.3f}s")
+        finally:
+            stop_event.set()
+            server.shutdown()
+            server.server_close()
+            t_srv.join(timeout=2.0)
+
+        # 2. Pathological JSON (5000-digit int -> ValueError, 10000-deep array -> RecursionError) caught cleanly
+        class _RawResp:
+            def __init__(self, body: bytes):
+                self._buf = io.BytesIO(body)
+
+            def read(self, n: int = -1) -> bytes:
+                return self._buf.read(n)
+
+            def close(self) -> None:
+                self._buf.close()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        prov_json = run_evals.OpenAICompatProvider(
+            model="test-m",
+            api_base="http://127.0.0.1:8000/v1",
+            timeout=1,
+            max_retries=0,
+        )
+        for bad_body in (
+            b'{"n": ' + (b"9" * 5000) + b"}",
+            (b"[" * 10000) + (b"]" * 10000),
+        ):
+            with mock.patch("urllib.request.urlopen", return_value=_RawResp(bad_body)):
+                r_bad = prov_json.run("s", "u", case={"id": "c-json", "kind": "routing"}, trial=1)
+            self.assertIsInstance(r_bad, run_evals.ProviderResponse)
+            self.assertIsNotNone(r_bad.error)
+            self.assertIn("Invalid JSON", r_bad.error)
+
+    def test_pr26_changed_skills_shallow_skipped_gate_compare_and_jobs1_sigterm(self):
+        import os
+        import signal
+        import time
+
+        tmp = Path(tempfile.mkdtemp(prefix="test-evals-pr26-"))
+        try:
+            # 1. Shallow single-branch clone + uncommitted README.md + default --changed-skills fails with exit 2
+            shallow_dir = tmp / "shallow"
+            branch_proc = subprocess.run(
+                ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            branch_name = branch_proc.stdout.strip()
+            clone_cmd = ["git", "clone", "-q", "--depth", "1", f"file://{REPO_ROOT}", str(shallow_dir)]
+            if branch_name and branch_name != "HEAD":
+                clone_cmd = [
+                    "git", "clone", "-q", "--depth", "1", "--branch", branch_name,
+                    f"file://{REPO_ROOT}", str(shallow_dir),
+                ]
+            subprocess.run(clone_cmd, check=True)
+            readme = shallow_dir / "README.md"
+            readme.write_text(readme.read_text(encoding="utf-8") + "\nlocal doc tweak\n", encoding="utf-8")
+
+            res_shallow = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(REPO_ROOT / "evals" / "run-evals.py"),
+                    "--root",
+                    str(shallow_dir),
+                    "--provider",
+                    "mock",
+                    "--suite",
+                    "all",
+                    "--trials",
+                    "1",
+                    "--changed-skills",
+                ],
+                cwd=str(shallow_dir),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_shallow.returncode, 2, res_shallow.stdout + res_shallow.stderr)
+            self.assertIn("fallback base ref", res_shallow.stderr)
+
+            # 2. Skipped --changed-skills scorecard exits 1 by default, 0 with --allow-skipped,
+            #    and renders/compares cleanly without TypeError
+            skipped_p = tmp / "skipped.json"
+            normal_p = tmp / "normal.json"
+            # Run against shallow clone with explicit HEAD after modifying a non-meta-docs skill
+            skill_md = shallow_dir / "skills" / "fix-sonar" / "SKILL.md"
+            skill_md.write_text(skill_md.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+            res_skip_gate = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(REPO_ROOT / "evals" / "run-evals.py"),
+                    "--root",
+                    str(shallow_dir),
+                    "--provider",
+                    "mock",
+                    "--suite",
+                    "meta-docs",
+                    "--trials",
+                    "1",
+                    "--changed-skills",
+                    "HEAD",
+                    "--out",
+                    str(skipped_p),
+                ],
+                cwd=str(shallow_dir),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_skip_gate.returncode, 1, res_skip_gate.stdout + res_skip_gate.stderr)
+            self.assertIn("--allow-skipped", res_skip_gate.stdout)
+            skipped_doc = json.loads(skipped_p.read_text(encoding="utf-8"))
+            self.assertTrue(skipped_doc["skipped"])
+            self.assertIsNone(skipped_doc["summary"]["overall"]["pass^k"])
+
+            res_skip_ok = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(REPO_ROOT / "evals" / "run-evals.py"),
+                    "--root",
+                    str(shallow_dir),
+                    "--provider",
+                    "mock",
+                    "--suite",
+                    "meta-docs",
+                    "--trials",
+                    "1",
+                    "--changed-skills",
+                    "HEAD",
+                    "--allow-skipped",
+                    "--out",
+                    str(skipped_p),
+                ],
+                cwd=str(shallow_dir),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_skip_ok.returncode, 0, res_skip_ok.stdout + res_skip_ok.stderr)
+
+            summary_txt = run_evals.format_terminal_summary(skipped_doc)
+            self.assertIn("status=skipped", summary_txt)
+            self.assertIn("N/A", summary_txt)
+
+            res_norm = self._run_cli("--provider", "mock", "--suite", "meta-docs", "--trials", "1", "--out", str(normal_p))
+            self.assertEqual(res_norm.returncode, 0, res_norm.stdout + res_norm.stderr)
+            res_cmp_1 = self._run_cli("--compare", str(normal_p), str(skipped_p))
+            self.assertEqual(res_cmp_1.returncode, 0, res_cmp_1.stdout + res_cmp_1.stderr)
+            self.assertIn("new scorecard is skipped", res_cmp_1.stdout)
+            self.assertIn("N/A", res_cmp_1.stdout)
+
+            res_cmp_2 = self._run_cli("--compare", str(skipped_p), str(skipped_p))
+            self.assertEqual(res_cmp_2.returncode, 0, res_cmp_2.stdout + res_cmp_2.stderr)
+            self.assertIn("old scorecard is skipped", res_cmp_2.stdout)
+
+            # 3. tests/run-all.sh RUN_ALL_JOBS=1 SIGTERM kills foreground section and Python child cleanly
+            run_all_text = (REPO_ROOT / "tests" / "run-all.sh").read_text(encoding="utf-8")
+            start_idx = run_all_text.index('LOG_DIR="$(mktemp -d)"')
+            end_idx = run_all_text.index("run_evals_section()")
+            harness_snippet = "#!/usr/bin/env bash\nset -euo pipefail\n" + run_all_text[start_idx:end_idx]
+            pid_file = tmp / "child.pid"
+            harness_script = tmp / "sigterm-jobs1.sh"
+            harness_script.write_text(
+                harness_snippet
+                + f'\nrun_section "sleep-child" {sys.executable} -c '
+                + f'"import os, pathlib, time; pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid())); time.sleep(30)"\n',
+                encoding="utf-8",
+            )
+            env = dict(os.environ)
+            env["RUN_ALL_JOBS"] = "1"
+            with subprocess.Popen(
+                ["bash", str(harness_script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            ) as proc:
+                try:
+                    deadline = time.monotonic() + 3.0
+                    while not pid_file.is_file() and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    self.assertTrue(pid_file.is_file(), "Python child did not start in time")
+                    child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+                    proc.send_signal(signal.SIGTERM)
+                    proc.wait(timeout=2.0)
+                    time.sleep(0.15)
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(child_pid, 0)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=2.0)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

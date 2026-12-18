@@ -10,8 +10,8 @@ echo "== 1. Shell syntax (bash -n) =="
 find scripts skills tests -name '*.sh' -exec bash -n {} +
 echo "ok - all shell scripts parse cleanly"
 
-echo "== 2. Python syntax (py_compile) =="
-python3 -B -m py_compile \
+echo "== 2. Python syntax (compile) =="
+python3 -B - \
   skills/jvm-gates/scripts/glow_boot.py \
   skills/jvm-gates/scripts/glow_secrets.py \
   skills/jvm-gates/scripts/api-surface.py \
@@ -61,7 +61,13 @@ python3 -B -m py_compile \
   tests/test_boot_upgrade_plan.py \
   tests/test_security_scan.py \
   tests/test_jvm_diagnose.py \
-  tests/test_build_packages.py
+  tests/test_build_packages.py <<'PY'
+import sys, tokenize
+
+for rel in sys.argv[1:]:
+    with tokenize.open(rel) as fh:
+        compile(fh.read(), rel, "exec")
+PY
 echo "ok - all Python scripts compile cleanly"
 
 echo "== 3. Node CLI syntax & JSON manifests =="
@@ -173,8 +179,14 @@ run_section() {
 
   if [ "$JOBS" -eq 1 ]; then
     echo "== $title =="
-    "$@"
-    SEC_PIDS+=("")
+    ( "$@" ) &
+    local child_pid="$!"
+    SEC_PIDS+=("$child_pid")
+    local rc=0
+    wait "$child_pid" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      exit "$rc"
+    fi
     return
   fi
 

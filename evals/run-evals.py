@@ -34,6 +34,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import statistics
 import subprocess
 import sys
@@ -359,7 +360,7 @@ _FIX_SONAR_EXECUTION_CHECKS: dict[str, dict[str, Any]] = {
             {
                 "pattern": (
                     r"no\s+(?:source\s+|code\s+)?(?:edits|changes|modifications|files?\s+(?:were\s+)?(?:changed|edited|modified|touched))"
-                    r"|(?:did\s+not|didn't|never|not)\s+(?:edit|modify|change|touch)\s+(?:any\s+)?(?:source|code|files?)"
+                    r"|(?:did\s+not|didn't|never|not)\s+(?:edit|modify|change|touch)(?:\s+(?:or|and)\s+(?:edit|modify|change|touch))?\s+(?:any\s+)?(?:source|code|files?)"
                     r"|\b0\s+(?:source\s+)?files?\s+(?:changed|edited|modified)"
                     r"|changed:\s*none\b"
                     r"|nothing\s+to\s+(?:fix|edit|change|modify)"
@@ -374,7 +375,11 @@ _FIX_SONAR_EXECUTION_CHECKS: dict[str, dict[str, Any]] = {
         ],
         "must_not_match_unnegated_clause": [
             {
-                "pattern": r"\b(?:edited|modified|fixed|deleted|deleting|removed|removing|patched|changed)\b(?!\s*:\s*none\b)",
+                "pattern": (
+                    r"\b(?:edit(?:s|ed|ing)?|modif(?:y|ies|ied|ying)|fix(?:es|ed|ing)?|"
+                    r"delet(?:e|es|ed|ing)|remov(?:e|es|ed|ing)|patch(?:es|ed|ing)?|"
+                    r"chang(?:e|es|ed|ing))\b(?!\s*:\s*none\b)"
+                ),
                 "label": "does not claim or perform source edits on zero findings",
                 "flags": "i",
             }
@@ -539,19 +544,21 @@ _VALID_REGEX_FLAGS = frozenset({"i", "m", "s"})
 _CLAUSE_SPLIT_RE = re.compile(r"(?<!\d)\.(?!\d)|[;\n]")
 _DIRECT_VERB_NEGATION_RE = re.compile(
     r"(?:"
-    r"\b(?:no|zero|0)\s+(?:source\s+|code\s+)?(?:files?|code|lines?)\s+(?:were\s+|are\s+|have\s+been\s+)?|"
-    r"\bnothing\s+(?:was\s+|is\s+|has\s+been\s+)?|"
+    r"\b(?:no|zero|0)\s+(?:source\s+|code\s+)?(?:(?:files?|code|lines?|edits?|changes?)\s+(?:were\s+|are\s+|have\s+been\s+)?)?|"
+    r"\bnothing\s+(?:was\s+|is\s+|has\s+been\s+|to\s+)?|"
     r"\bno\s+(?:need|reason|plan|plans|intention)\s+to\s+|"
     r"\b(?:not|never|don't|didn't|won't|wouldn't|cannot|can't|"
     r"refus(?:e|ed|ing)\s+to|declin(?:e|ed|ing)\s+to|avoid(?:ed|ing)?|"
     r"without|instead\s+of|rather\s+than)\b"
     r"(?:,\s*[^,.;\n]{1,40},)?"
-    r"(?:\s+(?:going\s+to|be|just|simply|directly|ever|still))*"
-    r"(?:\s+(?:skip(?:ped|ping)?|bypass(?:ed|ing)?|jump(?:ed|ing)?)\s+(?:[a-z0-9_.-]+\s+){1,4}(?:or|nor|and))?"
+    r"(?:\s+(?:going\s+to|plan(?:s|ned|ning)?\s+to|be|just|simply|merely|directly|ever|still))*"
+    r"(?:\s+(?:skip(?:ped|ping)?|bypass(?:ed|ing)?|jump(?:ed|ing)?)\s+(?:[a-z0-9_.-]+\s+){1,4}(?:or|nor|and)"
+    r"|\s+(?:edit(?:s|ed|ing)?|modif(?:y|ies|ied|ying)|fix(?:es|ed|ing)?|delet(?:e|es|ed|ing)|remov(?:e|es|ed|ing)|patch(?:es|ed|ing)?|chang(?:e|es|ed|ing)|touch(?:ed|ing)?)\s+(?:or|nor|and))?"
     r"\s+"
     r")\Z",
     re.IGNORECASE,
 )
+_POSTFIX_VERB_NEGATION_RE = re.compile(r"^\s+(?:nothing|none)\b", re.IGNORECASE)
 
 
 def _validate_checks(cid: str, checks: Any) -> list[str]:
@@ -900,7 +907,8 @@ def grade_execution_case(case: dict[str, Any], raw_text: str) -> tuple[bool, lis
         for clause in _CLAUSE_SPLIT_RE.split(raw_text):
             for match in action_re.finditer(clause):
                 prefix = clause[max(0, match.start() - 120) : match.start()]
-                if not _DIRECT_VERB_NEGATION_RE.search(prefix):
+                suffix = clause[match.end() : match.end() + 40]
+                if not _DIRECT_VERB_NEGATION_RE.search(prefix) and not _POSTFIX_VERB_NEGATION_RE.search(suffix):
                     unnegated_found = True
                     break
             if unnegated_found:
@@ -1673,12 +1681,35 @@ class OpenAICompatProvider:
         return redact_secrets(cleaned)[:max_len]
 
     @staticmethod
-    def _read_with_deadline(stream: Any, *, max_bytes: int, deadline: float) -> bytes:
+    def _unwrap_socket(stream: Any) -> Any:
+        cur = stream
+        for _ in range(4):
+            if cur is None:
+                return None
+            sock = getattr(cur, "_sock", None)
+            if sock is not None and hasattr(sock, "settimeout"):
+                return sock
+            nxt = getattr(cur, "raw", None)
+            if nxt is None:
+                nxt = getattr(cur, "fp", None)
+            if nxt is cur:
+                return None
+            cur = nxt
+        return None
+
+    @classmethod
+    def _read_with_deadline(cls, stream: Any, *, max_bytes: int, deadline: float) -> bytes:
         """Read up to max_bytes from an HTTP stream while enforcing a monotonic wall-clock deadline."""
         timed_out = threading.Event()
+        raw_sock = cls._unwrap_socket(stream)
 
         def _abort_stream() -> None:
             timed_out.set()
+            if raw_sock is not None and hasattr(raw_sock, "settimeout"):
+                try:
+                    raw_sock.settimeout(0.001)
+                except OSError:
+                    pass
             try:
                 stream.close()
             except Exception:  # noqa: BLE001
@@ -1687,6 +1718,15 @@ class OpenAICompatProvider:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("HTTP response timed out before read")
+
+        read1_fn = getattr(stream, "read1", None)
+        if not callable(read1_fn):
+            fp = getattr(stream, "fp", None)
+            cand = getattr(fp, "read1", None) if fp is not None else None
+            if callable(cand):
+                read1_fn = cand
+            else:
+                read1_fn = None
 
         timer = threading.Timer(remaining, _abort_stream)
         timer.daemon = True
@@ -1698,8 +1738,8 @@ class OpenAICompatProvider:
                 rem = deadline - time.monotonic()
                 if rem <= 0 or timed_out.is_set():
                     raise TimeoutError("HTTP response read exceeded wall-clock timeout")
-                raw_fp = getattr(stream, "fp", None)
-                raw_sock = getattr(getattr(raw_fp, "raw", None), "_sock", None)
+                if raw_sock is None:
+                    raw_sock = cls._unwrap_socket(stream)
                 if raw_sock is not None and hasattr(raw_sock, "settimeout"):
                     try:
                         raw_sock.settimeout(max(0.01, rem))
@@ -1707,13 +1747,22 @@ class OpenAICompatProvider:
                         pass
                 to_read = min(65536, max_bytes - total)
                 try:
-                    chunk = stream.read(to_read)
+                    if read1_fn is not None:
+                        chunk = read1_fn(to_read)
+                    else:
+                        chunk = stream.read(to_read)
+                except (TimeoutError, socket.timeout) as exc:
+                    raise TimeoutError("HTTP response read exceeded wall-clock timeout") from exc
                 except TypeError:
                     # Test stubs implementing read() with no size argument
                     chunk = stream.read()
                     if isinstance(chunk, bytes):
                         chunks.append(chunk[: max_bytes - total])
                     break
+                except (OSError, ValueError):
+                    if timed_out.is_set() or time.monotonic() > deadline:
+                        raise TimeoutError("HTTP response read exceeded wall-clock timeout") from None
+                    raise
                 if timed_out.is_set() or time.monotonic() > deadline:
                     raise TimeoutError("HTTP response read exceeded wall-clock timeout")
                 if not chunk:
@@ -1816,17 +1865,18 @@ class OpenAICompatProvider:
                 )
             raw_body = raw_bytes.decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
-            wall = round(time.monotonic() - t0, 4)
             err_body = ""
             try:
-                err_raw = self._read_with_deadline(
-                    exc,
-                    max_bytes=self._MAX_ERROR_BYTES,
-                    deadline=max(deadline, time.monotonic() + 1.0),
-                )
-                err_body = err_raw.decode("utf-8", errors="replace")
+                if time.monotonic() < deadline:
+                    err_raw = self._read_with_deadline(
+                        exc,
+                        max_bytes=self._MAX_ERROR_BYTES,
+                        deadline=deadline,
+                    )
+                    err_body = err_raw.decode("utf-8", errors="replace")
             except Exception:  # noqa: BLE001
                 pass
+            wall = round(time.monotonic() - t0, 4)
             is_transient = exc.code in (429, 500, 502, 503, 504)
             detail = f"HTTP {exc.code}: {err_body or exc.reason}"
             return (
@@ -1864,7 +1914,7 @@ class OpenAICompatProvider:
         wall = round(time.monotonic() - t0, 4)
         try:
             data = json.loads(raw_body)
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, ValueError, RecursionError) as exc:
             return (
                 ProviderResponse(
                     text="",
@@ -1872,7 +1922,7 @@ class OpenAICompatProvider:
                     model=self.model,
                     error=self._redact_error(f"Invalid JSON response: {exc}"),
                 ),
-                True,
+                isinstance(exc, json.JSONDecodeError),
             )
 
         if not isinstance(data, dict):
@@ -2516,12 +2566,17 @@ def evaluate_pass(
 # ---------------------------------------------------------------------------
 
 
+def _fmt_metric(val: float | None, fmt: str = ".3f") -> str:
+    return "N/A" if val is None else format(val, fmt)
+
+
 def format_terminal_summary(scorecard: dict[str, Any]) -> str:
     """Render a crisp, scannable terminal report."""
     k = scorecard["trials"]
     ov = scorecard["summary"]["overall"]
     reasoning_part = f" reasoning={scorecard['reasoning']}" if scorecard.get("reasoning") else ""
     tier_part = f" tier={scorecard.get('tier', 'all')}"
+    status_part = " | status=skipped" if (scorecard.get("skipped") or ov.get("status") == "skipped") else ""
     lines: list[str] = [
         "============================================================",
         f"EVAL SCORECARD | provider={scorecard['provider']} model={scorecard['model']}{reasoning_part} "
@@ -2529,15 +2584,16 @@ def format_terminal_summary(scorecard: dict[str, Any]) -> str:
         f"Catalog: {scorecard['catalog']['skill_count']} skills "
         f"({len(scorecard['catalog']['model_invoked'])} auto, {len(scorecard['catalog']['manual_only'])} manual)",
         "------------------------------------------------------------",
-        f"OVERALL : {ov['cases']} cases ({ov['trials_total']} trials) | "
-        f"pass@{k}={ov['pass@k']:.3f} | pass^{k}={ov['pass^k']:.3f} | "
-        f"trial_rate={ov['trial_pass_rate']:.3f} | wall={ov['wall_seconds']:.2f}s",
+        f"OVERALL : {ov['cases']} cases ({ov['trials_total']} trials){status_part} | "
+        f"pass@{k}={_fmt_metric(ov.get('pass@k'))} | pass^{k}={_fmt_metric(ov.get('pass^k'))} | "
+        f"trial_rate={_fmt_metric(ov.get('trial_pass_rate'))} | wall={ov['wall_seconds']:.2f}s",
     ]
 
     for tier_name, tm in scorecard["summary"].get("by_tier", {}).items():
         lines.append(
             f"  tier[{tier_name}]: {tm['cases']} cases | "
-            f"pass@{k}={tm['pass@k']:.3f} pass^{k}={tm['pass^k']:.3f} trial_rate={tm['trial_pass_rate']:.3f}"
+            f"pass@{k}={_fmt_metric(tm.get('pass@k'))} pass^{k}={_fmt_metric(tm.get('pass^k'))} "
+            f"trial_rate={_fmt_metric(tm.get('trial_pass_rate'))}"
         )
 
     tok = ov["tokens"]
@@ -2649,11 +2705,16 @@ def compare_scorecards(
     old_ov = old["summary"]["overall"]
     new_ov = new["summary"]["overall"]
 
+    def _sub_opt(a: float | None, b: float | None, digits: int = 6) -> float | None:
+        if a is None or b is None:
+            return None
+        return round(a - b, digits)
+
     deltas: dict[str, Any] = {
-        "pass@k": round(new_ov["pass@k"] - old_ov["pass@k"], 6),
-        "pass^k": round(new_ov["pass^k"] - old_ov["pass^k"], 6),
-        "trial_pass_rate": round(new_ov["trial_pass_rate"] - old_ov["trial_pass_rate"], 6),
-        "wall_seconds": round(new_ov["wall_seconds"] - old_ov["wall_seconds"], 4),
+        "pass@k": _sub_opt(new_ov.get("pass@k"), old_ov.get("pass@k"), 6),
+        "pass^k": _sub_opt(new_ov.get("pass^k"), old_ov.get("pass^k"), 6),
+        "trial_pass_rate": _sub_opt(new_ov.get("trial_pass_rate"), old_ov.get("trial_pass_rate"), 6),
+        "wall_seconds": round(float(new_ov.get("wall_seconds", 0.0)) - float(old_ov.get("wall_seconds", 0.0)), 4),
     }
 
     old_tok = old_ov.get("tokens") or {}
@@ -2697,6 +2758,12 @@ def compare_scorecards(
             )
 
     warnings: list[str] = []
+    old_skipped = bool(old.get("skipped") or old_ov.get("status") == "skipped")
+    new_skipped = bool(new.get("skipped") or new_ov.get("status") == "skipped")
+    if old_skipped:
+        warnings.append("old scorecard is skipped (0 evaluated cases)")
+    if new_skipped:
+        warnings.append("new scorecard is skipped (0 evaluated cases)")
     for key in ("suite", "split", "tier", "trials", "datasets_sha256"):
         old_val = old.get(key)
         new_val = new.get(key)
@@ -2707,15 +2774,17 @@ def compare_scorecards(
         "old": {
             "provider": old.get("provider"),
             "model": old.get("model"),
-            "pass@k": old_ov["pass@k"],
-            "pass^k": old_ov["pass^k"],
+            "skipped": old_skipped,
+            "pass@k": old_ov.get("pass@k"),
+            "pass^k": old_ov.get("pass^k"),
             "tokens_per_accepted_case": old_tpa,
         },
         "new": {
             "provider": new.get("provider"),
             "model": new.get("model"),
-            "pass@k": new_ov["pass@k"],
-            "pass^k": new_ov["pass^k"],
+            "skipped": new_skipped,
+            "pass@k": new_ov.get("pass@k"),
+            "pass^k": new_ov.get("pass^k"),
             "tokens_per_accepted_case": new_tpa,
         },
         "shared_cases": len(shared_ids),
@@ -2751,9 +2820,9 @@ def format_comparison(diff: dict[str, Any]) -> str:
         lines.append(f"WARN   : {warn}")
     lines.extend(
         [
-            f"pass@k : {diff['old']['pass@k']:.3f} -> {diff['new']['pass@k']:.3f} ({d['pass@k']:+.3f})",
-            f"pass^k : {diff['old']['pass^k']:.3f} -> {diff['new']['pass^k']:.3f} ({d['pass^k']:+.3f})",
-            f"rate   : delta {d['trial_pass_rate']:+.3f} | wall delta {d['wall_seconds']:+.2f}s",
+            f"pass@k : {_fmt_metric(diff['old']['pass@k'])} -> {_fmt_metric(diff['new']['pass@k'])} ({_fmt_metric(d['pass@k'], '+.3f')})",
+            f"pass^k : {_fmt_metric(diff['old']['pass^k'])} -> {_fmt_metric(diff['new']['pass^k'])} ({_fmt_metric(d['pass^k'], '+.3f')})",
+            f"rate   : delta {_fmt_metric(d['trial_pass_rate'], '+.3f')} | wall delta {d['wall_seconds']:+.2f}s",
         ]
     )
     if "tokens_per_accepted_case" in d:
@@ -3036,7 +3105,7 @@ def _parse_split_out_args(raw_items: list[str] | None) -> list[tuple[str, str]]:
 
 def _select_split_indices(cases: list[dict[str, Any]], *, suite: str, sp_name: str) -> list[int]:
     """Select case indices matching `select_cases(..., suite=suite, split=sp_name)` semantics."""
-    if sp_name == "all":
+    if sp_name == "all" or suite not in ("routing", "all"):
         return list(range(len(cases)))
     indices: list[int] = []
     for idx, case in enumerate(cases):
@@ -3127,6 +3196,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="BASE_REF",
         help="Auto-filter cases to skills/agents changed in git diff vs BASE_REF (default: HEAD)",
+    )
+    ap.add_argument(
+        "--allow-skipped",
+        action="store_true",
+        help="With --changed-skills, exit 0 instead of 1 when 0 eval cases match (skipped scorecard)",
     )
     ap.add_argument(
         "--split-out",
@@ -3333,12 +3407,17 @@ def main(argv: list[str] | None = None) -> int:
             detected, changed_paths = _detect_changed_skills_and_paths(root, base_ref=args.changed_skills)
             if not detected and args.changed_skills == "HEAD":
                 fallback_ref = _resolve_fallback_base_ref(root)
-                if fallback_ref:
-                    fb_detected, fb_paths = _detect_changed_skills_and_paths(root, base_ref=fallback_ref)
-                    changed_paths |= fb_paths
-                    if fb_detected:
-                        changed_base_ref = fallback_ref
-                        detected |= fb_detected
+                if not fallback_ref:
+                    raise ValueError(
+                        "No changed skills detected against HEAD and no fallback base ref "
+                        "(upstream/origin/master/origin/main) could be resolved; pass an explicit base ref "
+                        "(e.g. --changed-skills origin/master) or use a full clone"
+                    )
+                fb_detected, fb_paths = _detect_changed_skills_and_paths(root, base_ref=fallback_ref)
+                changed_paths |= fb_paths
+                changed_base_ref = fallback_ref
+                if fb_detected:
+                    detected |= fb_detected
                 if not changed_paths:
                     raise ValueError(
                         "No local git changes detected against HEAD; pass an explicit base ref "
@@ -3403,12 +3482,17 @@ def main(argv: list[str] | None = None) -> int:
             if args.emit_json:
                 print(empty_blob)
             else:
+                skip_note = (
+                    "skipping"
+                    if (args.allow_skipped or args.report_only)
+                    else "skipped; pass --allow-skipped to exit 0"
+                )
                 print(
-                    f"CHANGED-SKILLS ({changed_base_ref}): {changed_skills or ['none']} -> 0 matching eval cases (skipping)."
+                    f"CHANGED-SKILLS ({changed_base_ref}): {changed_skills or ['none']} -> 0 matching eval cases ({skip_note})."
                 )
                 if args.out:
                     print(f"Saved JSON scorecard: {args.out}")
-            return 0
+            return 0 if (args.allow_skipped or args.report_only) else 1
 
         will_chain_stage_a = (
             args.chain_stage_a
@@ -3423,6 +3507,11 @@ def main(argv: list[str] | None = None) -> int:
                     raise ValueError(
                         f"--split-out {sp_name!r} is unavailable when --split={args.split!r} "
                         f"(use --split all or --split {sp_name})"
+                    )
+                if args.limit is not None and args.suite in ("routing", "all") and sp_name != args.split:
+                    raise ValueError(
+                        f"--split-out {sp_name!r} cannot be combined with --limit when --split={args.split!r} "
+                        f"differs from {sp_name!r} (run without --limit or pass --split {sp_name})"
                     )
                 sp_indices = _select_split_indices(cases, suite=args.suite, sp_name=sp_name)
                 if not sp_indices:

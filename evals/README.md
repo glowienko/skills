@@ -29,7 +29,7 @@ flowchart LR
 
 | Benchmark (`2026-12-18`, v0.9.12 · 20 skills) | Provider / Model | Scope | `pass@k` | `pass^k` | Routing `TPR` / `TNR` | Telemetry |
 |---|---|---|---:|---:|---:|---|
-| **Offline Gate** | `mock` | 105 cases × 3 (`315` trials) | `1.000` | `1.000` | `1.00` / `1.00` (`0` parse err) | `42/42` eval unit tests · zero network calls |
+| **Offline Gate** | `mock` | 105 cases × 3 (`315` trials) | `1.000` | `1.000` | `1.00` / `1.00` (`0` parse err) | `46/46` eval unit tests · zero network calls |
 | **Routing — Holdout** ([JSON](results/v0912-routing-holdout-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1214`, `--reasoning low`) | 21 cases × 3 (`63` trials) | **`1.000`** | **`1.000`** | **`1.00` / `1.00`** (`0` confusion) | `0` misroutes · `90.5%` cache hit · `55,922` tok/acc *(via `--split-out`)* |
 | **Routing — All Splits** ([JSON](results/v0912-routing-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1214`, `--reasoning low`) | 72 cases × 3 (`216` trials) | **`1.000`** | **`1.000`** | **`1.00` / `1.00`** (`0` over/under) | `100.0%` exact · `0` misroutes · `84.7%` cache hit · `55,874` tok/acc |
 | **Exec A/B — With Skills** ([JSON](results/v0912-exec-ab-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1214`, `--reasoning low`) | 15 exec cases × 3 (`45` trials) | **`1.000`** | **`1.000`** (`regression` `1.000`) | — | `100.0%` trials · `jvm-reviewer` `6/6` · `fix-sonar` `5/5` · `57,453` tok/acc |
@@ -74,7 +74,7 @@ python3 evals/run-evals.py \
   --out evals/results/diff.json
 ```
 
-Run `python3 evals/run-evals.py --help` for all CLI flags (`--provider openai-compat|hermes-cli|claude-cli`, `--api-base`, `--api-key-env`, `--changed-skills`, `--split-out`, `--no-cache-warmup`, `--tier capability`, `--include-transcripts`, `--report-only`, `--workers`, `--timeout`).
+Run `python3 evals/run-evals.py --help` for all CLI flags (`--provider openai-compat|hermes-cli|claude-cli`, `--api-base`, `--api-key-env`, `--changed-skills`, `--allow-skipped`, `--split-out`, `--no-cache-warmup`, `--tier capability`, `--include-transcripts`, `--report-only`, `--workers`, `--timeout`).
 
 ---
 
@@ -110,5 +110,5 @@ Run `python3 evals/run-evals.py --help` for all CLI flags (`--provider openai-co
 
 ## Further Reading
 
-- **[../tests/test_evals.py](../tests/test_evals.py)** — 41 offline regression tests covering metrics math, negation-aware graders, redaction idempotency, schema validation, `openai-compat` HTTP/cache-token/retry behavior, prefix-cache warm-up ordering, `--changed-skills`, `--split-out`, read-only review sandbox checks, retry deadlines, and frontmatter parity.
+- **[../tests/test_evals.py](../tests/test_evals.py)** — 46 offline regression tests covering metrics math, negation-aware graders, redaction idempotency, schema validation, `openai-compat` HTTP/cache-token/retry/deadline behavior, prefix-cache warm-up ordering, `--changed-skills`, `--split-out`, read-only review sandbox checks, retry deadlines, and frontmatter parity.
 - **[results/](results/)** — Committed JSON scorecards and the visual assessment graphic.
