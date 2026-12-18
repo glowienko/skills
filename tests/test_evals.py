@@ -1761,15 +1761,18 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
             timeout=1,
             max_retries=0,
         )
-        for bad_body in (
-            b'{"n": ' + (b"9" * 5000) + b"}",
-            (b"[" * 10000) + (b"]" * 10000),
+        for bad_body, expected_error in (
+            (
+                b'{"n": ' + (b"9" * 5000) + b"}",
+                "Invalid JSON" if sys.version_info >= (3, 11) else "Empty or invalid choices",
+            ),
+            ((b"[" * 10000) + (b"]" * 10000), "Invalid JSON"),
         ):
             with mock.patch("urllib.request.urlopen", return_value=_RawResp(bad_body)):
                 r_bad = prov_json.run("s", "u", case={"id": "c-json", "kind": "routing"}, trial=1)
             self.assertIsInstance(r_bad, run_evals.ProviderResponse)
             self.assertIsNotNone(r_bad.error)
-            self.assertIn("Invalid JSON", r_bad.error)
+            self.assertIn(expected_error, r_bad.error)
 
     def test_pr26_changed_skills_shallow_skipped_gate_compare_and_jobs1_sigterm(self):
         import os
