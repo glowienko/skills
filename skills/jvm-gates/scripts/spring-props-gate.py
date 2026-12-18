@@ -20,7 +20,10 @@ Checks (diff-scoped against REF unless --all):
   6. jpa-ddl-auto-unsafe           (BLOCKER) ddl-auto update/create/create-drop outside local/test config
   7. open-in-view-enabled          (BLOCKER) spring.jpa.open-in-view: true outside local/test config
   8. actuator-unsafe-exposure      (BLOCKER) actuator exposure include with `*` or sensitive endpoints
-  9. deprecated-warning-property   (WARNING) Property warning-deprecated in this Boot version
+  9. liveness-external-dependency  (BLOCKER) liveness health group includes external backing indicators
+ 10. resilience4j-aspect-order-inverted (BLOCKER) retryAspectOrder < circuitBreakerAspectOrder
+ 11. deprecated-warning-property   (WARNING) Property warning-deprecated in this Boot version
+ 12. open-in-view-omitted          (WARNING) Base application config sets spring.jpa.* without open-in-view: false
 
 Checks 6-8 need no configuration metadata and cover YAML inline values, YAML block sequences,
 and .properties lists. Files matching LOCAL_OR_DEV_CONFIG_RE (application-local/dev/test/it*.yml)
@@ -88,6 +91,11 @@ UNSAFE_DDL_AUTO_VALUES = {"update", "create", "create-drop"}
 DDL_AUTO_NORM_KEY = "spring.jpa.hibernate.ddl-auto"
 OPEN_IN_VIEW_NORM_KEY = "spring.jpa.open-in-view"
 EXPOSURE_INCLUDE_NORM_KEY = "management.endpoints.web.exposure.include"
+LIVENESS_INCLUDE_NORM_KEY = "management.endpoint.health.group.liveness.include"
+SAFE_LIVENESS_INDICATORS = {"livenessstate", "ping"}
+CB_ASPECT_ORDER_NORM_KEY = "resilience4j.circuitbreaker.circuitbreakeraspectorder"
+RETRY_ASPECT_ORDER_NORM_KEY = "resilience4j.retry.retryaspectorder"
+BASE_APPLICATION_FILE_RE = re.compile(r"^application\.(?:ya?ml|properties)$", re.IGNORECASE)
 SENSITIVE_ACTUATOR_ENDPOINTS = {
     "env",
     "heapdump",
@@ -975,6 +983,8 @@ def check_production_safety_props(
 
     skip_lines = local_lines or set()
     is_yaml = Path(rel_path).suffix.lower() in (".yml", ".yaml")
+    cb_aspect_order: tuple[int, int] | None = None
+    retry_aspect_order: tuple[int, int] | None = None
     for lineno, raw_key, raw_val in leaves:
         if lineno in skip_lines:
             continue
@@ -983,6 +993,16 @@ def check_production_safety_props(
             continue
         value = _strip_scalar_quotes(raw_val)
         low_val = value.lower()
+        if norm == normalize_key(CB_ASPECT_ORDER_NORM_KEY):
+            try:
+                cb_aspect_order = (lineno, int(value))
+            except ValueError:
+                pass
+        elif norm == normalize_key(RETRY_ASPECT_ORDER_NORM_KEY):
+            try:
+                retry_aspect_order = (lineno, int(value))
+            except ValueError:
+                pass
         if norm == normalize_key(DDL_AUTO_NORM_KEY):
             if low_val in UNSAFE_DDL_AUTO_VALUES:
                 findings.append(
@@ -1077,6 +1097,42 @@ def check_production_safety_props(
                         "(unauthenticated env/beans/heapdump/shutdown surface); remove it from deployed config",
                     )
                 )
+
+    liveness_key = normalize_key(LIVENESS_INCLUDE_NORM_KEY)
+    if is_yaml:
+        liveness_values = _yaml_key_values(text, LIVENESS_INCLUDE_NORM_KEY)
+    else:
+        liveness_values = [(lineno, val) for lineno, key, val in leaves if normalize_key(key) == liveness_key]
+
+    for lineno, raw_value in liveness_values:
+        if lineno in skip_lines or "${" in raw_value:
+            continue
+        for token in _parse_exposure_value(raw_value):
+            lowered = token.lower()
+            if lowered and lowered not in SAFE_LIVENESS_INDICATORS:
+                findings.append(
+                    (
+                        "liveness-external-dependency",
+                        lineno,
+                        f"{liveness_key}:{lowered}",
+                        f"`management.endpoint.health.group.liveness.include` contains `{token}`; "
+                        "keep liveness strictly internal (`livenessState`/`ping`) and move backing stores to readiness",
+                    )
+                )
+
+    if cb_aspect_order is not None and retry_aspect_order is not None:
+        cb_ln, cb_val = cb_aspect_order
+        retry_ln, retry_val = retry_aspect_order
+        if retry_val < cb_val:
+            findings.append(
+                (
+                    "resilience4j-aspect-order-inverted",
+                    min(cb_ln, retry_ln),
+                    "resilience4j.aspect-order",
+                    f"`retryAspectOrder: {retry_val}` < `circuitBreakerAspectOrder: {cb_val}` wraps `@Retry` outside "
+                    "`@CircuitBreaker` (counting each retry as a breaker failure); give CircuitBreaker the lower order",
+                )
+            )
 
     return findings
 
@@ -1208,6 +1264,20 @@ def scan_config_text(
             local_lines=local_lines,
         )
     )
+
+    if is_non_local_config(rel_path, local_profiles) and BASE_APPLICATION_FILE_RE.match(Path(rel_path).name):
+        non_local_norms = {normalize_key(raw_key): lineno for lineno, raw_key, _ in leaves if lineno not in local_lines}
+        jpa_lines = [ln for norm, ln in non_local_norms.items() if norm.startswith("spring.jpa.")]
+        if jpa_lines and normalize_key(OPEN_IN_VIEW_NORM_KEY) not in non_local_norms:
+            warnings.append(
+                (
+                    "open-in-view-omitted",
+                    min(jpa_lines),
+                    normalize_key(OPEN_IN_VIEW_NORM_KEY),
+                    "`spring.jpa.*` is configured without `spring.jpa.open-in-view: false`; "
+                    "Spring Boot enables Open EntityManager in View by default",
+                )
+            )
 
     return blockers, warnings
 

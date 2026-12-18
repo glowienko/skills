@@ -4,7 +4,7 @@ Loaded when touching `Dockerfile`, Helm/Kubernetes resource limits, thread pools
 
 ## Rules
 
-- **Container-aware JVM memory:** size heap via `-XX:MaxRAMPercentage=65.0`–`75.0` (leaving 25–35% of the container memory limit for metaspace, thread stacks, JIT code cache, and Netty/NIO direct buffers) rather than hardcoding `-Xmx` values that drift from Kubernetes limits.
+- **Container-aware JVM memory:** size heap via `-XX:MaxRAMPercentage=65.0`–`75.0` (leaving 25–35% of the container memory limit for metaspace, thread stacks, JIT code cache, and Netty/NIO direct buffers) rather than hardcoding `-Xmx` values that drift from Kubernetes limits (`security-scan.py --config` blocks `MaxRAMPercentage > 80` and warns on hardcoded `-Xmx`).
 - **HikariCP sized to DB capacity:** size `spring.datasource.hikari.maximum-pool-size` (default 10) to the database's connection budget divided by replica count — never scale the pool up to match virtual thread count. With virtual threads (`spring.threads.virtual.enabled=true`), let threads queue on the pool instead of moving contention into the database.
 - **Virtual threads & carrier pinning by Java version:** on Java 21–23, `synchronized` blocks around blocking I/O pin carrier threads — use `ReentrantLock` instead. From Java 24+ (JEP 491), `synchronized` no longer pins. Bound fan-out concurrency explicitly (`Semaphore` or Resilience4j `@Bulkhead`) because virtual threads are cheap while downstream services are not.
 - **Graceful shutdown:** configure `server.shutdown: graceful` with `spring.lifecycle.timeout-per-shutdown-phase` shorter than Kubernetes `terminationGracePeriodSeconds` (e.g., `25s` vs `35s`) so in-flight HTTP requests and Kafka consumers drain cleanly before `SIGKILL`.

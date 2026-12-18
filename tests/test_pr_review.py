@@ -187,6 +187,64 @@ class PrReviewTests(unittest.TestCase):
         r4 = self._run_cli("post", "42", str(f4), "--repo", "acme/demo", "--event", "COMMENT", "--dry-run")
         self.assertEqual(r4.returncode, 0, r4.stderr)
 
+    def test_gate_runs_invariant_and_spring_props_in_detached_pr_worktree(self):
+        remote = self.tmp / "remote.git"
+        work = self.tmp / "work"
+        subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+        subprocess.run(["git", "clone", "-q", str(remote), str(work)], check=True)
+        for cmd in (
+            ["git", "config", "user.email", "test@example.com"],
+            ["git", "config", "user.name", "Test"],
+            ["git", "checkout", "-q", "-b", "main"],
+        ):
+            subprocess.run(cmd, cwd=work, check=True)
+        (work / "README.md").write_text("# Demo\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=work, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=work, check=True)
+        subprocess.run(["git", "push", "-q", "-u", "origin", "main"], cwd=work, check=True)
+
+        # Create PR branch with a blocking-sleep violation, push to refs/pull/42/head, switch back to main
+        subprocess.run(["git", "checkout", "-q", "-b", "feat/pr42"], cwd=work, check=True)
+        kt = work / "src" / "test" / "kotlin" / "SlowTest.kt"
+        kt.parent.mkdir(parents=True)
+        kt.write_text(
+            "class SlowTest {\n    @Test fun slow() { Thread.sleep(500); assertEquals(1, 1) }\n}\n",
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "add", "."], cwd=work, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "add sleep"], cwd=work, check=True)
+        pr_head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, capture_output=True, text=True, check=True).stdout.strip()
+        subprocess.run(["git", "push", "-q", "origin", "HEAD:refs/pull/42/head"], cwd=work, check=True)
+        subprocess.run(["git", "checkout", "-q", "main"], cwd=work, check=True)
+
+        pr_bin = self.tmp / "pr-bin"
+        pr_bin.mkdir()
+        gh = pr_bin / "gh"
+        gh.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "print(json.dumps({\n"
+            f'    "number": 42, "headRefOid": "{pr_head}", "headRefName": "feat/pr42",\n'
+            '    "baseRefName": "main", "url": "https://github.com/acme/demo/pull/42"\n'
+            "}))\n",
+            encoding="utf-8",
+        )
+        gh.chmod(gh.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        env = dict(os.environ)
+        env["PATH"] = f"{pr_bin}:{env.get('PATH', '')}"
+        res = subprocess.run(
+            [sys.executable, str(PR_REVIEW), "gate", "42", "--repo", "acme/demo"],
+            cwd=work,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("== jvm-invariant ==", res.stdout)
+        self.assertIn("BLOCKER [blocking-sleep]", res.stdout)
+        self.assertIn("== spring-props ==", res.stdout)
+        self.assertIn("== api-surface ==", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

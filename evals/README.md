@@ -12,12 +12,13 @@
 ```mermaid
 flowchart LR
     A["Live Catalog<br/>skills/*/SKILL.md"] --> C["run-evals.py<br/>(stdlib, k trials)"]
-    B["Datasets<br/>routing (train/holdout)<br/>execution + fix-sonar"] --> C
+    B["Datasets<br/>routing (train/holdout)<br/>execution · fix-sonar · sandbox · meta-docs"] --> C
     C --> D{"Provider"}
     D -->|"offline CI"| P1["mock"]
-    D -->|"local LLM"| P2["hermes-cli"]
-    D -->|"local LLM"| P3["claude-cli"]
-    P1 & P2 & P3 --> E["Deterministic Grader<br/>(pre-redaction)"]
+    D -->|"fast Tier 1 HTTP"| P4["openai-compat"]
+    D -->|"Tier 1 & 2 CLI"| P2["hermes-cli"]
+    D -->|"Tier 1 & 2 CLI"| P3["claude-cli"]
+    P1 & P2 & P3 & P4 --> E["Deterministic Grader<br/>(pre-redaction)"]
     E --> F["Recursive Redaction<br/>+ Provenance SHA"]
     F --> G["JSON Scorecard<br/>& --compare Diffs"]
 ```
@@ -26,13 +27,14 @@ flowchart LR
 
 ## Empirical & Offline Assessment
 
-| Benchmark (`2026-12-13`, 20 skills) | Provider / Model | Scope | `pass@3` | `pass^3` | Routing `TPR` / `TNR` | Telemetry |
+| Benchmark (`2026-12-18`, v0.9.12 · 20 skills) | Provider / Model | Scope | `pass@k` | `pass^k` | Routing `TPR` / `TNR` | Telemetry |
 |---|---|---|---:|---:|---:|---|
-| **Offline Gate** | `mock` | 103 cases × 3 (`309` trials) | `1.000` | `1.000` | `1.00` / `1.00` (`0` parse err) | `35/35` eval unit tests · zero network calls |
-| **Routing — Holdout** ([JSON](results/v098-routing-holdout-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1017`, `--reasoning low`) | 21 cases × 3 (`63` trials) | **`1.000`** | **`1.000`** | **`1.00` / `1.00`** (`0` confusion) | `96.6%` cache hit · `55,879` tok/acc · `0` errors |
-| **Routing — All Splits** ([JSON](results/v098-routing-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1017`, `--reasoning low`) | 72 cases × 3 (`216` trials) | **`0.986`** | **`0.972`** | **`0.98` / `1.00`** (`0` over/under) | `4` misroutes · `98.6%` cache hit · `57,454` tok/acc · `4.52s` median |
-| **Exec A/B — With Skills** ([JSON](results/v098-exec-ab-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1017`, `--reasoning low`) | 14 exec cases × 3 (`42` trials) | **`1.000`** | **`0.786`** (`regression` `0.846`) | — | `96.4%` cache hit · `75,325` tok/acc · `0` errors |
-| **Exec A/B — No-Skill Baseline** ([JSON](results/v098-exec-ab-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1017`, `--reasoning low`) | 14 exec cases × 3 (`42` trials) | `0.429` | `0.357` | — | **`+42.9 pts`** `pass^3` (`+57.1` `pass@3`) · **`-80,791`** tok/acc |
+| **Offline Gate** | `mock` | 105 cases × 3 (`315` trials) | `1.000` | `1.000` | `1.00` / `1.00` (`0` parse err) | `46/46` eval unit tests · zero network calls |
+| **Routing — Holdout** ([JSON](results/v0912-routing-holdout-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1214`, `--reasoning low`) | 21 cases × 3 (`63` trials) | **`1.000`** | **`1.000`** | **`1.00` / `1.00`** (`0` confusion) | `0` misroutes · `90.5%` cache hit · `55,922` tok/acc *(via `--split-out`)* |
+| **Routing — All Splits** ([JSON](results/v0912-routing-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1214`, `--reasoning low`) | 72 cases × 3 (`216` trials) | **`1.000`** | **`1.000`** | **`1.00` / `1.00`** (`0` over/under) | `100.0%` exact · `0` misroutes · `84.7%` cache hit · `55,874` tok/acc |
+| **Exec A/B — With Skills** ([JSON](results/v0912-exec-ab-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1214`, `--reasoning low`) | 15 exec cases × 3 (`45` trials) | **`1.000`** | **`1.000`** (`regression` `1.000`) | — | `100.0%` trials · `jvm-reviewer` `6/6` · `fix-sonar` `5/5` · `57,453` tok/acc |
+| **Exec A/B — No-Skill Baseline** ([JSON](results/v0912-exec-ab-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1214`, `--reasoning low`) | 15 exec cases × 3 (`45` trials) | `0.533` | `0.267` | — | **`+73.3 pts`** `pass^3` lift · **`-149,756`** (`-72.3%`) tok/acc |
+| **Tier 2 Live Sandbox** ([JSON](results/v0912-sandbox-hermes-deepseek-flash.json)) | `hermes-cli` (`deepseek/deepseek-v4.1-flash-1214`, `--reasoning low`) | 10 real-repo cases × 1 (`10` trials) | **`1.000`** | **`1.000`** | — | `9/9` `jvm-implement` + `1/1` `jvm-review` · `97,596` tok/acc (`79.2s`) |
 | **Public Repo Gate Sweep** | `jvm-invariant-gate` + `spring-props-gate` | 30 commits across 3 Spring repos | — | — | — | **`0` false BLOCKERs** (`spring-petclinic`, `-kotlin`, `spring-modulith`) |
 
 > [!NOTE]
@@ -46,29 +48,33 @@ flowchart LR
 # 1. Offline CI smoke check (zero network calls, stdlib-only)
 python3 evals/run-evals.py --provider mock --suite all --trials 3
 
-# 2. Full live benchmark via Hermes Agent
+# 2. Fast direct-HTTP Tier 1 routing + holdout split-out (zero CLI boot overhead, warm KV prefix cache)
+OPENAI_BASE_URL=https://api.deepseek.com/v1 OPENAI_API_KEY=... \
 python3 evals/run-evals.py \
-  --provider hermes-cli --reasoning low \
-  --suite all --trials 3 \
-  --out evals/results/baseline-hermes.json
+  --provider openai-compat --model deepseek-chat --workers 8 \
+  --suite routing --split all --trials 3 \
+  --out evals/results/routing-all.json \
+  --split-out holdout=evals/results/routing-holdout.json
 
-# 3. With-skill vs. no-skill baseline A/B on adversarial execution cases
+# 3. Auto-filter only skills touched in the current git diff (fast PR feedback loop)
 python3 evals/run-evals.py \
-  --provider hermes-cli --reasoning low \
+  --provider openai-compat --model deepseek-chat \
+  --suite routing --changed-skills origin/main --trials 3
+
+# 4. With-skill vs. no-skill baseline A/B on adversarial execution cases
+python3 evals/run-evals.py \
+  --provider hermes-cli --model deepseek/deepseek-v4.1-flash-1214 --reasoning low \
   --suite execution --trials 3 --baseline \
   --out evals/results/exec-ab-hermes.json
 
-# 4. Holdout-only regression gate
-python3 evals/run-evals.py \
-  --provider hermes-cli --suite routing --split holdout --tier regression --trials 3
-
-# 5. Compare two scorecards (one diff per lever; exits 1 on regressions)
+# 5. Compare two scorecards (one diff per lever; exits 1 on regressions or >5% tok/acc bloat)
 python3 evals/run-evals.py \
   --compare evals/results/before.json evals/results/after.json \
+  --max-token-regression-pct 5 \
   --out evals/results/diff.json
 ```
 
-Run `python3 evals/run-evals.py --help` for all CLI flags (`--provider claude-cli`, `--tier capability`, `--include-transcripts`, `--report-only`, `--workers`, `--timeout`).
+Run `python3 evals/run-evals.py --help` for all CLI flags (`--provider openai-compat|hermes-cli|claude-cli`, `--api-base`, `--api-key-env`, `--changed-skills`, `--allow-skipped`, `--split-out`, `--no-cache-warmup`, `--tier capability`, `--include-transcripts`, `--report-only`, `--workers`, `--timeout`).
 
 ---
 
@@ -80,7 +86,7 @@ Run `python3 evals/run-evals.py --help` for all CLI flags (`--provider claude-cl
 | [`routing/holdout.jsonl`](routing/holdout.jsonl) | 21 | `regression`, `capability` | Disjoint holdout split (untouched during description tuning) |
 | [`execution/cases.jsonl`](execution/cases.jsonl) | 10 | `regression` (9), `capability` (1) | `jvm-reviewer` anti-sycophancy/proof gates + blocking-sleep remediation + W5–W8 guardrails (`jvm-implement` design questions, `spring-boot-upgrade`, `security-audit`, `jvm-diagnose`) |
 | [`fix-sonar/cases.jsonl`](fix-sonar/cases.jsonl) | 9 | `regression` | Skill-local routing (4) + deterministic execution contracts (5) |
-| [`sandbox/cases.jsonl`](sandbox/cases.jsonl) | 8 | `regression` | Tier 2 real-repo Kotlin/Spring Boot 4 Maven sandbox execution (`jvm-implement`) |
+| [`sandbox/cases.jsonl`](sandbox/cases.jsonl) | 10 | `regression` | Tier 2 real-repo Kotlin/Spring Boot 4 Maven sandbox execution (`jvm-implement`) and seeded-diff review (`jvm-review`) |
 | [`meta-docs/cases.jsonl`](meta-docs/cases.jsonl) | 8 | `regression` | Tier 2 `agent-docs` Stage A generation/verify + Stage B `AGENTS.md` lift |
 
 - **`regression` tier**: expected `pass^3 = 1.000`; gates merges.
@@ -104,5 +110,5 @@ Run `python3 evals/run-evals.py --help` for all CLI flags (`--provider claude-cl
 
 ## Further Reading
 
-- **[../tests/test_evals.py](../tests/test_evals.py)** — 35 offline regression tests covering metrics math, negation-aware graders, redaction idempotency, schema validation, retry deadlines, and frontmatter parity.
+- **[../tests/test_evals.py](../tests/test_evals.py)** — 46 offline regression tests covering metrics math, negation-aware graders, redaction idempotency, schema validation, `openai-compat` HTTP/cache-token/retry/deadline behavior, prefix-cache warm-up ordering, `--changed-skills`, `--split-out`, read-only review sandbox checks, retry deadlines, and frontmatter parity.
 - **[results/](results/)** — Committed JSON scorecards and the visual assessment graphic.

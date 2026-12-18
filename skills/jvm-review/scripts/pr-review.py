@@ -3,7 +3,7 @@
 pr-review.py: deterministic plumbing for jvm-review PR mode.
 
   pr-review.py context <PR> [--repo O/R]   head sha, merge-base, CI checks, files, commentable line ranges
-  pr-review.py gate    <PR> [--repo O/R]   static-gate.py on the PR head (temp worktree)
+  pr-review.py gate    <PR> [--repo O/R]   jvm-invariant, spring-props, static, and api-surface gates (temp worktree)
   pr-review.py post    <PR> FINDINGS.json --event COMMENT|REQUEST_CHANGES [--repo O/R] [--dry-run]
 
 FINDINGS.json: {"body": "summary", "comments": [{"path","line","side"?, "start_line"?, "body"}]}
@@ -133,8 +133,23 @@ def cmd_gate(args) -> int:
     base = fetch_pr(meta)
     wt = tempfile.mkdtemp(prefix="pr-review-")
     run("git", "worktree", "add", "--quiet", "--detach", wt, meta["headRefOid"])
+    gates = [
+        ("jvm-invariant", "jvm-invariant-gate.py"),
+        ("spring-props", "spring-props-gate.py"),
+        ("static", "static-gate.py"),
+        ("api-surface", "api-surface.py"),
+    ]
+    worst_rc = 0
     try:
-        return subprocess.run([sys.executable, os.path.join(SHARED, "static-gate.py"), "--base", base], cwd=wt).returncode
+        for label, script_name in gates:
+            script_path = os.path.join(SHARED, script_name)
+            if not os.path.isfile(script_path):
+                continue
+            print(f"== {label} ==", flush=True)
+            rc = subprocess.run([sys.executable, script_path, "--base", base], cwd=wt).returncode
+            if rc == 2 or (rc != 0 and worst_rc == 0):
+                worst_rc = rc
+        return worst_rc
     finally:
         run("git", "worktree", "remove", "--force", wt)
 

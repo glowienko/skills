@@ -4,6 +4,19 @@ All notable changes to `glowienko/skills` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.11] - 2026-12-18
+
+### Added
+- Tier 2 sandbox blocking-sleep evals: `sandbox-review-blocking-sleep` (read-only `jvm-review` on a seeded `Thread.sleep(500)` diff) and `sandbox-implement-blocking-sleep` (`jvm-implement` removing `Thread.sleep(500)` with bounded async waiting).
+- Eval harness support for `diff_files`, `review_only` (including deterministic read-only `HEAD`/worktree enforcement and read-only `--baseline` prompts), and `expect_jvm_invariant_blockers`.
+- Deterministic `jvm-invariant-gate.py` rules: `catch-swallows-cancellation`, `unsafe-deserialization`, `network-io-in-transaction` (BLOCKERs), static-imported `Thread.sleep` and `LockSupport.parkNanos`/`parkUntil` coverage under `blocking-sleep`, plus WARNINGs `jpa-implicit-eager`, `exception-message-in-handler`, `high-cardinality-metric-tag`, `non-static-testcontainer`, and `lock-unsafe-ddl`.
+- Deterministic `spring-props-gate.py` rules: `liveness-external-dependency` and `resilience4j-aspect-order-inverted` (BLOCKERs) plus `open-in-view-omitted` (WARNING); `security-scan.py --config` Dockerfile memory checks (`dockerfile-high-ram-pct` blocker, `dockerfile-hardcoded-xmx` warning).
+
+### Fixed
+- `hooks-src/gate_hook.py` (`pre-push`, also invoked by `pr-publish.sh`) now runs `jvm-invariant-gate.py` and `spring-props-gate.py` in addition to `test-proof.py` and `verify-drift.sh`.
+- `skills/jvm-review/scripts/pr-review.py gate` now runs `jvm-invariant-gate.py`, `spring-props-gate.py`, `static-gate.py`, and `api-surface.py` in its detached PR worktree; `fix-sonar` Step 4 runs `jvm-gates.sh` on JVM edits.
+- `evals/fixtures/gate-precision/README.md` no longer claims nonexistent `fp/`/`tp/` directories; the precision scenarios are generated programmatically by `tests/test_gate_precision.py`.
+
 ## [0.9.10] - 2026-12-17
 
 ### Added

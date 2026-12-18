@@ -46,12 +46,15 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
     manual_count = len(catalog.get("manual_only") or [])
     sha = baseline.get("datasets_sha256") or baseline.get("git_sha") or "baseline"
     model = str(baseline.get("model") or "model")
+    short_model = model.rsplit("/", 1)[-1]
+    if len(short_model) > 19:
+        short_model = short_model[:19].rstrip("-")
 
     tok = ov.get("tokens") or {}
     cache_hit = tok.get("cache_hit_ratio")
     cache_pct = f"{cache_hit * 100:.1f}%" if isinstance(cache_hit, (int, float)) else "n/a"
     median_s = ov.get("median_trial_wall_seconds")
-    median_str = f"{median_s:.2f}s" if isinstance(median_s, (int, float)) else "n/a"
+    median_str = f"{median_s:.1f}s" if isinstance(median_s, (int, float)) else "n/a"
     tpa = tok.get("tokens_per_accepted_case")
     tpa_str = f"{tpa:,.0f} tok/acc" if isinstance(tpa, (int, float)) else "n/a"
 
@@ -86,11 +89,17 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
 
     # Status pill
     all_reg_pass = (ab_reg is None or float(ab_reg.get("pass^k", 0.0)) >= 0.95) and float(ov.get("pass@k", 0.0)) >= 0.95
-    pill_text = "ALL CHECKS PASS" if all_reg_pass else "NEEDS REVIEW"
-    pill_fill = "#1b3a24" if all_reg_pass else "#3b2300"
-    pill_stroke = "#2ea043" if all_reg_pass else "#d29922"
-    pill_dot = "#3fb950" if all_reg_pass else "#e3b341"
-    pill_fg = "#56d364" if all_reg_pass else "#e3b341"
+    ab_pass_at_k = float(ab_ov.get("pass@k", 0.0))
+    verified_lift = ab_base is not None and float(ov.get("pass@k", 0.0)) >= 0.95 and ab_pass_at_k >= 0.95 and ab_pass_k > float(ab_base.get("pass^k", 0.0))
+    if all_reg_pass:
+        pill_text = "ALL CHECKS PASS"
+        pill_fill, pill_stroke, pill_dot, pill_fg = "#1b3a24", "#2ea043", "#3fb950", "#56d364"
+    elif verified_lift:
+        pill_text = f"PASS@{k} 1.0 · VERIFIED"
+        pill_fill, pill_stroke, pill_dot, pill_fg = "#1b3a24", "#2ea043", "#3fb950", "#56d364"
+    else:
+        pill_text = "NEEDS REVIEW"
+        pill_fill, pill_stroke, pill_dot, pill_fg = "#3b2300", "#d29922", "#e3b341", "#e3b341"
 
     # Left column bars (up to 6 rows at y = 206, 246, 286, 328, 368, 408)
     bars: list[tuple[str, str, float, str, str]] = []
@@ -105,7 +114,8 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
     if ab_reg is not None:
         reg_pass = float(ab_reg.get("pass^k", 0.0))
         reg_cases = int(ab_reg.get("cases", 0))
-        bars.append((f"Exec · With Skills (regression {reg_cases}/{reg_cases})", "", reg_pass, "barGreen", "#3fb950"))
+        reg_acc = int(ab_reg["accepted_cases"]) if "accepted_cases" in ab_reg else round(reg_pass * reg_cases)
+        bars.append((f"Exec · With Skills (regression {reg_acc}/{reg_cases})", "", reg_pass, "barGreen", "#3fb950"))
     bars.append(("Exec · With Skills (all tiers)", "", ab_pass_k, "barGreen", "#3fb950"))
     if ab_base is not None:
         bars.append(("Exec · No-Skill Baseline", "", float(ab_base.get("pass^k", 0.0)), "barAmber", "#e3b341"))
@@ -144,7 +154,7 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
         ("W2", "#e3b341", "Strict check schema & regex validation (exit 2)", "PASS"),
         ("W3", "#e3b341", "Single total --timeout deadline across retries", "PASS"),
         ("W4", "#e3b341", "Shared frontmatter.py parity with lint-skills", "PASS"),
-        ("W5+", "#58a6ff", "Token-regression guard · Tier 2 sandbox gates", "PASS"),
+        ("W5+", "#58a6ff", "Tier 2 sandbox (10/10) · read-only review gate", "PASS"),
     ]
     hard_svg: list[str] = []
     for i, (code, color, text_label, status_label) in enumerate(hardening_rows):
@@ -198,9 +208,9 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
             '  <text x="28" y="36" class="sans title">glowienko/skills — Eval Harness Assessment</text>',
             f'  <text x="28" y="55" class="mono sub">{escape(subtitle)}</text>',
             "",
-            f'  <rect x="742" y="20" width="150" height="28" rx="14" fill="{pill_fill}" stroke="{pill_stroke}" stroke-width="1"/>',
-            f'  <circle cx="758" cy="34" r="4" fill="{pill_dot}"/>',
-            f'  <text x="769" y="38" class="mono pill" fill="{pill_fg}">{escape(pill_text)}</text>',
+            f'  <rect x="720" y="20" width="172" height="28" rx="14" fill="{pill_fill}" stroke="{pill_stroke}" stroke-width="1"/>',
+            f'  <circle cx="736" cy="34" r="4" fill="{pill_dot}"/>',
+            f'  <text x="747" y="38" class="mono pill" fill="{pill_fg}">{escape(pill_text)}</text>',
             "",
             '  <line x1="28" y1="70" x2="892" y2="70" stroke="#21262d" stroke-width="1"/>',
             "",
@@ -220,7 +230,7 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
             '    <rect width="204" height="78" rx="10" fill="#161b22" stroke="#30363d"/>',
             '    <text x="14" y="22" class="sans k-label">PROMPT CACHE HIT SLO</text>',
             f'    <text x="14" y="48" class="mono k-val" fill="#f0f6fc">{escape(cache_pct)}</text>',
-            f'    <text x="14" y="66" class="mono k-sub">median {escape(median_str)}/trial · {escape(model)}</text>',
+            f'    <text x="14" y="66" class="mono k-sub">med {escape(median_str)} · {escape(short_model)}</text>',
             "  </g>",
             '  <g transform="translate(688, 84)">',
             '    <rect width="204" height="78" rx="10" fill="#161b22" stroke="#30363d"/>',

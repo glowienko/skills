@@ -2,7 +2,7 @@
   "name": "glow",
   "displayName": "Glow JVM Harness",
   "description": "Deterministic agent skills, fresh-context adversarial subagents, and static/test gates for Kotlin/Spring Boot, GitHub workflows, SonarQube, and Kubernetes/Argo CD.",
-  "version": "0.9.10",
+  "version": "0.9.12",
   "author": {
     "name": "Patryk Głowienko",
     "url": "https://glowienko.com"

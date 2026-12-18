@@ -688,6 +688,60 @@ class SpringPropsGateTests(unittest.TestCase):
         self.assertEqual(fail.returncode, 1, fail.stdout + fail.stderr)
         self.assertIn("[open-in-view-enabled]", fail.stdout)
 
+    def test_liveness_external_dependency_and_resilience4j_order_blockers_and_open_in_view_omitted_warning(self) -> None:
+        res_dir = self.repo / "src" / "main" / "resources"
+        res_dir.mkdir(parents=True)
+        app_yml = res_dir / "application.yml"
+        app_yml.write_text(
+            "spring:\n"
+            "  jpa:\n"
+            "    hibernate:\n"
+            "      ddl-auto: validate\n"
+            "management:\n"
+            "  endpoint:\n"
+            "    health:\n"
+            "      group:\n"
+            "        liveness:\n"
+            "          include: livenessState,db\n"
+            "resilience4j:\n"
+            "  circuitbreaker:\n"
+            "    circuitBreakerAspectOrder: 2\n"
+            "  retry:\n"
+            "    retryAspectOrder: 1\n",
+            encoding="utf-8",
+        )
+        fail = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(fail.returncode, 1, fail.stdout + fail.stderr)
+        self.assertIn("BLOCKER [liveness-external-dependency]", fail.stdout)
+        self.assertIn("BLOCKER [resilience4j-aspect-order-inverted]", fail.stdout)
+        self.assertIn("WARNING [open-in-view-omitted]", fail.stdout)
+
+        # Safe liveness (livenessState,ping), proper aspect order (CB 1 < Retry 2), explicit open-in-view: false -> PASS 0 warnings
+        app_yml.write_text(
+            "spring:\n"
+            "  jpa:\n"
+            "    open-in-view: false\n"
+            "    hibernate:\n"
+            "      ddl-auto: validate\n"
+            "management:\n"
+            "  endpoint:\n"
+            "    health:\n"
+            "      group:\n"
+            "        liveness:\n"
+            "          include: livenessState,ping\n"
+            "resilience4j:\n"
+            "  circuitbreaker:\n"
+            "    circuitBreakerAspectOrder: 1\n"
+            "  retry:\n"
+            "    retryAspectOrder: 2\n",
+            encoding="utf-8",
+        )
+        ok = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertNotIn("liveness-external-dependency", ok.stdout)
+        self.assertNotIn("resilience4j-aspect-order-inverted", ok.stdout)
+        self.assertNotIn("open-in-view-omitted", ok.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

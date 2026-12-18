@@ -944,6 +944,190 @@ class JvmInvariantGateTests(unittest.TestCase):
         self.assertEqual(res_bad.returncode, 1, res_bad.stdout + res_bad.stderr)
         self.assertIn("transactional-on-private", res_bad.stdout)
 
+    def test_blocking_sleep_catches_static_thread_sleep_and_lock_support(self) -> None:
+        self._write(
+            "src/test/java/com/acme/StaticSleepTest.java",
+            "import static java.lang.Thread.sleep;\n"
+            "import java.util.concurrent.locks.LockSupport;\n"
+            "class StaticSleepTest {\n"
+            "    void bad() throws Exception {\n"
+            "        sleep(100);\n"
+            "        LockSupport.parkNanos(1000L);\n"
+            "    }\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("BLOCKER [blocking-sleep]"), 2, res.stdout)
+
+        # Bare sleep() without static Thread.sleep import must NOT false-positive
+        self._write(
+            "src/test/java/com/acme/StaticSleepTest.java",
+            "class StaticSleepTest {\n"
+            "    void sleep(long ms) {}\n"
+            "    void ok() { sleep(100); }\n"
+            "}\n",
+        )
+        res_ok = self._run()
+        self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+
+    def test_catch_swallows_cancellation_in_suspend_fun(self) -> None:
+        self._write(
+            "src/main/kotlin/com/acme/Notifier.kt",
+            "class Notifier {\n"
+            "    suspend fun send(id: String) {\n"
+            "        try {\n"
+            "            deliver(id)\n"
+            "        } catch (e: Exception) {\n"
+            "            println(e)\n"
+            "        }\n"
+            "    }\n"
+            "    private suspend fun deliver(id: String) {}\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("BLOCKER [catch-swallows-cancellation]", res.stdout)
+
+        # Preceding catch (CancellationException) or inline rethrow is allowed
+        self._write(
+            "src/main/kotlin/com/acme/Notifier.kt",
+            "import kotlin.coroutines.cancellation.CancellationException\n"
+            "class Notifier {\n"
+            "    suspend fun sendSafeA(id: String) {\n"
+            "        try {\n"
+            "            deliver(id)\n"
+            "        } catch (ce: CancellationException) {\n"
+            "            throw ce\n"
+            "        } catch (e: Exception) {\n"
+            "            println(e)\n"
+            "        }\n"
+            "    }\n"
+            "    suspend fun sendSafeB(id: String) {\n"
+            "        try {\n"
+            "            deliver(id)\n"
+            "        } catch (t: Throwable) {\n"
+            "            if (t is CancellationException) throw t\n"
+            "            println(t)\n"
+            "        }\n"
+            "    }\n"
+            "    private suspend fun deliver(id: String) {}\n"
+            "}\n",
+        )
+        res_ok = self._run()
+        self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+
+    def test_unsafe_deserialization_blocks_object_input_stream_jackson_and_snakeyaml(self) -> None:
+        self._write(
+            "src/main/java/com/acme/Codec.java",
+            "import java.io.ObjectInputStream;\n"
+            "class Codec {\n"
+            "    Object a(java.io.InputStream in) throws Exception { return new ObjectInputStream(in).readObject(); }\n"
+            "    void b(ObjectMapper m) { m.enableDefaultTyping(); }\n"
+            "    Object c(String s) { return new Yaml().load(s); }\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("BLOCKER [unsafe-deserialization]"), 3, res.stdout)
+
+        self._write(
+            "src/main/java/com/acme/Codec.java",
+            "class Codec {\n"
+            "    Object safeYaml(String s) { return new Yaml(new SafeConstructor(new LoaderOptions())).load(s); }\n"
+            "}\n",
+        )
+        res_ok = self._run()
+        self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+
+    def test_network_io_in_transaction_blocks_direct_broker_and_http_calls(self) -> None:
+        self._write(
+            "src/main/kotlin/com/acme/OrderUseCase.kt",
+            "import org.springframework.transaction.annotation.Transactional\n"
+            "class OrderUseCase(private val kafkaTemplate: Any, private val restClient: Any) {\n"
+            "    @Transactional\n"
+            "    open fun place(id: String) {\n"
+            "        kafkaTemplate.send(\"orders\", id)\n"
+            "        restClient.post().uri(\"/notify\")\n"
+            "    }\n"
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("BLOCKER [network-io-in-transaction]"), 2, res.stdout)
+
+        # Outbox append inside @Transactional + relay outside @Transactional passes
+        self._write(
+            "src/main/kotlin/com/acme/OrderUseCase.kt",
+            "import org.springframework.transaction.annotation.Transactional\n"
+            "class OrderUseCase(private val outbox: Any, private val kafkaTemplate: Any) {\n"
+            "    @Transactional\n"
+            "    open fun place(id: String) { outbox.append(id) }\n"
+            "    fun relay(id: String) { kafkaTemplate.send(\"orders\", id) }\n"
+            "}\n",
+        )
+        res_ok = self._run()
+        self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+
+    def test_warning_rules_jpa_eager_exception_msg_metric_tags_testcontainers_and_ddl(self) -> None:
+        self._write(
+            "src/main/java/com/acme/OrderEntity.java",
+            "import jakarta.persistence.*;\n"
+            "@Entity class OrderEntity {\n"
+            "    @ManyToOne CustomerEntity customer;\n"
+            "    @OneToOne(fetch = FetchType.LAZY) InvoiceEntity invoice;\n"
+            "}\n",
+        )
+        self._write(
+            "src/main/java/com/acme/GlobalAdvice.java",
+            "@RestControllerAdvice class GlobalAdvice {\n"
+            "    @ExceptionHandler(Exception.class)\n"
+            "    ProblemDetail handle(Exception ex) { return ProblemDetail.forStatusAndDetail(500, ex.getMessage()); }\n"
+            "}\n",
+        )
+        self._write(
+            "src/main/java/com/acme/OrderMetrics.java",
+            "class OrderMetrics {\n"
+            "    void record(MeterRegistry meterRegistry, String id) {\n"
+            "        meterRegistry.counter(\"orders\", \"orderId\", id).increment();\n"
+            "    }\n"
+            "}\n",
+        )
+        self._write(
+            "src/test/java/com/acme/OrderIT.java",
+            "@Testcontainers class OrderIT {\n"
+            "    @Container PostgreSQLContainer<?> pg = new PostgreSQLContainer<>(\"postgres:16\");\n"
+            "}\n",
+        )
+        self._write(
+            "src/main/resources/db/migration/V2__add_idx.sql",
+            "CREATE INDEX idx_orders_status ON orders(status);\n"
+            "ALTER TABLE orders ALTER COLUMN status SET NOT NULL;\n",
+        )
+        res_all = self._run()
+        self.assertEqual(res_all.returncode, 0, res_all.stdout + res_all.stderr)
+        self.assertIn("WARNING [jpa-implicit-eager]", res_all.stdout)
+        self.assertIn("WARNING [exception-message-in-handler]", res_all.stdout)
+        self.assertIn("WARNING [high-cardinality-metric-tag]", res_all.stdout)
+        self.assertIn("WARNING [non-static-testcontainer]", res_all.stdout)
+        self.assertIn("WARNING [lock-unsafe-ddl]", res_all.stdout)
+
+        # Clean variants produce zero of those warnings
+        self._write(
+            "src/main/resources/db/migration/V3__safe.sql",
+            "CREATE TABLE fresh_tbl (id BIGINT PRIMARY KEY, code TEXT);\n"
+            "CREATE INDEX idx_fresh_code ON fresh_tbl(code);\n"
+            "CREATE INDEX CONCURRENTLY idx_orders_id ON orders(id);\n",
+        )
+        res_safe = subprocess.run(
+            [sys.executable, str(GATE), "--base", "HEAD", "--file", "src/main/resources/db/migration/V3__safe.sql"],
+            cwd=str(self.repo),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res_safe.returncode, 0, res_safe.stdout + res_safe.stderr)
+        self.assertNotIn("lock-unsafe-ddl", res_safe.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
