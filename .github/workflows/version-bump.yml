@@ -8,10 +8,18 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
 
+concurrency:
+  group: version-bump-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
   version-bump-check:
     name: version-bump-check
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Detect `no-version-bump` bypass label
         id: bypass
@@ -25,11 +33,12 @@ jobs:
             echo "bypass=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: steps.bypass.outputs.bypass != 'true'
         with:
           # Shallow clone; the base branch tip is fetched explicitly below.
           fetch-depth: 1
+          persist-credentials: false
 
       - name: version-bump-check
         if: steps.bypass.outputs.bypass != 'true'

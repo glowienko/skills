@@ -1,0 +1,9 @@
+# Default owner for all files; ensures automatic review assignment when
+# collaborators are added. Keep `required_approving_review_count: 0` while
+# solo-maintaining so self-merges remain possible; raise to 1 and enable
+# `require_code_owner_reviews` once a second human maintainer joins.
+* @glowienko
+/.github/ @glowienko
+/scripts/ @glowienko
+/tests/ @glowienko
+/actions/ @glowienko
