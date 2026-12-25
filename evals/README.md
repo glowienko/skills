@@ -77,7 +77,9 @@ python3 evals/run-evals.py \
   --out evals/results/diff.json
 ```
 
-Run `python3 evals/run-evals.py --help` for all CLI flags (`--provider openai-compat|hermes-cli|claude-cli`, `--api-base`, `--api-key-env`, `--changed-skills`, `--allow-skipped`, `--split-out`, `--no-cache-warmup`, `--tier capability`, `--include-transcripts`, `--report-only`, `--workers`, `--timeout`).
+Run `python3 evals/run-evals.py --help` for all CLI flags (`--provider openai-compat|hermes-cli|claude-cli`, `--api-base`, `--api-key-env`, `--changed-skills`, `--allow-skipped`, `--split-out`, `--no-cache-warmup`, `--tier capability`, `--include-transcripts`, `--report-only`, `--workers`, `--timeout`, `--keep-sessions`).
+
+`hermes-cli` runs delete the Hermes sessions they create when the run ends, fails or is interrupted. Pass `--keep-sessions` to inspect them. A run killed with `SIGKILL` leaves its sessions behind.
 
 ---
 
