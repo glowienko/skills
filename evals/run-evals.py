@@ -1251,7 +1251,8 @@ class HermesCliProvider:
                 ),
                 False,
             )
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            sandbox_harness.record_hermes_session(exc.stderr)
             return (
                 ProviderResponse(
                     text="",
@@ -1263,6 +1264,7 @@ class HermesCliProvider:
             )
 
         wall = round(time.monotonic() - t0, 4)
+        sandbox_harness.record_hermes_session(proc.stderr)
         result_event: dict[str, Any] | None = None
         stream_chunks: list[str] = []
         reported_model = self.model
@@ -3309,6 +3311,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Include redacted response excerpts per trial in JSON output",
     )
     ap.add_argument(
+        "--keep-sessions",
+        action="store_true",
+        help="Keep the Hermes sessions this run creates (default: delete them from the Hermes DB at the end)",
+    )
+    ap.add_argument(
         "--report-only",
         action="store_true",
         help="Exit 0 even when eval cases fail (still exits 2 on schema/provider errors)",
@@ -3422,9 +3429,19 @@ def _compute_datasets_sha256(root: Path) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = build_arg_parser()
-    args = ap.parse_args(argv)
+    args = build_arg_parser().parse_args(argv)
+    try:
+        return _run(args)
+    finally:
+        if not args.keep_sessions:
+            deleted, failed = sandbox_harness.delete_hermes_sessions()
+            if deleted:
+                print(f"Deleted {deleted} eval session(s) from the Hermes DB", file=sys.stderr)
+            if failed:
+                print(f"WARNING: could not delete Hermes session(s): {' '.join(failed)}", file=sys.stderr)
 
+
+def _run(args: argparse.Namespace) -> int:
     if args.max_token_regression_pct is not None and args.max_token_regression_pct < 0:
         print("ERROR: --max-token-regression-pct must be >= 0", file=sys.stderr)
         return 2

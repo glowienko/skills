@@ -4,6 +4,11 @@ All notable changes to `glowienko/skills` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.15] - 2026-12-25
+
+### Added
+- `evals/run-evals.py` deletes the Hermes sessions a `hermes-cli` run creates, including timed-out and interrupted ones, so evals no longer pile up in the Hermes DB. `--keep-sessions` opts out.
+
 ## [0.9.13] - 2026-12-18
 
 ### Added

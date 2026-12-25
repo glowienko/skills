@@ -12,6 +12,7 @@ wiki verify, optional Maven build + test-proof.py, and file/response assertions)
 from __future__ import annotations
 
 import atexit
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.util
 import json
@@ -1552,6 +1553,42 @@ def apply_mock_sandbox_patch(
 # ---------------------------------------------------------------------------
 
 
+_HERMES_SESSION_RE = re.compile(r"^Session: ([\w-]+)\s*$", re.MULTILINE)
+_hermes_session_ids: set[str] = set()
+_hermes_session_lock = threading.Lock()
+
+
+def record_hermes_session(stderr: str | bytes | None) -> None:
+    """Remember the session a hermes run opened. Killed runs print the ID too, before any result event."""
+    text = stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else (stderr or "")
+    with _hermes_session_lock:
+        _hermes_session_ids.update(_HERMES_SESSION_RE.findall(text))
+
+
+def delete_hermes_sessions(*, workers: int = 4) -> tuple[int, list[str]]:
+    """Delete every recorded session. Returns (deleted count, IDs that are still in the Hermes DB).
+
+    Deletes by ID because `hermes sessions prune` skips sessions that never ended, which one-shots are.
+    """
+    with _hermes_session_lock:
+        ids = sorted(_hermes_session_ids)
+        _hermes_session_ids.clear()
+
+    def delete(session_id: str) -> bool:
+        try:
+            proc = subprocess.run(
+                ["hermes", "sessions", "delete", session_id, "--yes"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return proc.returncode == 0
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        failed = [sid for sid, ok in zip(ids, pool.map(delete, ids)) if not ok]
+    return len(ids) - len(failed), failed
+
+
 def _run_sandbox_cli(
     cmd: list[str], *, cwd: Path, stdin_text: str, timeout: int, cli_name: str
 ) -> tuple[subprocess.CompletedProcess[str] | None, float, dict[str, Any] | None]:
@@ -1560,10 +1597,15 @@ def _run_sandbox_cli(
         proc = subprocess.run(
             cmd, cwd=str(cwd), env=_working_git_env(), input=stdin_text, capture_output=True, text=True, timeout=timeout
         )
-        return proc, round(time.monotonic() - t0, 4), None
+        wall = round(time.monotonic() - t0, 4)
+        if cli_name == "hermes":
+            record_hermes_session(proc.stderr)
+        return proc, wall, None
     except FileNotFoundError:
         return None, round(time.monotonic() - t0, 4), {"text": "", "wall_seconds": round(time.monotonic() - t0, 4), "error": f"{cli_name} CLI not found on PATH"}
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        if cli_name == "hermes":
+            record_hermes_session(exc.stderr)
         return None, round(time.monotonic() - t0, 4), {"text": "", "wall_seconds": round(time.monotonic() - t0, 4), "error": f"{cli_name} sandbox timed out after {timeout}s"}
 
 

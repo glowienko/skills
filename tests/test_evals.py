@@ -498,6 +498,41 @@ class CliEndToEndTests(unittest.TestCase):
         self.assertIsNone(resp.error)
         self.assertIn("fix-sonar", resp.text)
 
+    def test_hermes_sessions_are_recorded_and_deleted_after_the_run(self):
+        harness = run_evals.sandbox_harness
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(list(cmd))
+            if cmd[:3] == ["hermes", "sessions", "delete"]:
+                return subprocess.CompletedProcess(cmd, 1 if cmd[3] == "local-stuck" else 0, "", "")
+            if len(calls) == 1:
+                raise subprocess.TimeoutExpired(cmd, 1, stderr=b"Session: local-killed\n")
+            return subprocess.CompletedProcess(cmd, 0, '{"type": "result", "exit_code": 0, "text": "ok"}', "Session: local-done\n")
+
+        def fake_eval(_args):
+            provider = run_evals.HermesCliProvider(max_retries=0)
+            for trial in (1, 2):
+                provider.run("s", "u", case={"id": "x", "kind": "routing"}, trial=trial)
+            harness.record_hermes_session("Session: local-stuck\n")
+            raise KeyboardInterrupt
+
+        with mock.patch("subprocess.run", side_effect=fake_run), mock.patch.object(run_evals, "_run", fake_eval):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(KeyboardInterrupt):
+                run_evals.main([])
+        deleted = {c[3] for c in calls if c[:3] == ["hermes", "sessions", "delete"]}
+        self.assertEqual(deleted, {"local-killed", "local-done", "local-stuck"})
+        self.assertIn("Deleted 2 eval session(s)", err.getvalue())
+        self.assertIn("could not delete Hermes session(s): local-stuck", err.getvalue())
+
+    def test_keep_sessions_flag_skips_the_cleanup(self):
+        with mock.patch.object(run_evals, "_run", return_value=0), mock.patch.object(
+            run_evals.sandbox_harness, "delete_hermes_sessions"
+        ) as cleanup:
+            self.assertEqual(run_evals.main(["--keep-sessions"]), 0)
+        cleanup.assert_not_called()
+
     def test_tier_filter_and_compare_scorecards_detect_regression(self):
         tmp = Path(tempfile.mkdtemp(prefix="test-evals-cmp-"))
         try:
