@@ -13,7 +13,7 @@ Single fresh-context adversarial review pass on an implementation plan or ADR be
 ## Steps
 
 1. **Locate plan & spec.** Resolve the plan from `$ARGUMENTS`, else the newest `docs/adr/` matching the branch, else `.scratch/` or `plans/`, else ask; confirm the file is non-empty. Locate the spec from issue references in the plan (`#123`) or `docs/`/`specs/`/`.scratch/`, else record `none`. Done when both paths (or `none`) are recorded.
-2. **Adversarial review (single pass).** Verify every claim, contract, migration, concurrency boundary, and testing oracle against the actual repository via read-only `plan-refiner` analysis. Present `GAPS`, `RISKS`, `SUGGESTIONS`, targeted edits, and `Verdict` verbatim. Done when the verdict and every finding are presented.
+2. **Adversarial review (single bounded pass).** Run one read-only `plan-refiner` pass (≤ 6–8 exploration turns, search-first, targeted line ranges) focused on concrete contract, migration, concurrency, and testing-oracle gaps in the actual repository. Pass only the plan path, spec path (or `none`), and any key focus areas so the subagent stays tight. Present `GAPS`, `RISKS`, `SUGGESTIONS`, `Not checked` (if any), targeted edits, and `Verdict` verbatim. Done when the verdict and every finding are presented.
 3. **Route by verdict.**
    - `APPROVED`: ready for `/glow:jvm-implement`.
    - `APPROVED WITH NOTES`: append notes under `Open questions`; ready for implementation.

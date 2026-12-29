@@ -4,6 +4,11 @@ All notable changes to `glowienko/skills` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.15] - 2026-12-29
+
+### Changed
+- **Bounded `plan-refiner` & `refine-plan` latency budget:** added explicit exploration turn caps (≤ 6 target, 8 hard stop), search-first / targeted line-range reading discipline, fast read-only tool preference over exploratory shell scripts, concise finding caps, and a `Not checked` section to `agents-src/plan-refiner.md` and `skills/refine-plan/SKILL.md` (rebuilt across Claude, Copilot, and Antigravity packages) to prevent unbounded multi-minute context bloat.
+
 ## [0.9.13] - 2026-12-18
 
 ### Added
