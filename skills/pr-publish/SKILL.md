@@ -21,7 +21,7 @@ allowed-tools: Bash("${CLAUDE_SKILL_DIR}/scripts/*" *)
 4. **Publish:** run the same command without `--dry-run`. Pass `--ready` when the user asked for a review-ready PR rather than a draft. Done when the last line is the PR URL; report that URL.
 5. **Watch CI (when asked to verify/make CI green):** run `scripts/pr-ci-watch.sh <pr-url>` **in the background** and act when it exits: it waits up to `--timeout` (default 1800 s), exceeding foreground shell timeouts. Pass `--caffeinate` only if the user explicitly asked to keep macOS awake.
    - Exit `0` (`CI: PASS`): report the verbatim `CI: PASS` line and PR URL.
-   - Exit `1` (`CI: FAIL`): inspect verbatim `CI FAILED:` lines. Route Sonar failures (`SONAR FAILED:`) to `fix-sonar`; for other failures, fetch logs (`gh run view <run-id> --log-failed`), fix, commit, re-run `scripts/pr-publish.sh`, and re-run `scripts/pr-ci-watch.sh` until exit `0`.
+   - Exit `1` (`CI: FAIL`): inspect verbatim `CI FAILED:` lines. Route Sonar failures (`SONAR FAILED:`) to `fix-sonar`; for other failures, fetch logs (`gh run view <run-id> --log-failed`), fix, commit, re-run `scripts/pr-publish.sh`, and re-run `scripts/pr-ci-watch.sh`. Allow at most 2 fix-and-watch cycles; if CI is still failing after the second, stop and report the unresolved failures verbatim.
    - Exit `2` (`CI: TIMEOUT` / `CI: NO CHECKS` / API error): report verbatim; treat as non-green.
 
 ## Pitfalls

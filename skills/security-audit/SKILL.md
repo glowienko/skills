@@ -18,14 +18,14 @@ Strictly **read-only** security audit for Java, Kotlin, and Spring Boot services
    - Status lines: `SECURITY: deps|secrets|config|history PASS|FAIL|SKIP (...)`. Exit `0` pass/skip, `1` findings, `2` error.
    - If `SECURITY: deps` skips, report the missing scanner (`trivy`/`osv-scanner`) as a WARNING and continue.
    Done when all four modules have reported.
-3. **Code & container review.** Inspect production code and Dockerfiles for:
+3. **Code & container review (bounded).** Search first (host search tool or `rg`) for each risk pattern and read only matching hunks, skipping generated code and build output; cap manual reads at ~25 files and list any surface you did not inspect under `Not checked`. Inspect production code and Dockerfiles for:
    - **Authorization:** deny-by-default filter chain, explicit rule per endpoint, 401/403 tests, OAuth2 issuer/audience checks.
    - **Injection:** string-concatenated SQL, JPQL, SpEL, or shell commands (`ProcessBuilder` / `Runtime.exec`).
    - **Deserialization:** `ObjectInputStream`, open Jackson `enableDefaultTyping`/`activateDefaultTyping`, or unsafe `Yaml().load` (diff-enforced by `jvm-invariant-gate.py` `unsafe-deserialization`).
    - **SSRF:** user-controlled URLs/hosts in `RestClient`, `WebClient`, `RestTemplate`, or `HttpClient` without an allowlist.
    - **PII/token leaks:** request bodies, Authorization headers, credentials, or PII in logs/exceptions.
    - **Containers:** non-root `USER`, minimal base image, no secrets in `ENV`/`ARG`.
-   Done when every high-risk surface is inspected.
+   Done when every high-risk surface is inspected or listed under `Not checked`.
 4. **Cluster exposure (when applicable).** If Helm/k8s/Cilium manifests exist or live exposure is requested, read `../k8s-kubectl/SKILL.md` for read-only Ingress, Cilium, and Spring Security exposure checks. Done when captured or marked `N/A`.
 5. **Emit read-only report.** Keep the repo untouched, redact all secret values (never repeat any literal secret from scan output or prompts), and route dependency CVEs to `/glow:upgrade-dependencies security` and code/config fixes to `/glow:jvm-implement`. Done when every finding has severity, `file:line`, and remediation.
 
@@ -42,6 +42,9 @@ Strictly **read-only** security audit for Java, Kotlin, and Spring Boot services
 
 ## Exposure review
 <k8s-kubectl summary or N/A>
+
+## Not checked
+<surfaces skipped under the read cap, or omit>
 
 ## Recommended next actions (read-only audit — no files modified)
 - Dependency CVEs: `/glow:upgrade-dependencies security`

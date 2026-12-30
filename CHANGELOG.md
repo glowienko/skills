@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 - **Bounded `plan-refiner` & `refine-plan` pass:** the agent prompt now carries a hard budget (≤ 6 exploration turns, ≤ 20 read calls and ≤ 1,200 lines read), harness-neutral search-then-read writing, assumption checks limited to one search each with unlocated items under `Not checked`, one-line findings with targeted edits (GAPS ≤ 8, RISKS ≤ 5, SUGGESTIONS ≤ 3), and `refine-plan` applies every `GAP` edit to the plan by default (`NEEDS REVISION`) instead of leaving edits optional. `jvm-implement` and the README match the routing (rebuilt across Claude, Copilot, and Antigravity packages).
+- **Same bounded-pass contract on the other long-running paths:** `jvm-reviewer` (plus the `jvm-review` / `jvm-implement` dispatch text) gets the same hard budget, diff-scope rule, Context7-on-hinge wording, and `Not checked` section; `security-audit` searches before reading (cap ~25 files); `agent-docs` caps full ADR reads at the 5 newest relevant; `pr-publish` caps CI fix-and-watch cycles at 2; `story-workflow` caps the Argo sync wait at ~10 minutes; `formal-verify`'s `tlc-to-mermaid.py` kills TLC after `--timeout` (default 300 s, exit `2`) so a large model cannot hang the run.
 
 ## [0.9.14] - 2026-12-19
 

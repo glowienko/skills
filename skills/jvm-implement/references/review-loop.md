@@ -5,8 +5,8 @@ Read-only, local verification via `jvm-reviewer` before hand-off. Leave PR posti
 ## Round 1
 
 1. Commit all working-tree edits so `HEAD` is clean, then refresh `../jvm-gates/scripts/jvm-gates.sh --base $FIXED_POINT` so `test-proof.py`'s `sha:` matches `HEAD`.
-2. Dispatch a **fresh, read-only** `jvm-reviewer` subagent (never forked) with:
-   - `FIXED_POINT..HEAD` (inline diff when ≤ 300 lines),
+2. Dispatch a **fresh, read-only** `jvm-reviewer` subagent (never forked) for one bounded pass with:
+   - `FIXED_POINT..HEAD` (inline diff when ≤ 300 lines; above that, the changed-file list),
    - the spec / plan and out-of-scope list,
    - `rules-loaded`, `STACK_HINTS`, `context7` status, `docs-verified` list, and `api-surface.py --base $FIXED_POINT` output,
    - verbatim Step 4 `jvm-gates.sh` outputs.
