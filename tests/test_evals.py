@@ -1959,7 +1959,7 @@ class SandboxAndSplitOutTests(unittest.TestCase):
         for bad_body, expected_error in (
             (
                 b'{"n": ' + (b"9" * 5000) + b"}",
-                "Invalid JSON" if sys.version_info >= (3, 11) else "Empty or invalid choices",
+                "Invalid JSON" if hasattr(sys, "get_int_max_str_digits") else "Empty or invalid choices",
             ),
             ((b"[" * 10000) + (b"]" * 10000), "Invalid JSON"),
         ):
