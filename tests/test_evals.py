@@ -581,6 +581,23 @@ class CliEndToEndTests(unittest.TestCase):
         self.assertIs(signal.getsignal(signal.SIGTERM), before)
         cleanup.assert_called_once()
 
+    def test_sandbox_hermes_cli_records_sessions_and_claude_cli_does_not(self):
+        harness = run_evals.sandbox_harness
+        harness._hermes_session_ids.clear()
+        try:
+            done = subprocess.CompletedProcess(["hermes"], 0, "", "Session: local-sandbox\n")
+            timed_out = subprocess.TimeoutExpired(["hermes"], 5, stderr=b"Session: local-sandbox-killed\n")
+            with mock.patch("subprocess.run", side_effect=[done, timed_out]):
+                harness._run_sandbox_cli(["hermes"], cwd=Path("."), stdin_text="", timeout=5, cli_name="hermes")
+                harness._run_sandbox_cli(["hermes"], cwd=Path("."), stdin_text="", timeout=5, cli_name="hermes")
+            self.assertEqual(harness._hermes_session_ids, {"local-sandbox", "local-sandbox-killed"})
+            claude = subprocess.CompletedProcess(["claude"], 0, "", "Session: local-claude\n")
+            with mock.patch("subprocess.run", return_value=claude):
+                harness._run_sandbox_cli(["claude"], cwd=Path("."), stdin_text="", timeout=5, cli_name="claude")
+            self.assertEqual(harness._hermes_session_ids, {"local-sandbox", "local-sandbox-killed"})
+        finally:
+            harness._hermes_session_ids.clear()
+
     def test_tier_filter_and_compare_scorecards_detect_regression(self):
         tmp = Path(tempfile.mkdtemp(prefix="test-evals-cmp-"))
         try:
@@ -1369,6 +1386,36 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
 class SandboxAndSplitOutTests(unittest.TestCase):
     """Offline tests for --changed-skills, --split-out, PR #26 hardening, and v0.9.13 capability cases."""
 
+    def test_sandbox_copy_retries_a_transient_filesystem_error(self):
+        harness = run_evals.sandbox_harness
+        real_copytree = shutil.copytree
+        calls: list[int] = []
+
+        def flaky(src, dst, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                # What CI hit once: a file under the base template not readable mid-copy.
+                raise shutil.Error([(str(src), str(dst), OSError("No such file or directory"))])
+            return real_copytree(src, dst, **kwargs)
+
+        tmp = Path(tempfile.mkdtemp(prefix="test-copytree-"))
+        try:
+            src = tmp / "src"
+            src.mkdir()
+            (src / "f.txt").write_text("x", encoding="utf-8")
+            with mock.patch.object(harness.shutil, "copytree", side_effect=flaky):
+                harness._copytree_retry(src, tmp / "dst")
+            self.assertEqual(len(calls), 2)
+            self.assertEqual((tmp / "dst" / "f.txt").read_text(encoding="utf-8"), "x")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_session_delete_workers_scales_with_cores_and_caps(self):
+        harness = run_evals.sandbox_harness
+        for cores, expected in ((1, 4), (8, 8), (64, 16)):
+            with mock.patch.object(harness.os, "cpu_count", return_value=cores):
+                self.assertEqual(harness._session_delete_workers(), expected)
+
     def _run_inproc(self, *args: str, root: Path = REPO_ROOT) -> subprocess.CompletedProcess:
         return _run_evals_inproc(*args, root=root)
 
@@ -2017,11 +2064,16 @@ class SandboxAndSplitOutTests(unittest.TestCase):
                 ["bash", str(harness_script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
             ) as proc:
                 try:
+                    # The child creates the file before writing it, so poll until the pid parses.
                     deadline = time.monotonic() + 3.0
-                    while not pid_file.is_file() and time.monotonic() < deadline:
-                        time.sleep(0.05)
-                    self.assertTrue(pid_file.is_file(), "Python child did not start in time")
-                    child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+                    child_pid = None
+                    while time.monotonic() < deadline and child_pid is None:
+                        raw = pid_file.read_text(encoding="utf-8").strip() if pid_file.is_file() else ""
+                        if raw.isdigit():
+                            child_pid = int(raw)
+                        else:
+                            time.sleep(0.05)
+                    self.assertIsNotNone(child_pid, "Python child did not start in time")
                     proc.send_signal(signal.SIGTERM)
                     proc.wait(timeout=2.0)
                     time.sleep(0.15)

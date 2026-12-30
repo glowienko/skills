@@ -433,6 +433,20 @@ _BASE_REPO_CACHE_LOCK = threading.Lock()
 _BASE_REPO_CACHE: dict[tuple[Path, str], tuple[Path, str]] = {}
 
 
+def _copytree_retry(src: Path, dst: Path, *, attempts: int = 3, **kwargs: Any) -> None:
+    """copytree with a bounded retry: one transient filesystem error (a file vanishing mid-copy on /tmp)
+    should cost a retry, not an "Unhandled trial exception" that fails the whole eval run.
+    """
+    for attempt in range(attempts):
+        try:
+            shutil.copytree(src, dst, **kwargs)
+            return
+        except (shutil.Error, OSError):
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.2 * (attempt + 1))
+
+
 def _get_cached_case_repo(
     fixture_src: Path,
     *,
@@ -465,7 +479,7 @@ def _get_cached_case_repo(
         def _ignore(_dir: str, names: list[str]) -> set[str]:
             return {n for n in names if n in (".git", "target", "build", ".idea", "__pycache__")}
 
-        shutil.copytree(fixture_src, tmpl, dirs_exist_ok=True, ignore=_ignore)
+        _copytree_retry(fixture_src, tmpl, dirs_exist_ok=True, ignore=_ignore)
         for rel, content in setup_files.items():
             dst = tmpl / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -541,7 +555,7 @@ def prepare_sandbox_workspace(
         diff_files=dict(case.get("diff_files") or {}),
         review_only=bool(case.get("review_only")),
     )
-    shutil.copytree(tmpl, tmpdir, dirs_exist_ok=True, symlinks=True)
+    _copytree_retry(tmpl, tmpdir, dirs_exist_ok=True, symlinks=True)
     return tmpdir, base_sha
 
 
@@ -1576,11 +1590,18 @@ def record_hermes_session_id(session_id: str | None) -> None:
         _hermes_session_ids.add(text)
 
 
-def delete_hermes_sessions(*, workers: int = 4) -> tuple[int, list[str]]:
+def _session_delete_workers() -> int:
+    """One `hermes sessions delete` process per session costs ~2.4s each at 4 workers and ~0.7s at 16 on
+    a 10-core box, so scale with cores and cap at 16: 222 sessions of a 3-trial routing run take ~2.5min."""
+    return min(16, max(4, os.cpu_count() or 4))
+
+
+def delete_hermes_sessions(*, workers: int | None = None) -> tuple[int, list[str]]:
     """Delete every recorded session. Returns (deleted count, IDs that are still in the Hermes DB).
 
     Deletes by ID because `hermes sessions prune` skips sessions that never ended, which one-shots are.
     """
+    pool_size = workers or _session_delete_workers()
     with _hermes_session_lock:
         ids = sorted(_hermes_session_ids)
         _hermes_session_ids.clear()
@@ -1595,7 +1616,7 @@ def delete_hermes_sessions(*, workers: int = 4) -> tuple[int, list[str]]:
             return False
         return proc.returncode == 0
 
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    with ThreadPoolExecutor(max_workers=pool_size) as pool:
         failed = [sid for sid, ok in zip(ids, pool.map(delete, ids)) if not ok]
     return len(ids) - len(failed), failed
 
