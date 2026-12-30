@@ -992,5 +992,14 @@ class ReusableActionTests(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class CiWorkflowContractTests(unittest.TestCase):
+    def test_verify_aggregator_matches_branch_protection_context(self) -> None:
+        # Branch protection on master requires a check named exactly `verify`;
+        # a matrix job reports as `verify-matrix (...)`, so the aggregator must exist.
+        raw = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("  verify-matrix:\n    name: verify-matrix\n", raw)
+        self.assertRegex(raw, r"(?m)^  verify:\n    name: verify\n    needs: verify-matrix\n")
+
+
 if __name__ == "__main__":
     unittest.main()

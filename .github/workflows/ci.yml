@@ -13,7 +13,8 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  verify-matrix:
+    name: verify-matrix
     strategy:
       fail-fast: false
       matrix:
@@ -61,3 +62,15 @@ jobs:
 
       - name: Run deterministic verification suite
         run: ./tests/run-all.sh
+
+  # Branch protection requires a status check named exactly `verify`; matrix
+  # legs report as `verify-matrix (<os>, <python>, <node>)`, so this aggregator
+  # carries that context and turns red if any leg fails or is cancelled.
+  verify:
+    name: verify
+    needs: verify-matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Matrix verification passed
+        run: echo "All verify-matrix legs passed."
