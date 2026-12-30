@@ -679,6 +679,31 @@ class LintSkillsTests(unittest.TestCase):
         ok = self._run()
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
 
+    def test_host_specific_tool_name_in_neutral_source_fails(self):
+        frontmatter = "---\nname: demo\ndescription: Demo agent that tests the linter.\n---\n"
+        self._write("agents-src/demo.md", frontmatter + "Call `grep_search` with `StartLine`/`EndLine`.\n")
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("agents-src/demo.md:5: host-specific tool name `grep_search`", res.stdout)
+        self.assertIn("agents-src/demo.md:5: host-specific tool name `StartLine`", res.stdout)
+        self.assertIn("agents-src/demo.md:5: host-specific tool name `EndLine`", res.stdout)
+
+        self._write("agents-src/demo.md", frontmatter + "Search, then read the matching line range.\n")
+        ok = self._run()
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
+        self._skill_with_body("Call `find_by_name` to locate the file.\n")
+        skill_fail = self._run()
+        self.assertEqual(skill_fail.returncode, 1)
+        self.assertIn("skills/demo-skill/SKILL.md", skill_fail.stdout)
+        self.assertIn("host-specific tool name `find_by_name`", skill_fail.stdout)
+
+        self._write("skills/demo-skill/references/guide.md", "Read `StartLineNumber` from the tool.\n")
+        ref_fail = self._run()
+        self.assertEqual(ref_fail.returncode, 1)
+        self.assertIn("skills/demo-skill/references/guide.md", ref_fail.stdout)
+        self.assertIn("host-specific tool name `StartLineNumber`", ref_fail.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,7 +17,7 @@ Delivers a ticket, spec, or plan in a Java, Kotlin, or mixed Maven/Gradle repo b
 
 1. **Pin baseline & Goal checkpoint.** Run `../jvm-gates/scripts/pin-diff.sh HEAD` (`FIXED_POINT`) and check parent PR state (`gh pr list`) on stacked PRs. Risk triggers: new entry point (endpoint/consumer/scheduled job), schema migration, new external integration, public API/OpenAPI/event contract change, multi-module scope, or acceptance criteria lacking a machine-checkable oracle.
    - **No trigger:** restate goal, scope, out-of-scope, and acceptance oracle in ≤ 3 lines and proceed.
-   - **Trigger + plan/ADR file:** if it lacks `plan-review:` matching its current 8-char SHA-256, run `refine-plan` (`plan-refiner`). Route: `APPROVED` → proceed; `APPROVED WITH NOTES` → append `Open questions` and proceed; `NEEDS REVISION` → pause and ask user to (a) apply edits, (b) resolve interactively, or (c) log gaps and proceed. Record `plan-review: <verdict> <yyyy-mm-dd> <sha256-8>`.
+   - **Trigger + plan/ADR file:** if it lacks `plan-review:` matching its current 8-char SHA-256, run `refine-plan` (`plan-refiner`). Route: `APPROVED` → proceed; `APPROVED WITH NOTES` → append `Open questions` and proceed; `NEEDS REVISION` → refine-plan applies the GAP edits, show them, and pause for go-ahead (ask when an edit changes a product decision). Record `plan-review: <verdict> <yyyy-mm-dd> <sha256-8>`.
    - **Trigger + no plan file:** draft `.scratch/plan-<KEY>.md` (goal, scope, oracles, touched contracts, open questions), run `plan-refiner`, show ≤ 5-line summary, and wait for go-ahead (skip wait if called from `story-workflow` with an approved plan).
    Done when `FIXED_POINT` is pinned, scope/oracles are locked, and any triggered plan checkpoint passed.
 

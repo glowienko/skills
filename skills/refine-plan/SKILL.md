@@ -8,17 +8,14 @@ argument-hint: <plan or ADR path>
 
 # Refine a Plan
 
-Single fresh-context adversarial review pass on an implementation plan or ADR before coding begins.
+One fresh-context adversarial review pass on an implementation plan or ADR before coding begins; the pass returns targeted edits and this skill applies them to the plan.
 
 ## Steps
 
 1. **Locate plan & spec.** Resolve the plan from `$ARGUMENTS`, else the newest `docs/adr/` matching the branch, else `.scratch/` or `plans/`, else ask; confirm the file is non-empty. Locate the spec from issue references in the plan (`#123`) or `docs/`/`specs/`/`.scratch/`, else record `none`. Done when both paths (or `none`) are recorded.
-2. **Adversarial review (single bounded pass).** Run one read-only `plan-refiner` pass (≤ 6–8 exploration turns, search-first, targeted line ranges) focused on concrete contract, migration, concurrency, and testing-oracle gaps in the actual repository. Pass only the plan path, spec path (or `none`), and any key focus areas so the subagent stays tight. Present `GAPS`, `RISKS`, `SUGGESTIONS`, `Not checked` (if any), targeted edits, and `Verdict` verbatim. Done when the verdict and every finding are presented.
+2. **Adversarial review (single bounded pass).** Run one read-only `plan-refiner` pass with the plan path, the spec path (or `none`), and any focus areas. Present `GAPS`, `RISKS`, `SUGGESTIONS`, `Not checked` (if any), and `Verdict` verbatim. Done when the verdict and every finding are presented.
 3. **Route by verdict.**
    - `APPROVED`: ready for `/glow:jvm-implement`.
    - `APPROVED WITH NOTES`: append notes under `Open questions`; ready for implementation.
-   - `NEEDS REVISION`: ask the user to choose:
-     - **(a)** apply accepted targeted edits, marking each change;
-     - **(b)** resolve gaps interactively, defining machine-checkable pass/fail oracles before coding;
-     - **(c)** keep the plan as-is and record `GAPS` under `Open questions`.
-   Record `plan-review: <verdict> <yyyy-mm-dd> <sha256-8>` in the plan frontmatter once routed. Done when the verdict is routed and any chosen edits/open questions are saved.
+   - `NEEDS REVISION`: apply every GAP's targeted edit to the plan, marking each changed line with its one-line reason; record an edit that changes a product decision (scope, rule, threshold) under `Open questions` instead. List the applied edits.
+   Record `plan-review: <verdict> <yyyy-mm-dd> <sha256-8>` in the plan frontmatter once routed. Done when the verdict is routed, every GAP edit is applied or recorded, and `plan-review:` is saved.

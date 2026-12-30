@@ -25,6 +25,9 @@ Checks:
      unit test excepted): CRITICAL agent-config writes and system password paths, plus HIGH
      encoded_exfil/dump_all_env. A subset of Hermes' scanner, not a mirror.
  10. Preventive Python 3.9 PEP 604 type-annotation check (`from __future__ import annotations`)
+ 11. Neutral-source tool-name check: forbids host-specific tool identifiers (`grep_search`,
+     `find_by_name`, `list_dir`, `run_command`, `StartLine*`/`EndLine*`) in `agents-src/*.md`,
+     `skills/*/SKILL.md`, and `skills/*/references/*.md`
 
 Exit codes:
   0  PASS
@@ -55,6 +58,9 @@ LOCAL_REF_RE = re.compile(
 HARDCODED_HOME_RE = re.compile(r"~/\.(?:agents|claude)/skills/")
 SKILL_DIR_PLACEHOLDER_RE = re.compile(r"<skill-dir>")
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+# Host-specific tool identifiers from one harness do not exist in the others; neutral sources
+# (agents-src/*.md, skill docs) name the capability ("search", "read") instead.
+HOST_TOOL_TOKEN_RE = re.compile(r"\b(?:grep_search|find_by_name|list_dir|run_command|StartLine\w*|EndLine\w*)\b")
 RESERVED_NAME_WORDS = ("claude", "anthropic")
 AGENT_PLUGINS_V1_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 AGENT_PLUGINS_V1_KEYS = frozenset(
@@ -223,6 +229,26 @@ def check_hermes_guard_patterns(root: Path) -> list[str]:
                     errors.append(
                         f"{rel}:{lineno}: matches Hermes {pattern.severity} `{pattern.pattern_id}` pattern ({pattern.hint})"
                     )
+    return errors
+
+
+def check_portable_tool_names(root: Path) -> list[str]:
+    errors: list[str] = []
+    targets = (
+        sorted((root / "agents-src").glob("*.md"))
+        + sorted((root / "skills").glob("*/SKILL.md"))
+        + sorted((root / "skills").glob("*/references/*.md"))
+    )
+    for path in targets:
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root).as_posix()
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            for match in HOST_TOOL_TOKEN_RE.finditer(line):
+                errors.append(
+                    f"{rel}:{lineno}: host-specific tool name `{match.group(0)}` in a neutral source; "
+                    "name the capability (search, read) instead"
+                )
     return errors
 
 
@@ -648,6 +674,7 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
     errors.extend(check_manifest_versions(root))
     errors.extend(check_hooks(root))
     errors.extend(check_hermes_guard_patterns(root))
+    errors.extend(check_portable_tool_names(root))
     errors.extend(check_py39_annotations(root))
 
     return errors

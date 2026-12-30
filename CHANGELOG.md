@@ -4,10 +4,18 @@ All notable changes to `glowienko/skills` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.9.15] - 2026-12-29
+## [0.9.15] - 2026-12-30
+
+### Added
+- `tests/lint-skills.py` rejects host-specific tool identifiers (`grep_search`, `find_by_name`, `list_dir`, `run_command`, `StartLine*`/`EndLine*`) in `agents-src/*.md`, `skills/*/SKILL.md`, and `skills/*/references/*.md`, keeping neutral sources runnable across Claude Code, Copilot CLI, Antigravity, and Hermes.
 
 ### Changed
-- **Bounded `plan-refiner` & `refine-plan` latency budget:** added explicit exploration turn caps (≤ 6 target, 8 hard stop), search-first / targeted line-range reading discipline, fast read-only tool preference over exploratory shell scripts, concise finding caps, and a `Not checked` section to `agents-src/plan-refiner.md` and `skills/refine-plan/SKILL.md` (rebuilt across Claude, Copilot, and Antigravity packages) to prevent unbounded multi-minute context bloat.
+- **Bounded `plan-refiner` & `refine-plan` pass:** the agent prompt now carries a hard budget (≤ 6 exploration turns, ≤ 20 read calls and ≤ 1,200 lines read), harness-neutral search-then-read writing, assumption checks limited to one search each with unlocated items under `Not checked`, one-line findings with targeted edits (GAPS ≤ 8, RISKS ≤ 5, SUGGESTIONS ≤ 3), and `refine-plan` applies every `GAP` edit to the plan by default (`NEEDS REVISION`) instead of leaving edits optional. `jvm-implement` and the README match the routing (rebuilt across Claude, Copilot, and Antigravity packages).
+
+## [0.9.14] - 2026-12-19
+
+### Security
+- Pinned GitHub Actions to commit SHAs, hardened the CI and version-bump workflows with least-privilege permissions, and added `SECURITY.md`, `CODEOWNERS`, and Dependabot config (#27).
 
 ## [0.9.13] - 2026-12-18
 
