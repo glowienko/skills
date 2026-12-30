@@ -13,7 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 RUNNER = REPO_ROOT / "skills" / "formal-verify" / "scripts" / "tlc-to-mermaid.py"
 
 FAKE_TLC = """#!/usr/bin/env python3
-import os, sys
+import os, sys, time
 
 args = sys.argv[1:]
 args_log = os.environ.get("FAKE_TLC_ARGS_LOG")
@@ -26,6 +26,9 @@ for i, a in enumerate(args):
         dot_out = args[i + 2]
 
 mode = os.environ.get("FAKE_TLC_MODE", "pass")
+if mode == "hang":
+    time.sleep(60)
+    sys.exit(0)
 if mode == "crash":
     print("TLC syntax error at line 1", file=sys.stderr)
     sys.exit(1)
@@ -174,6 +177,17 @@ class TlcToMermaidTests(unittest.TestCase):
         res = self._run(mode="crash")
         self.assertEqual(res.returncode, 2)
         self.assertIn("TLC syntax error", res.stderr)
+
+    def test_timeout_exits_2_instead_of_hanging(self):
+        res = self._run("--timeout", "0.5", mode="hang")
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("TLC timed out", res.stderr)
+        self.assertIn("--timeout", res.stderr)
+
+    def test_nonpositive_timeout_exits_2(self):
+        res = self._run("--timeout", "0")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("--timeout must be > 0", res.stderr)
 
     def test_missing_cfg_exits_2(self):
         self.cfg.unlink()

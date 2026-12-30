@@ -36,7 +36,7 @@ Checks root and folder `AGENTS.md`/`CLAUDE.md` (deduplicating symlinks) plus `do
 ## Mode: `gaps` (drift check) & `adrs` (load past ADRs)
 
 - **Gap scan:** `python3 scripts/wiki gaps --since 14d --root <projects-root>` (or `--repo <path>`) lists repos with contract-touching commits after the last `AGENTS.md` edit. Silence means none.
-- **ADR checklist:** `scripts/list-adrs.sh [dir]` lists every ADR (`file | title | status`). Read each active ADR in full; an ADR marked `superseded by NNNN` is history.
+- **ADR checklist:** `scripts/list-adrs.sh [dir]` lists every ADR (`file | title | status`). Read the active ADRs that bear on the task, newest first (default cap: 10 in full; list the rest by title/status); an ADR marked `superseded by NNNN` is history.
 
 ## Mode: `write-back` (hand-off sync)
 

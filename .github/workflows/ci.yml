@@ -29,5 +29,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install ruff (pinned)
+        run: python3 -m pip install --no-cache-dir ruff==0.17.8
+
+      - name: Ruff static checks
+        run: ruff check .
+
       - name: Run deterministic verification suite
         run: ./tests/run-all.sh

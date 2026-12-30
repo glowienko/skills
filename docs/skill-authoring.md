@@ -49,8 +49,9 @@ How `glow` skills stay predictable, portable, and low-noise across Claude Code, 
 ## Content rule & Context7
 
 - Include only what the model gets wrong without the skill: house rules, production traps, design questions to ask the user, and deterministic gate commands.
+- Bounded passes: a fresh-context reviewer or a workflow that dispatches one states an exploration/read budget (turns, read calls, lines), reads narrow ranges after a search, exits on budget, and lists skipped areas under `Not checked` instead of verifying every claim.
 - Delegate version-specific API signatures, annotations, and property syntax to **Context7 MCP** (`resolve-library-id` → `query-docs` with the pinned `version`), with jar metadata (`META-INF/spring-configuration-metadata.json`) and official docs as fallbacks.
 
 ## Enforcement
 
-`tests/lint-skills.py` mechanically enforces budgets, frontmatter, third-person / `Use when` descriptions, `paths:` globs, `glow-requires` and sibling `allowed-tools` declarations, portable paths across `SKILL.md` and `references/*.md`, zero `<skill-dir>` placeholders, Hermes plugin-guard regex safety, Python 3.9 annotation compatibility, and manifest parity on every PR.
+`tests/lint-skills.py` mechanically enforces budgets, frontmatter, third-person / `Use when` descriptions, `paths:` globs, `glow-requires` and sibling `allowed-tools` declarations, portable paths across `SKILL.md` and `references/*.md`, zero `<skill-dir>` placeholders, Hermes plugin-guard regex safety, host-neutral tool names in `agents-src/*.md`, `skills/*/SKILL.md`, and `skills/*/references/*.md`, agent hard-budget parity across `agents-src/*.md`, Python 3.9 annotation compatibility, and manifest parity on every PR.

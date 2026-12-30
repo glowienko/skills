@@ -32,7 +32,7 @@ Opt-in verification for high-risk logic only; skip routine CRUD. Script paths be
 
 ## Mode C: Visualize & check TLA+ (`tlc-to-mermaid.py`)
 
-Run `python3 scripts/tlc-to-mermaid.py <Spec.tla> [--cfg <Spec.cfg>] [--out <out.md>]` (`$TLC_CMD`, `tlc` on `PATH`, or `$TLA2TOOLS_JAR`):
+Run `python3 scripts/tlc-to-mermaid.py <Spec.tla> [--cfg <Spec.cfg>] [--out <out.md>] [--timeout <sec>]` (`$TLC_CMD`, `tlc` on `PATH`, or `$TLA2TOOLS_JAR`; TLC is killed after `--timeout`, default 900 s):
 - Exit `0`: `TLC: PASS (<N> states, <E> transitions)` + Mermaid `stateDiagram-v2`.
 - Exit `1`: `TLC: VIOLATION` (counterexample trace) or `TLC: VACUOUS (<action>: 0 hits)` — fix and rerun (opt out with `--allow-uncovered`).
-- Exit `2`: missing TLC, missing files, or syntax error.
+- Exit `2`: missing TLC, missing files, syntax error, or TLC timeout (shrink the model or raise `--timeout`).

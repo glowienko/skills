@@ -22,16 +22,11 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
-from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
-from datetime import datetime, timezone
 import hashlib
 import http.client
 import json
 import math
 import os
-from pathlib import Path
 import re
 import shutil
 import signal
@@ -41,10 +36,15 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Protocol
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Protocol
 
 _EVALS_DIR = Path(__file__).resolve().parent
 if str(_EVALS_DIR) not in sys.path:
@@ -55,7 +55,6 @@ _TESTS_DIR = Path(__file__).resolve().parent.parent / "tests"
 if str(_TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(_TESTS_DIR))
 from frontmatter import split_markdown_frontmatter  # noqa: E402
-
 
 # ---------------------------------------------------------------------------
 # Secret redaction (never leak tokens/credentials into logs or scorecards)

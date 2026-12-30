@@ -2,7 +2,6 @@
 """Deterministic unit tests for skills/setup-glow/scripts/glow-doctor.py (fake PATH, no real tools)."""
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import stat

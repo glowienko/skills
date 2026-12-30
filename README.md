@@ -183,7 +183,7 @@ flowchart TD
 | `verify` | [`formal-verify`](skills/formal-verify/SKILL.md) | `manual` | Opt-in verification for critical logic: stateful MBT (`jqwik`/`kotest-property`), DST, Lincheck, and TLA+/Quint (`tlc-to-mermaid.py`). |
 | `verify` | [`scaffold-architecture-tests`](skills/scaffold-architecture-tests/SKILL.md) | `manual` | Scaffolds red-proven ArchUnit/Konsist `*ArchitectureTest` suites and thin repo-local `verify.sh` wrappers. |
 | `harness` | [`setup-glow`](skills/setup-glow/SKILL.md) | `manual` | Unified doctor (`glow-doctor.py`): checks CLI prerequisites, Context7 MCP setup (`--fix`), and repo readiness. |
-| `harness` | [`refine-plan`](skills/refine-plan/SKILL.md) | `auto` | Adversarial pre-coding ADR/plan review via the read-only `plan-refiner` subagent. |
+| `harness` | [`refine-plan`](skills/refine-plan/SKILL.md) | `auto` | Adversarial pre-coding ADR/plan review via the read-only `plan-refiner` subagent, in one bounded pass; applies its targeted gap edits to the plan. |
 | `harness` | [`harden-harness`](skills/harden-harness/SKILL.md) | `manual` | Converts defects into permanent mechanical guardrails (`Architecture → Types → Gate → Test → Docs`) with red/green proof. |
 | `harness` | [`agent-docs`](skills/agent-docs/SKILL.md) | `auto` | Bootstraps, verifies, and audits drift in non-derivable `AGENTS.md` files (`CLAUDE.md` symlinks) and `docs/adr/`. |
 | `gh` | [`pr-publish`](skills/pr-publish/SKILL.md) | `auto` | Guardrailed push &amp; PR creation (`pr-publish.sh`) with pre-push gate and background CI watch (`pr-ci-watch.sh`). |

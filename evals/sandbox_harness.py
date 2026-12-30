@@ -12,12 +12,10 @@ wiki verify, optional Maven build + test-proof.py, and file/response assertions)
 from __future__ import annotations
 
 import atexit
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.util
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -25,6 +23,8 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 _GATES_DIR = Path(__file__).resolve().parent.parent / "skills" / "jvm-gates" / "scripts"

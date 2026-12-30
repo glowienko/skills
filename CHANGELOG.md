@@ -4,6 +4,16 @@ All notable changes to `glowienko/skills` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.17] - 2026-12-30
+
+### Added
+- **Ruff static lint gate:** `ruff.toml` (`target-version = "py39"`, `E4/E7/E9/F/I/B/UP`, `E501` off), a `ruff check .` section in `tests/run-all.sh`, and a pinned `ruff==0.17.8` step in `.github/workflows/ci.yml`; fixed all 22 findings (unused imports/variables, import order, ambiguous names, semicolon statements, placeholder-less f-string, unused loop variable, `encode("utf-8")`).
+- `tests/lint-skills.py` rejects host-specific tool identifiers (`grep_search`, `find_by_name`, `list_dir`, `run_command`, `StartLine*`/`EndLine*`) in `agents-src/*.md`, `skills/*/SKILL.md`, and `skills/*/references/*.md`, keeping neutral sources runnable across Claude Code, Copilot CLI, Antigravity, and Hermes.
+
+### Changed
+- **Bounded `plan-refiner` & `refine-plan` pass:** the agent prompt now carries a hard budget (≤ 10 exploration turns, ≤ 40 read calls and ≤ 2,500 lines read), harness-neutral search-then-read writing, assumption checks limited to one search each with unlocated items under `Not checked`, one-line findings with targeted edits (GAPS ≤ 10, RISKS ≤ 5, SUGGESTIONS ≤ 3), and `refine-plan` applies every `GAP` edit to the plan by default (`NEEDS REVISION`) instead of leaving edits optional. `jvm-implement` and the README match the routing (rebuilt across Claude, Copilot, and Antigravity packages).
+- **Same bounded-pass contract on the other long-running paths:** `jvm-reviewer` (plus the `jvm-review` / `jvm-implement` dispatch text) gets the same hard budget, diff-scope rule, Context7-on-hinge wording, and `Not checked` section; `security-audit` searches before reading (cap ~40 files); `agent-docs` caps full ADR reads at the 10 newest relevant; `pr-publish` caps CI fix-and-watch cycles at 3; `story-workflow` caps the Argo sync wait at ~20 minutes; `formal-verify`'s `tlc-to-mermaid.py` kills TLC after `--timeout` (default 900 s, exit `2`) so a large model cannot hang the run. `tests/lint-skills.py` keeps every `agents-src/*.md` on one shared hard-budget line.
+
 ## [0.9.16] - 2026-12-30
 
 ### Fixed
@@ -14,6 +24,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - `evals/run-evals.py` deletes the Hermes sessions a `hermes-cli` run creates, including timed-out and interrupted ones, so evals no longer pile up in the Hermes DB. `--keep-sessions` opts out.
+
+## [0.9.14] - 2026-12-19
+
+### Security
+- Pinned GitHub Actions to commit SHAs, hardened the CI and version-bump workflows with least-privilege permissions, and added `SECURITY.md`, `CODEOWNERS`, and Dependabot config (#27).
 
 ## [0.9.13] - 2026-12-18
 

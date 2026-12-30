@@ -3,7 +3,7 @@
 tlc-to-mermaid.py: Run TLC on a TLA+ spec (.tla + .cfg) and emit a Mermaid
 stateDiagram-v2 plus shortest counterexample trace on invariant violation.
 
-Usage: tlc-to-mermaid.py <spec.tla> [--cfg <spec.cfg>] [--out <file.md>] [--allow-uncovered]
+Usage: tlc-to-mermaid.py <spec.tla> [--cfg <spec.cfg>] [--out <file.md>] [--allow-uncovered] [--timeout <sec>]
 
 TLC resolution order:
   1. $TLC_CMD (split via shlex)
@@ -13,7 +13,7 @@ TLC resolution order:
 Exit codes:
   0  PASS (zero invariant/deadlock violations and all declared actions fired)
   1  VIOLATION or VACUOUS (property violation, deadlock, or 0-hit declared action)
-  2  ERROR (missing TLC, missing spec/cfg, or tool/syntax crash)
+  2  ERROR (missing TLC, missing spec/cfg, tool/syntax crash, or timeout)
 """
 
 from __future__ import annotations
@@ -179,11 +179,20 @@ def main() -> int:
     ap.add_argument("--cfg", help="Path to .cfg file (default: <spec_stem>.cfg)")
     ap.add_argument("--out", help="Optional output markdown file path")
     ap.add_argument(
+        "--timeout",
+        type=float,
+        default=900.0,
+        help="Max TLC runtime in seconds before failing closed (default: 900)",
+    )
+    ap.add_argument(
         "--allow-uncovered",
         action="store_true",
         help="Opt out of -coverage 1 vacuity check (allow 0-hit actions)",
     )
     args = ap.parse_args()
+    if args.timeout <= 0:
+        print("ERROR: --timeout must be > 0", file=sys.stderr)
+        return 2
 
     spec_path = Path(args.spec).resolve()
     if not spec_path.is_file():
@@ -219,7 +228,15 @@ def main() -> int:
             str(dot_path),
             str(spec_path),
         ]
-        proc = subprocess.run(cmd, cwd=spec_path.parent, capture_output=True, text=True)
+        try:
+            proc = subprocess.run(cmd, cwd=spec_path.parent, capture_output=True, text=True, timeout=args.timeout)
+        except subprocess.TimeoutExpired:
+            print(
+                f"ERROR: TLC timed out after {args.timeout:g}s "
+                "(raise --timeout or shrink the model's state space)",
+                file=sys.stderr,
+            )
+            return 2
         combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
 
         violation, trace = parse_counterexample(combined)

@@ -52,15 +52,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from glow_boot import (  # noqa: E402
     SKIP_DIRS,
-    boot_version_from_pom_text as _boot_version_from_pom_text,
     detect_spring_boot_version,
     resolve_gradle_cache as _resolve_gradle_cache,
     resolve_maven_repo as _resolve_maven_repo,
     version_tuple as _version_tuple,
 )
 from glow_secrets import (  # noqa: E402
-    SAFE_SECRET_VALUE_RE,
-    SECRET_LEAF_KEYS,
     is_literal_secret as _shared_is_literal_secret,
     strip_scalar_quotes as _strip_scalar_quotes,
 )

@@ -25,6 +25,7 @@ Run targeted checks while iterating; run the full suite **once** before committi
 
 ```bash
 python3 tests/lint-skills.py                       # skill frontmatter, budgets, Hermes & Py3.9 checks
+ruff check .                                       # Python static lint (ruff.toml, Python 3.9 target)
 python3 scripts/build-packages.py --check          # generated cross-agent packaging drift gate
 python3 -m unittest tests/test_<module>.py         # single Python test file
 node --test tests/test-cli.mjs                     # installer CLI tests
@@ -35,7 +36,7 @@ bash tests/test-jvm-gates.sh                       # bash gate/safety test scrip
 ## Non-Negotiable Repo Invariants
 
 1. **5 synced version manifests + PR version bump**: CI (`.github/workflows/version-bump.yml`) requires a strict SemVer bump vs the PR base branch across `package.json`, `plugin.json`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, and `.antigravity-plugin/plugin.json`. Always bump via `./scripts/bump-version.sh <x.y.z>` and keep generated packages in sync via `python3 scripts/build-packages.py` (`--check` enforced in `tests/run-all.sh`).
-2. **Python 3.9+ stdlib-only scripts**: every Python script under `scripts/`, `hooks/`, `skills/`, and `tests/` must be stdlib-only and start with `from __future__ import annotations` when using PEP 604/585 annotations.
+2. **Python 3.9+ stdlib-only scripts**: every Python script under `scripts/`, `hooks/`, `skills/`, and `tests/` must be stdlib-only, pass `ruff check .` (`ruff.toml`, `target-version = "py39"`), and start with `from __future__ import annotations` when using PEP 604/585 annotations.
 3. **Skill authoring & Hermes guard**: follow `docs/skill-authoring.md` (`SKILL.md` <= 400 lines, `references/*.md` <= 150 lines with ToC if > 100, zero `<skill-dir>`, no `tests/`/`evals/` inside `skills/`, no Hermes security-guard triggers); enforced by `tests/lint-skills.py`.
 4. **Routing & manifest sync**: when adding, renaming, or deleting a skill, update `.claude-plugin/plugin.json`, `bin/cli.mjs` (`KNOWN_GROUPS`), and `evals/routing/{train,holdout}.jsonl` (train and holdout must stay strictly disjoint).
 5. **Context-efficient workflow**: batch independent reads/writes/edits in parallel turns; run targeted tests while iterating and `./tests/run-all.sh` once before commit; keep local untracked notes out of git commits.

@@ -1619,7 +1619,6 @@ def scan_jvm_file(
 
     for i, raw in enumerate(lines):
         lineno = i + 1
-        stripped = raw.strip()
         line_paren_depth = paren_depths[i] if i < len(paren_depths) else 0
 
         # 1. @Transactional on private method
