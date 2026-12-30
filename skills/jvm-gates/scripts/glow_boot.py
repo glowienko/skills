@@ -2,8 +2,10 @@
 """Shared Spring Boot version and build metadata detection across JVM gates and scripts."""
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
+import subprocess
 from pathlib import Path
 
 SKIP_DIRS = frozenset(
@@ -97,12 +99,8 @@ def _resolve_m2_pom(group_id: str, artifact_id: str, version: str, m2_repo: Path
     return candidates[0][1]
 
 
-def _boot_version_from_pom_file(pom: Path, m2_repo: Path) -> str | None:
-    cur: Path | None = pom
+def _boot_version_from_pom_text_chain(txt: str, m2_repo: Path) -> str | None:
     for _ in range(6):
-        if cur is None or not cur.is_file():
-            return None
-        txt = cur.read_text(encoding="utf-8", errors="ignore")
         ver = boot_version_from_pom_text(txt)
         if ver:
             return ver
@@ -119,7 +117,16 @@ def _boot_version_from_pom_file(pom: Path, m2_repo: Path) -> str | None:
         if v.startswith("${"):
             return None
         cur = _resolve_m2_pom(g, a, v, m2_repo)
+        if cur is None or not cur.is_file():
+            return None
+        txt = cur.read_text(encoding="utf-8", errors="ignore")
     return None
+
+
+def _boot_version_from_pom_file(pom: Path, m2_repo: Path) -> str | None:
+    if not pom.is_file():
+        return None
+    return _boot_version_from_pom_text_chain(pom.read_text(encoding="utf-8", errors="ignore"), m2_repo)
 
 
 def _boot_version_from_gradle_text(txt: str) -> str | None:
@@ -135,16 +142,117 @@ def _boot_version_from_gradle_text(txt: str) -> str | None:
     return None
 
 
+def _index_paths(repo_root: Path) -> list[str]:
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "ls-files", "-z"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    if proc.returncode != 0:
+        return []
+    return [p for p in proc.stdout.split("\0") if p]
+
+
+def _index_text(repo_root: Path, rel: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "show", f":{rel}"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    return proc.stdout if proc.returncode == 0 else ""
+
+
+def _detect_boot_version_staged(
+    repo_root: Path, target_files: list[str] | None, m2_repo: Path
+) -> str | None:
+    """Staged twin of the worktree scan: only index blobs count; Maven/Gradle caches stay on disk."""
+    index_paths = _index_paths(repo_root)
+    if not index_paths:
+        return None
+    dir_files: dict[str, set[str]] = {}
+    for rel in index_paths:
+        parent, _, name = rel.rpartition("/")
+        dir_files.setdefault(parent or ".", set()).add(name)
+
+    search_dirs: list[str] = []
+    seen: set[str] = set()
+
+    def _add_dir(d: str) -> None:
+        if d not in seen and d in dir_files:
+            seen.add(d)
+            search_dirs.append(d)
+
+    if target_files:
+        for tf in target_files:
+            parts = Path(tf).parent.parts
+            while True:
+                _add_dir("/".join(parts) if parts else ".")
+                if not parts:
+                    break
+                parts = parts[:-1]
+    _add_dir(".")
+    depth1 = sorted(
+        d for d in dir_files
+        if "/" not in d and d != "." and not d.startswith(".") and d not in SKIP_DIRS
+    )
+    for d in depth1:
+        _add_dir(d)
+    for d1 in depth1:
+        prefix = d1 + "/"
+        for d in sorted(dir_files):
+            if not d.startswith(prefix):
+                continue
+            child = d[len(prefix):]
+            if child and "/" not in child and not child.startswith(".") and child not in SKIP_DIRS:
+                _add_dir(d)
+
+    for rel in sorted(index_paths):
+        if rel.startswith("buildSrc/") and fnmatch.fnmatch(rel.rsplit("/", 1)[-1], "*.gradle*"):
+            v = _boot_version_from_gradle_text(_index_text(repo_root, rel))
+            if v:
+                return v
+
+    gradle_names = ("build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings.gradle", "gradle.properties")
+    for d in search_dirs:
+        files = dir_files.get(d, set())
+        prefix = "" if d == "." else d + "/"
+        if "pom.xml" in files:
+            v = _boot_version_from_pom_text_chain(_index_text(repo_root, prefix + "pom.xml"), m2_repo)
+            if v:
+                return v
+        for fname in gradle_names:
+            if fname in files:
+                v = _boot_version_from_gradle_text(_index_text(repo_root, prefix + fname))
+                if v:
+                    return v
+        for name in sorted(dir_files.get(prefix + "gradle", set())):
+            if not name.endswith(".versions.toml"):
+                continue
+            txt = _index_text(repo_root, prefix + "gradle/" + name)
+            m = re.search(
+                r"""(?:spring[-_]?boot|springBoot)\s*=\s*["']([0-9][^"']+)["']""",
+                txt,
+                re.IGNORECASE,
+            )
+            if m:
+                return m.group(1).strip()
+            v = _boot_version_from_gradle_text(txt)
+            if v:
+                return v
+    return None
+
+
 def detect_spring_boot_version(
     repo_root: Path,
     override: str | None = None,
     target_files: list[str] | None = None,
+    staged: bool = False,
 ) -> str | None:
     """Detect Spring Boot version across root & submodule Maven/Gradle files, version catalogs, buildSrc, and gradle.properties."""
     if override:
         return override.strip()
 
     m2_repo = resolve_maven_repo(repo_root)
+    if staged:
+        return _detect_boot_version_staged(repo_root, target_files, m2_repo)
 
     # Candidate directories to inspect first: target file ancestors, root, then shallow submodules
     search_dirs: list[Path] = []
@@ -222,8 +330,9 @@ def detect_spring_boot_major(
     repo_root: Path,
     override: str | None = None,
     target_files: list[str] | None = None,
+    staged: bool = False,
 ) -> int | None:
-    ver = detect_spring_boot_version(repo_root, override=override, target_files=target_files)
+    ver = detect_spring_boot_version(repo_root, override=override, target_files=target_files, staged=staged)
     if not ver:
         return None
     mm = re.match(r"^(\d+)", ver.strip())

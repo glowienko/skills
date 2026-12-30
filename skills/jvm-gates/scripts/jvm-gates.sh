@@ -2,10 +2,11 @@
 # jvm-gates.sh — run the JVM verification gates in order, one GATE line each.
 # Usage: scripts/jvm-gates.sh --base <REF> [--fix]
 #   test-proof.py (with --base to require reports for changed modules), jvm-invariant-gate.py, spring-props-gate.py,
+#   security-scan.py --secrets, contract-gate.py, wiki verify (when AGENTS.md exists; RUN_DOCS_VERIFY=false skips),
 #   verify-drift.sh --all, and static-gate.py (only when .kt/.kts files changed or are untracked).
 # Gates run from the repo root. static-gate.py runs first so its `ktlint -F` edits precede test-proof.py's
 # freshness check. Each gate's output goes to a temp file; its machine status line (TESTS:, JVM-INVARIANTS:,
-# SPRING-PROPS:, STATIC:, DRIFT:) is printed verbatim, and its WARNING: lines are forwarded on success. On the first
+# SPRING-PROPS:, STATIC:, SECURITY:, CONTRACTS:, DOCS:, DRIFT:) is printed verbatim, and its WARNING: lines are forwarded on success. On the first
 # non-zero exit, the captured tail goes to stderr and the script exits with that gate's exit code.
 set -euo pipefail
 

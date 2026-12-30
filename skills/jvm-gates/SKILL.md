@@ -29,7 +29,7 @@ Run from the target repository root:
   - `scripts/pin-diff.sh HEAD` → prints `FIXED_POINT=<sha>`
   - `python3 scripts/jvm-outline.py <dir> --max-lines 120` → compact class/annotation outline without loading full files
   - `python3 scripts/security-scan.py [--deps] [--secrets] [--config] [--history] [--base REF]` → `SECURITY: <module> PASS|FAIL|SKIP (...)`; `--secrets --staged` scans index blobs for pre-commit
-  - `python3 scripts/contract-gate.py --base <REF>` → `CONTRACTS: PASS|SKIP|FAIL (...)` (OpenAPI/Avro breaking changes in the diff)
+  - `python3 scripts/contract-gate.py --base <REF>` → `CONTRACTS: PASS|SKIP|FAIL (...)` (OpenAPI/Avro breaking changes, added Avro fields without defaults, and deleted contracts between `git merge-base` and the working tree, including untracked and deleted files)
   - `python3 scripts/dep-report.py [--root DIR] [--offline]` → `DEP-REPORT: <tool> | total: <N> | updates: <U> (...) | boot-crossing: yes|no`
 
 ## Exit codes

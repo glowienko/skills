@@ -125,17 +125,17 @@ Drive async workflows, retries, outbox polling, and timeouts from one `seed: Lon
 
 ## 5. Diff-Scoped Mutation Testing (PITest)
 
-Opt-in, diff-scoped: mutate only code changed since the branch point so a large legacy codebase stays fast. Run it on critical domain packages (pricing, billing, state machines), not everywhere.
+Opt-in: limit `targetClasses` to the classes changed since the branch point so a large legacy codebase stays fast. Open-source PIT has no git filter; line-level `+GIT(from[<ref>])` needs the commercial Arcmutate plugin and a licence file. Run it on critical domain packages (pricing, billing, state machines), not everywhere.
 
 - **Maven (`pitest-maven`):**
   ```bash
-  mvn org.pitest:pitest-maven:mutationCoverage \
-    -Dfeatures="+GIT(from[origin/HEAD~1])" \
+  mvn test-compile org.pitest:pitest-maven:mutationCoverage \
+    -DtargetClasses='com.acme.orders.domain.Order*' \
     -Dmutators=STRONGER -DoutputFormats=HTML,XML
   ```
 - **Gradle (`info.solidsoft.pitest`):**
   ```groovy
-  pitest { targetClasses = ['com.acme.orders.domain.*']; features = ['+GIT(from[HEAD~1])']; mutators = ['STRONGER'] }
+  pitest { targetClasses = ['com.acme.orders.domain.Order*']; mutators = ['STRONGER'] }
   ```
   Then `./gradlew pitest`.
 - **Gate the score:** fail the build only when the mutation score on changed domain classes drops below the agreed threshold (e.g. `< 70`), and upload the XML report as a CI artifact; treat surviving mutants as review input, not a BLOCKER on day one.

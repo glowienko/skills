@@ -1,7 +1,7 @@
 name: Glow JVM Gates
 description: >-
   Run JVM verification gates (test-proof, jvm-invariant-gate,
-  spring-props-gate, static-gate, and verify-drift) without LLM cost.
+  spring-props-gate, static-gate, contract-gate, and verify-drift) without LLM cost.
 
 inputs:
   base-ref:
@@ -36,6 +36,12 @@ inputs:
     description: Run security-scan.py --secrets --base diff-scoped secret scan (true|false).
     required: false
     default: "true"
+  run-contracts:
+    description: >-
+      Run contract-gate.py --base diff-scoped OpenAPI/Avro compatibility check
+      (true|false).
+    required: false
+    default: "true"
   run-docs-verify:
     description: Run wiki verify on AGENTS.md/CLAUDE.md/ADRs when AGENTS.md exists (true|false).
     required: false
@@ -57,6 +63,7 @@ runs:
         RUN_DRIFT: ${{ inputs.run-drift }}
         STRICT_PROPS: ${{ inputs.strict-props }}
         RUN_SECRETS: ${{ inputs.run-secrets }}
+        RUN_CONTRACTS: ${{ inputs.run-contracts }}
         RUN_DOCS_VERIFY: ${{ inputs.run-docs-verify }}
       run: |
         set -euo pipefail
@@ -125,6 +132,10 @@ runs:
 
         if [ "$RUN_SECRETS" = "true" ]; then
           python3 "$ACTION_SCRIPTS/security-scan.py" --root . --secrets --base "$BASE_REF"
+        fi
+
+        if [ "$RUN_CONTRACTS" = "true" ]; then
+          python3 "$ACTION_SCRIPTS/contract-gate.py" --base "$BASE_REF"
         fi
 
         if [ "$RUN_STATIC" = "true" ]; then

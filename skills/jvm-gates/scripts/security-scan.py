@@ -59,6 +59,7 @@ TEXT_EXTS = frozenset(
     }
 )
 TEST_PATH_RE = re.compile(r"(?:^|/)(?:src/(?:test|integrationTest|it|testFixtures)|tests?|fixtures?|evals)/", re.IGNORECASE)
+DOCKER_FROM_RE = re.compile(r"^\s*FROM\s+(?:--\S+\s+)*(?P<image>\S+)(?:\s+AS\s+(?P<alias>\S+))?", re.IGNORECASE)
 DOCKERFILE_NAME_RE = re.compile(r"^(?:Dockerfile(?:\..+)?|.+\.Dockerfile)$", re.IGNORECASE)
 
 
@@ -226,32 +227,21 @@ def scan_deps(
     }
 
 
+def _git_text(repo_root: Path, *args: str) -> str:
+    """Git output decoded leniently: blobs may be binary or non-UTF-8."""
+    return subprocess.run(
+        ["git", "-C", str(repo_root), *args],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
+    ).stdout
+
+
 def _collect_target_files(repo_root: Path, base_ref: str | None) -> list[Path]:
     if base_ref:
-        mb = subprocess.run(
-            ["git", "-C", str(repo_root), "merge-base", base_ref, "HEAD"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        diff_out = subprocess.run(
-            ["git", "-C", str(repo_root), "-c", "core.quotepath=false", "diff", "--name-only", "--diff-filter=ACMR", mb],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-        untracked_out = subprocess.run(
-            ["git", "-C", str(repo_root), "-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-        seen: set[Path] = set()
-        for rel in diff_out.splitlines() + untracked_out.splitlines():
-            p = repo_root / rel.strip()
-            if rel.strip() and p.is_file():
-                seen.add(p)
-        return sorted(seen)
+        mb = _git_text(repo_root, "merge-base", base_ref, "HEAD").strip()
+        diff_out = _git_text(repo_root, "diff", "-z", "--relative", "--name-only", "--diff-filter=ACMR", mb)
+        untracked_out = _git_text(repo_root, "ls-files", "-z", "--others", "--exclude-standard")
+        names = {rel for rel in (diff_out + untracked_out).split("\0") if rel}
+        return sorted(p for p in (repo_root / rel for rel in names) if p.is_file())
 
     result: list[Path] = []
     for p in sorted(repo_root.rglob("*")):
@@ -266,32 +256,18 @@ def _collect_target_files(repo_root: Path, base_ref: str | None) -> list[Path]:
 
 def _staged_secret_targets(repo_root: Path) -> list[tuple[str, str, str]]:
     """(rel, name, text) for staged ACMR files read from the index, ignoring worktree WIP."""
-    out = subprocess.run(
-        [
-            "git", "-C", str(repo_root), "-c", "core.quotepath=false",
-            "diff", "--cached", "--name-only", "--diff-filter=ACMR",
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    targets: list[tuple[str, str, str]] = []
-    for raw in out.splitlines():
-        rel = raw.strip()
-        if not rel:
-            continue
-        show = subprocess.run(
-            ["git", "-C", str(repo_root), "show", f":{rel}"],
-            capture_output=True,
-            text=True,
-        )
-        if show.returncode == 0:
-            targets.append((rel, Path(rel).name, show.stdout))
-    return targets
+    out = _git_text(repo_root, "diff", "--cached", "-z", "--relative", "--name-only", "--diff-filter=ACMR")
+    return [
+        (rel, Path(rel).name, _git_text(repo_root, "show", f":./{rel}"))
+        for rel in out.split("\0")
+        # Submodule entries have no blob to show.
+        if rel and not _git_text(repo_root, "ls-files", "-s", "--", rel).startswith("160000")
+    ]
 
 
 def scan_secrets(repo_root: Path, base_ref: str | None, props_mod: Any, staged: bool = False) -> dict[str, Any]:
     findings: list[dict[str, Any]] = []
+    local_profiles = props_mod._load_local_profiles(repo_root, None, staged=staged)
     targets: list[tuple[str, str, str]] = []
     if staged:
         targets = _staged_secret_targets(repo_root)
@@ -314,13 +290,14 @@ def scan_secrets(repo_root: Path, base_ref: str | None, props_mod: Any, staged: 
             continue
 
         # Spring config property literal secret check (exempt local/dev profiles)
-        if props_mod.is_spring_config_file(rel) and not props_mod.LOCAL_OR_DEV_CONFIG_RE.match(name):
+        if props_mod.is_spring_config_file(rel) and props_mod.is_non_local_config(rel, local_profiles):
+            local_lines = props_mod._local_profile_lines(rel, text, local_profiles)
             if Path(rel).suffix.lower() in (".yml", ".yaml"):
                 leaves, _ = props_mod.parse_yaml_keys(text)
             else:
                 leaves = props_mod.parse_properties_keys(text)
             for lineno, raw_key, raw_val in leaves:
-                if is_literal_secret(raw_key, raw_val):
+                if lineno not in local_lines and is_literal_secret(raw_key, raw_val):
                     findings.append(
                         {
                             "file": rel,
@@ -363,6 +340,8 @@ def scan_history(repo_root: Path, limit: int, props_mod: Any) -> dict[str, Any]:
         ["git", "-C", str(repo_root), "log", "-p", "--no-color", f"-n{limit}", "--format=COMMIT:%H"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=120,
     )
     if res.returncode != 0:
@@ -377,6 +356,7 @@ def scan_history(repo_root: Path, limit: int, props_mod: Any) -> dict[str, Any]:
     seen: set[tuple[str, str, str]] = set()
     cur_commit = ""
     cur_file = ""
+    local_profiles = props_mod._load_local_profiles(repo_root, None)
 
     for line in res.stdout.splitlines():
         if line.startswith("COMMIT:"):
@@ -404,8 +384,7 @@ def scan_history(repo_root: Path, limit: int, props_mod: Any) -> dict[str, Any]:
                     }
                 )
         # Also catch YAML/properties literal secrets committed to non-local config files
-        fname = Path(cur_file).name
-        if props_mod.is_spring_config_file(cur_file) and not props_mod.LOCAL_OR_DEV_CONFIG_RE.match(fname):
+        if props_mod.is_spring_config_file(cur_file) and props_mod.is_non_local_config(cur_file, local_profiles):
             m = re.match(r"""^\s*([A-Za-z0-9_.-]+)\s*[:=]\s*(.+?)\s*$""", added)
             if m and is_literal_secret(m.group(1), m.group(2)):
                 sig = (cur_commit, cur_file, "literal-secret-in-config")
@@ -433,13 +412,24 @@ def scan_dockerfile_text(rel: str, text: str) -> list[dict[str, Any]]:
     """Check one Dockerfile's text for a non-root USER and bounded JVM memory flags."""
     findings: list[dict[str, Any]] = []
 
-    user_lines: list[tuple[int, str]] = []
+    # (line, user) in effect for the current stage; a stage built FROM an earlier one inherits its USER.
+    effective: tuple[int, str] | None = None
+    stages: dict[str, tuple[int, str] | None] = {}
+    alias = ""
     for idx, ln in enumerate(text.splitlines(), 1):
-        if re.match(r"^\s*FROM\s+", ln, re.IGNORECASE):
-            user_lines = []
-        elif re.match(r"^\s*USER\s+", ln, re.IGNORECASE):
-            user_lines.append((idx, ln.strip()))
-    if not user_lines:
+        from_m = DOCKER_FROM_RE.match(ln)
+        user_m = re.match(r"^\s*USER\s+(\S+)", ln, re.IGNORECASE)
+        if from_m:
+            image = from_m.group("image")
+            # Distroless-style `:nonroot` tags already run as an unprivileged user.
+            tag = image.split("@")[0].rpartition(":")[2].lower()
+            effective = stages.get(image.lower(), (idx, "nonroot") if "nonroot" in tag else None)
+            alias = (from_m.group("alias") or "").lower()
+        elif user_m:
+            effective = (idx, user_m.group(1).strip("\"'").split(":")[0].lower())
+        if alias:
+            stages[alias] = effective
+    if effective is None:
         findings.append(
             {
                 "file": rel,
@@ -448,19 +438,15 @@ def scan_dockerfile_text(rel: str, text: str) -> list[dict[str, Any]]:
                 "message": f"{rel}:1: Dockerfile has no non-root USER instruction",
             }
         )
-    else:
-        last_ln, last_user = user_lines[-1]
-        parts = last_user.split(None, 1)
-        user_val = parts[1].strip().split(":")[0].lower() if len(parts) > 1 else ""
-        if user_val in ("root", "0"):
-            findings.append(
-                {
-                    "file": rel,
-                    "line": last_ln,
-                    "rule": "dockerfile-root-user",
-                    "message": f"{rel}:{last_ln}: final Dockerfile USER is root ({user_val})",
-                }
-            )
+    elif effective[1] in ("root", "0"):
+        findings.append(
+            {
+                "file": rel,
+                "line": effective[0],
+                "rule": "dockerfile-root-user",
+                "message": f"{rel}:{effective[0]}: final Dockerfile USER is root ({effective[1]})",
+            }
+        )
     for idx, raw_ln in enumerate(text.splitlines(), 1):
         stripped = raw_ln.strip()
         if not stripped or stripped.startswith("#"):
@@ -568,6 +554,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--history-limit", type=int, default=200, help="Max git commits for --history (default: 200)")
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     args = parser.parse_args(argv)
+    if args.staged and (args.base or not args.secrets):
+        parser.error("--staged requires --secrets and cannot be combined with --base")
 
     repo_root = Path(args.root).expanduser().resolve()
     if not repo_root.is_dir():

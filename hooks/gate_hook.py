@@ -306,7 +306,7 @@ def _wiki_script(scripts_dir: Path) -> Path:
 
 def _wiki_messages(repo_root: Path, scripts_dir: Path, timeout_s: float) -> list[str]:
     wiki = _wiki_script(scripts_dir)
-    if not wiki.is_file():
+    if not wiki.is_file() or not (repo_root / "AGENTS.md").is_file():
         return []
     try:
         proc = subprocess.run(
@@ -422,6 +422,7 @@ def _handle_post_edit(payload: dict[str, Any], fmt: str) -> int:
                 str(gate_script),
                 "--repo-root",
                 str(repo_root),
+                "--no-maven",
                 "--file",
                 str(resolved),
             ]
@@ -812,7 +813,7 @@ def _handle_pre_push(payload: dict[str, Any], fmt: str) -> int:
     timeout_s = _subprocess_timeout(DEFAULT_PRE_PUSH_TIMEOUT)
     failures: list[str] = []
     checked_repos: set[Path] = set()
-    strict_mode = _is_strict_mode()
+    strict_mode = False
 
     for cdir, _rest in pushes:
         start_dir = Path(cdir).expanduser() if cdir else default_cwd
@@ -830,6 +831,7 @@ def _handle_pre_push(payload: dict[str, Any], fmt: str) -> int:
             )
         except subprocess.TimeoutExpired:
             failures.append("git rev-parse timed out")
+            strict_mode = strict_mode or _is_strict_mode(start_dir)
             continue
         if git_top.returncode != 0 or not git_top.stdout.strip():
             continue
@@ -837,8 +839,7 @@ def _handle_pre_push(payload: dict[str, Any], fmt: str) -> int:
         if repo_root in checked_repos:
             continue
         checked_repos.add(repo_root)
-        if _is_strict_mode(repo_root):
-            strict_mode = True
+        failures_before = len(failures)
 
         push_base: str | None = None
         try:
@@ -978,6 +979,10 @@ def _handle_pre_push(payload: dict[str, Any], fmt: str) -> int:
                     failures.append(f"verify-drift: {_first_detail(vd, 'DRIFT:')}")
             except subprocess.TimeoutExpired:
                 failures.append(f"verify-drift: timed out after {timeout_s:g}s")
+
+        # Only a repo that failed its own gates may turn the push into a block.
+        if len(failures) > failures_before and _is_strict_mode(repo_root):
+            strict_mode = True
 
     if failures:
         return _emit_pre_push_failure(fmt, "; ".join(failures), strict_mode)

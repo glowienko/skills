@@ -234,7 +234,7 @@ Run the exact same deterministic JVM gates in any repo's CI with zero pip/npm in
   with: { fetch-depth: 0 } # enables merge-base diffing on stale PR branches
 - run: ./mvnw test
 - uses: glowienko/skills/actions/jvm-gates@master
-  with: { run-test-proof: "true", run-static: "true", run-drift: "true" }
+  with: { run-test-proof: "true", run-static: "true", run-contracts: "true", run-drift: "true" }
 ```
 
 ---

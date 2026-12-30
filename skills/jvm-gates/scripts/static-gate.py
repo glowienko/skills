@@ -3,7 +3,7 @@
 static-gate.py: detekt + ktlint on changed Kotlin files, reporting only what the change introduced.
 
 Usage: static-gate.py --base REF [--fix]
-       static-gate.py --staged [--fix-disabled]
+       static-gate.py --staged
   --staged  Run detekt/ktlint over staged index blobs (`git show :<path>`) and diff against
             HEAD, so unstaged working-tree edits never affect a pre-commit run (no --fix)
   --fix   `ktlint -F` first (implementation only; review stays read-only): new files always,
@@ -41,7 +41,20 @@ FINDING = re.compile(r"^(?P<path>.+?\.kts?):(?P<line>\d+):(?:\d+:)?\s*(?P<msg>.*
 
 
 def git(*args: str) -> str:
-    return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+    return subprocess.run(
+        ["git", *args], check=True, capture_output=True, text=True, encoding="utf-8", errors="replace"
+    ).stdout
+
+
+def copy_blob(spec: str, dest: str) -> bool:
+    """Write a git blob byte for byte (sources are not always UTF-8); False when it does not exist."""
+    r = subprocess.run(["git", "show", spec], capture_output=True)
+    if r.returncode != 0:
+        return False
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    with open(dest, "wb") as fh:
+        fh.write(r.stdout)
+    return True
 
 
 def changed_kotlin(base: str) -> tuple[dict[str, str], set[str]]:
@@ -85,12 +98,7 @@ def staged_snapshot(files: list[str], root: str) -> str:
     if os.path.isfile(os.path.join(root, ".editorconfig")):
         shutil.copy(os.path.join(root, ".editorconfig"), tmp)
     for f in files:
-        r = subprocess.run(["git", "show", f":{f}"], capture_output=True, text=True)
-        if r.returncode == 0:
-            dest = os.path.join(tmp, f)
-            os.makedirs(os.path.dirname(dest) or tmp, exist_ok=True)
-            with open(dest, "w", encoding="utf-8") as fh:
-                fh.write(r.stdout)
+        copy_blob(f":{f}", os.path.join(tmp, f))
     return tmp
 
 
@@ -171,11 +179,7 @@ def base_snapshot(base: str, files: dict[str, str], root: str) -> tuple[str, lis
         shutil.copy(os.path.join(root, ".editorconfig"), tmp)
     present = []
     for f, old in files.items():
-        r = subprocess.run(["git", "show", f"{base}:{old}"], capture_output=True, text=True)
-        if r.returncode == 0:
-            os.makedirs(os.path.dirname(os.path.join(tmp, f)) or tmp, exist_ok=True)
-            with open(os.path.join(tmp, f), "w", encoding="utf-8") as fh:
-                fh.write(r.stdout)
+        if copy_blob(f"{base}:{old}", os.path.join(tmp, f)):
             present.append(f)
     return tmp, present
 
@@ -186,8 +190,8 @@ def main() -> int:
     ap.add_argument("--staged", action="store_true", help="Compare staged index blobs against HEAD")
     ap.add_argument("--fix", action="store_true")
     args = ap.parse_args()
-    if not args.base and not args.staged:
-        ap.error("one of --base or --staged is required")
+    if bool(args.base) == args.staged:
+        ap.error("exactly one of --base or --staged is required")
     if args.fix and args.staged:
         ap.error("--fix cannot be combined with --staged")
     try:

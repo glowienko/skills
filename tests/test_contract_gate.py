@@ -115,6 +115,8 @@ class ContractGateTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("BLOCKER [contract]: api/order.avsc: removed Avro field 'id' without a default", res.stdout)
 
+        # Reset to the base commit: the second scenario is a fresh diff, not a field re-add on top of the first.
+        _git(self.repo, "reset", "--hard", "HEAD~1")
         with_default = dict(BASE_AVRO)
         with_default["fields"] = [f for f in BASE_AVRO["fields"] if f["name"] != "note"]
         self._commit_change("api/order.avsc", json.dumps(with_default))

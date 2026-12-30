@@ -6,8 +6,8 @@ Usage:
 
 Checks:
   a. Backticked repo-relative paths (`src/...`, `skills/...`, `docs/...`, `*.kt`, `*.java`,
-     `*.yml`, `*.yaml`, `*.sql`) exist; paths tagged `(new)` or `create`/`add` on the same
-     line are ignored.
+     `*.yml`, `*.yaml`, `*.sql`) exist; paths tagged `(new)`, or preceded by `create`/`add`
+     on the same line, are ignored.
   b. Unfilled placeholders: `TODO`, `TBD`, `???`, `<placeholder>`.
   c. Existing `docs/adr/*.md` files matching package/module tokens mentioned in the plan.
   d. An explicit Oracle section (`## Oracle`, `### Oracle`, `Acceptance oracle`, or `oracle:`).
@@ -28,7 +28,11 @@ from pathlib import Path
 
 BACKTICK_RE = re.compile(r"`([^`\n]+)`")
 PLACEHOLDER_RE = re.compile(r"\b(?:TODO|TBD)\b|\?\?\?|(?i:<[^>\n>]*placeholder[^>\n>]*>)")
-ORACLE_RE = re.compile(r"(?im)^\s*(?:#{1,6}\s+)?(?:acceptance\s+)?oracle\b")
+# A heading, `Acceptance oracle`, or an `oracle:` label; prose such as "Oracle Database stays" does not count.
+ORACLE_RE = re.compile(
+    r"(?im)^\s*(?:[-*]\s+)?(?:#{1,6}\s+(?:\d+[.)]\s+)?(?:acceptance\s+)?oracle\b(?!\s+(?:database|db)\b)"
+    r"|\**acceptance\s+oracle\b|\**oracle\**\s*:)"
+)
 PATH_PREFIXES = ("src/", "skills/", "docs/")
 PATH_SUFFIXES = (".kt", ".java", ".yml", ".yaml", ".sql")
 STOP_TOKENS = {
@@ -55,8 +59,9 @@ def _looks_like_path(candidate: str) -> bool:
 
 
 def _tagged_new(line: str, start: int, end: int) -> bool:
-    window = line[max(0, start - 24): start] + line[end: end + 24]
-    return bool(re.search(r"\(new\)|\b(?:create|add|adds)\b", window, re.IGNORECASE))
+    if re.search(r"\(new\)|\b(?:create|add)s?\b", line[:start], re.IGNORECASE):
+        return True
+    return bool(re.search(r"\(new\)|\b(?:create|add)s?\b", line[end : end + 24], re.IGNORECASE))
 
 
 def _find_plan_tokens(text: str) -> set[str]:

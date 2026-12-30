@@ -817,6 +817,7 @@ class ReusableActionTests(unittest.TestCase):
             "RUN_DRIFT": "false",
             "STRICT_PROPS": "true",
             "RUN_SECRETS": "true",
+            "RUN_CONTRACTS": "true",
             "RUN_DOCS_VERIFY": "true",
             **overrides,
         }
@@ -831,7 +832,7 @@ class ReusableActionTests(unittest.TestCase):
     def test_action_yml_valid_and_runs_against_clean_jvm_repo(self) -> None:
         self.assertTrue(ACTION_YML.is_file())
         raw = ACTION_YML.read_text(encoding="utf-8")
-        for token in ("base-ref:", "run-static:", "run-drift:", "run-secrets:", "test-proof.py", "jvm-invariant-gate.py", "spring-props-gate.py", "static-gate.py", "security-scan.py", "verify-drift.sh"):
+        for token in ("base-ref:", "run-static:", "run-drift:", "run-secrets:", "run-contracts:", "test-proof.py", "jvm-invariant-gate.py", "spring-props-gate.py", "static-gate.py", "security-scan.py", "contract-gate.py", "verify-drift.sh"):
             self.assertIn(token, raw)
 
         tmp = Path(tempfile.mkdtemp(prefix="test-jvm-action-"))
@@ -923,6 +924,40 @@ class ReusableActionTests(unittest.TestCase):
             res_head = self._run_action(repo, INPUT_BASE_REF="HEAD")
             self.assertEqual(res_head.returncode, 2, res_head.stdout + res_head.stderr)
             self.assertIn("equals HEAD", res_head.stderr)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_action_runs_contract_gate_unless_disabled(self) -> None:
+        raw = ACTION_YML.read_text(encoding="utf-8")
+        self.assertIn("default: \"true\"", raw.split("run-contracts:")[1].split("run-docs-verify:")[0])
+        for token in ("run-contracts:", "RUN_CONTRACTS", "contract-gate.py"):
+            self.assertIn(token, raw)
+        # GitHub expressions stay in env:, never interpolated into the shell body.
+        self.assertNotIn("${{", self._action_script())
+
+        base = "openapi: 3.0.3\npaths:\n  /a:\n    get:\n      summary: x\n    post:\n      summary: y\n"
+        removed = "openapi: 3.0.3\npaths:\n  /a:\n    get:\n      summary: x\n"
+        tmp = Path(tempfile.mkdtemp(prefix="test-jvm-action-contracts-"))
+        try:
+            repo = tmp / "svc"
+            repo.mkdir()
+            _init_git_repo(repo)
+            (repo / "api").mkdir()
+            (repo / "api" / "openapi.yaml").write_text(base, encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "base")
+            (repo / "api" / "openapi.yaml").write_text(removed, encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "drop post")
+
+            res = self._run_action(repo, INPUT_BASE_REF="HEAD~1")
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn("CONTRACTS: FAIL", res.stdout)
+            self.assertIn("POST /a", res.stdout)
+
+            res_off = self._run_action(repo, INPUT_BASE_REF="HEAD~1", RUN_CONTRACTS="false")
+            self.assertEqual(res_off.returncode, 0, res_off.stdout + res_off.stderr)
+            self.assertNotIn("CONTRACTS:", res_off.stdout)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

@@ -58,6 +58,7 @@ python3 -B - \
   tests/test_gate_precision.py \
   skills/refine-plan/scripts/plan-preflight.py \
   tests/test_contract_gate.py \
+  tests/test_shift_left_hardening.py \
   tests/test_plan_preflight.py \
   tests/test_static_gate.py \
   tests/test_test_proof.py \
@@ -299,6 +300,7 @@ run_section "26. Unit tests: safety scripts (release-watch, monitor, pr-ci-watch
 run_section "30. Unit tests: repo-local .githooks" ./tests/test-githooks.sh
 run_section "31. Unit tests: plan-preflight.py" python3 -B -m unittest -v tests/test_plan_preflight.py
 run_section "32. Unit tests: contract-gate.py" python3 -B -m unittest -v tests/test_contract_gate.py
+run_section "33. Unit tests: shift-left hardening regressions" python3 -B -m unittest -v tests/test_shift_left_hardening.py
 
 if [ "$JOBS" -gt 1 ]; then
   FAILED_RC=0

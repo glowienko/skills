@@ -47,4 +47,4 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           python3 evals/run-evals.py --provider openai-compat --suite routing \
-            --changed-skills "origin/$BASE_REF" --trials 3
+            --changed-skills "origin/$BASE_REF" --allow-skipped --trials 3

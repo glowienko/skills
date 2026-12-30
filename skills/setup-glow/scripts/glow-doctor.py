@@ -222,13 +222,14 @@ def check_shift_left_readiness(repo: Path) -> list[tuple[str, str, str]]:
     checks: list[tuple[str, str, str]] = []
 
     if kotlin_present:
-        if "plugin.spring" in low:
+        # Gradle ids, version-catalog aliases, and kotlin-maven-plugin <compilerPlugins> entries.
+        if re.search(r"plugin\.spring|kotlin[.-]spring|allopen|<plugin>\s*spring\s*</plugin>", low):
             checks.append(("✓", "Kotlin plugin.spring", "configured"))
         else:
             checks.append(
                 ("!", "Kotlin plugin.spring", 'missing — add kotlin("plugin.spring") to the build')
             )
-        if "plugin.jpa" in low:
+        if re.search(r"plugin\.jpa|kotlin[.-]jpa|noarg|<plugin>\s*jpa\s*</plugin>", low):
             checks.append(("✓", "Kotlin plugin.jpa", "configured"))
         else:
             checks.append(("!", "Kotlin plugin.jpa", 'missing — add kotlin("plugin.jpa") to the build'))
