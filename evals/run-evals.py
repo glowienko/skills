@@ -34,6 +34,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import socket
 import statistics
 import subprocess
@@ -1290,6 +1291,7 @@ class HermesCliProvider:
                 stream_chunks.append(ev["text"])
             elif ev_type == "result":
                 result_event = ev
+                sandbox_harness.record_hermes_session_id(ev.get("session_id"))
 
         if result_event is None:
             err_msg = (proc.stderr or proc.stdout or f"hermes exited {proc.returncode} without result JSON").strip()
@@ -3428,11 +3430,30 @@ def _compute_datasets_sha256(root: Path) -> str:
     return h.hexdigest()[:16]
 
 
+def _exit_on_sigterm() -> Any:
+    """Turn SIGTERM into SystemExit so main()'s finally still deletes the run's sessions.
+
+    Without this a `kill` or a CI cancel skips the finally block and leaks the sessions, exactly like
+    SIGKILL. Returns the previous handler, or None when not on the main thread (signal() refuses there).
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return None
+
+    def _handler(signum: int, _frame: Any) -> None:
+        raise SystemExit(128 + signum)
+
+    return signal.signal(signal.SIGTERM, _handler)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
+    prev_sigterm = _exit_on_sigterm()
     try:
         return _run(args)
     finally:
+        # Restore first: a second SIGTERM must kill the cleanup rather than interrupt it half-done.
+        if prev_sigterm is not None:
+            signal.signal(signal.SIGTERM, prev_sigterm)
         if not args.keep_sessions:
             deleted, failed = sandbox_harness.delete_hermes_sessions()
             if deleted:

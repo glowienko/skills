@@ -1554,6 +1554,7 @@ def apply_mock_sandbox_patch(
 
 
 _HERMES_SESSION_RE = re.compile(r"^Session: ([\w-]+)\s*$", re.MULTILINE)
+_HERMES_SESSION_ID_RE = re.compile(r"^[\w-]+$")
 _hermes_session_ids: set[str] = set()
 _hermes_session_lock = threading.Lock()
 
@@ -1563,6 +1564,16 @@ def record_hermes_session(stderr: str | bytes | None) -> None:
     text = stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else (stderr or "")
     with _hermes_session_lock:
         _hermes_session_ids.update(_HERMES_SESSION_RE.findall(text))
+
+
+def record_hermes_session_id(session_id: str | None) -> None:
+    """Remember a session ID reported on stdout: the stream-json result envelope carries it too, so a
+    hermes build that stops printing the stderr banner still gets cleaned up."""
+    text = (session_id or "").strip()
+    if not _HERMES_SESSION_ID_RE.match(text):
+        return
+    with _hermes_session_lock:
+        _hermes_session_ids.add(text)
 
 
 def delete_hermes_sessions(*, workers: int = 4) -> tuple[int, list[str]]:
@@ -1680,6 +1691,7 @@ def invoke_hermes_sandbox(
             stream_chunks.append(ev["text"])
         elif ev_type == "result":
             result_event = ev
+            record_hermes_session_id(ev.get("session_id"))
 
     if result_event is None:
         err_msg = (proc.stderr or proc.stdout or f"hermes exited {proc.returncode} without result JSON").strip()
