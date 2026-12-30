@@ -4,6 +4,12 @@ All notable changes to `glowienko/skills` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.16] - 2026-12-30
+
+### Fixed
+- `evals/sandbox_harness.py` retries the sandbox fixture copy instead of failing a whole eval run on a transient filesystem error (bare `shutil.Error` showed up as an unhandled trial exception in CI).
+- Session cleanup after a `hermes-cli` run deletes `min(16, max(4, cpu_count))` sessions at a time: ~0.7s per session instead of ~2.4s, so a 3-trial routing run's ~220 deletes drop from ~9min to ~2.5min.
+
 ## [0.9.15] - 2026-12-25
 
 ### Added
