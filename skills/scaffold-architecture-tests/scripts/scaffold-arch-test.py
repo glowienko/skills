@@ -230,11 +230,11 @@ def render_kotlin(base_pkg: str, class_name: str, freeze: bool, modulith: bool) 
 
     body = konsist_layer_test(base_pkg) if not freeze else ""
     if modulith:
-        body += f'''
+        body += '''
     @Test
-    fun `modulith modules verify`() {{
+    fun `modulith modules verify`() {
         ApplicationModules.of(BASE_PACKAGE).verify()
-    }}
+    }
 '''
     return (
         f"package {base_pkg}\n\n"

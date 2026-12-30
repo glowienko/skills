@@ -109,7 +109,7 @@ def findings(tool: list[str], cwd: str, files: list[str]) -> collections.Counter
         else (p.returncode != 0 and not out)
     )
     if failed:
-        tail = "\n".join(l for l in (p.stdout + p.stderr).splitlines() if not l.startswith("WARNING:"))[-1500:]
+        tail = "\n".join(ln for ln in (p.stdout + p.stderr).splitlines() if not ln.startswith("WARNING:"))[-1500:]
         raise ToolError(f"{tool[0]} failed (exit {p.returncode}):\n{tail}")
     return out
 

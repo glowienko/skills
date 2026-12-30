@@ -70,6 +70,14 @@ for rel in sys.argv[1:]:
 PY
 echo "ok - all Python scripts compile cleanly"
 
+echo "== 2b. Python static lint (ruff) =="
+if ! command -v ruff >/dev/null 2>&1; then
+  echo "ERROR: ruff is required (install: python3 -m pip install ruff==0.17.8)" >&2
+  exit 1
+fi
+ruff check .
+echo "ok - ruff static checks passed"
+
 echo "== 3. Node CLI syntax & JSON manifests =="
 node --check bin/cli.mjs
 python3 - <<'PY'

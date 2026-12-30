@@ -1272,7 +1272,7 @@ class ReviewHardeningRegressionTests(unittest.TestCase):
         )
         self.assertEqual(out["summary"]["overall"]["pass^k"], 1.0)
         self.assertEqual(len(events), 2)
-        for sys_p, spans in events.items():
+        for spans in events.values():
             self.assertEqual(len(spans), 4)
             first_end = spans[0][1]
             for later_start, _ in spans[1:]:
@@ -1454,7 +1454,7 @@ class SandboxAndSplitOutTests(unittest.TestCase):
             401,
             "Unauthorized",
             hdrs={},
-            fp=io.BytesIO(f'{{"error":"{long_prefix} {custom_key}"}}'.encode("utf-8")),
+            fp=io.BytesIO(f'{{"error":"{long_prefix} {custom_key}"}}'.encode()),
         )
         with mock.patch("urllib.request.urlopen", side_effect=http_err):
             r_err = prov.run("sys", "usr", case={"id": "c1", "kind": "routing"}, trial=1)

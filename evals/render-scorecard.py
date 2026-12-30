@@ -196,7 +196,7 @@ def render_svg(baseline: dict[str, Any], exec_ab: dict[str, Any] | None = None) 
         bars.append(("Exec · No-Skill Baseline", "", _safe_float(ab_base.get("pass^k"), 0.0), "barAmber", "#e3b341"))
 
     if len(bars) < 4:
-        for tier_name, tm in sorted((ov_tiers := (baseline["summary"].get("by_tier") or {})).items()):
+        for tier_name, tm in sorted((baseline["summary"].get("by_tier") or {}).items()):
             tier_rate = _tier_pass_rate(tm)
             if tier_rate is None:
                 continue

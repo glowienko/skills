@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [0.9.15] - 2026-12-30
 
 ### Added
+- **Ruff static lint gate:** `ruff.toml` (`target-version = "py39"`, `E4/E7/E9/F/I/B/UP`, `E501` off), a `ruff check .` section in `tests/run-all.sh`, and a pinned `ruff==0.17.8` step in `.github/workflows/ci.yml`; fixed all 22 findings (unused imports/variables, import order, ambiguous names, semicolon statements, placeholder-less f-string, unused loop variable, `encode("utf-8")`).
 - `tests/lint-skills.py` rejects host-specific tool identifiers (`grep_search`, `find_by_name`, `list_dir`, `run_command`, `StartLine*`/`EndLine*`) in `agents-src/*.md`, `skills/*/SKILL.md`, and `skills/*/references/*.md`, keeping neutral sources runnable across Claude Code, Copilot CLI, Antigravity, and Hermes.
 
 ### Changed

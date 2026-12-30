@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 
+
 def resolve_shared_scripts() -> str:
     here = os.path.dirname(os.path.realpath(__file__))
     candidates = [
@@ -50,7 +51,7 @@ def pr_meta(repo: str, pr: str) -> dict:
 
 def pr_files(repo: str, number: int) -> list[dict]:
     out = run("gh", "api", "--paginate", f"repos/{repo}/pulls/{number}/files", "--jq", ".[] | {filename, status, patch}")
-    return [json.loads(l) for l in out.splitlines() if l.strip()]
+    return [json.loads(ln) for ln in out.splitlines() if ln.strip()]
 
 
 def commentable_hunks(patch: str) -> list[dict[str, set[int]]]:
@@ -67,11 +68,16 @@ def commentable_hunks(patch: str) -> list[dict[str, set[int]]]:
         elif cur is None:
             continue
         elif line.startswith("+"):
-            cur["RIGHT"].add(new); new += 1
+            cur["RIGHT"].add(new)
+            new += 1
         elif line.startswith("-"):
-            cur["LEFT"].add(old); old += 1
+            cur["LEFT"].add(old)
+            old += 1
         elif not line.startswith("\\"):
-            cur["RIGHT"].add(new); cur["LEFT"].add(old); old += 1; new += 1
+            cur["RIGHT"].add(new)
+            cur["LEFT"].add(old)
+            old += 1
+            new += 1
     return hunks
 
 
