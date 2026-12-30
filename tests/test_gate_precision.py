@@ -418,5 +418,137 @@ class GatePrecisionTests(unittest.TestCase):
         self.assertIn("fresh: yes", res.stdout)
 
 
+class AdversarialEvasionTests(unittest.TestCase):
+    """Tricky formatting/syntax variants that must not evade the deterministic gates."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="test-gate-evasion-"))
+        self.repo = self.tmp / "svc"
+        self.repo.mkdir()
+        _init_repo(self.repo)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run_inv(self, *extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(INVARIANT_GATE), "--base", "HEAD", *extra],
+            cwd=str(self.repo),
+            capture_output=True,
+            text=True,
+        )
+
+    def _run_props(self, *extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(PROPS_GATE), "--base", "HEAD", *extra],
+            cwd=str(self.repo),
+            capture_output=True,
+            text=True,
+        )
+
+    def test_multiline_transactional_private_blocks_and_public_passes(self) -> None:
+        _write(
+            self.repo,
+            "src/main/kotlin/com/acme/MultiLineTx.kt",
+            "package com.acme\n\nclass MultiLineTx {\n"
+            "    @Transactional(\n"
+            "        propagation = Propagation.REQUIRED\n"
+            "    )\n"
+            "    private fun bad() {}\n"
+            "    @Transactional(\n"
+            "        readOnly = true\n"
+            "    )\n"
+            "    fun okay() {}\n"
+            "}\n",
+        )
+        res = self._run_inv()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("transactional-on-private", res.stdout)
+        self.assertEqual(res.stdout.count("transactional-on-private"), 1, res.stdout)
+
+    def test_kotlin_thread_alias_and_fully_qualified_sleep_block(self) -> None:
+        _write(
+            self.repo,
+            "src/main/kotlin/com/acme/Alias.kt",
+            "package com.acme\n\nimport java.lang.Thread as T\n\n"
+            "class Alias {\n"
+            "    fun a() { T.sleep(10) }\n"
+            "    fun b() { java.lang.Thread.sleep(20) }\n"
+            "}\n",
+        )
+        res = self._run_inv()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("blocking-sleep", res.stdout)
+        lines = [ln for ln in res.stdout.splitlines() if "blocking-sleep" in ln]
+        self.assertEqual(len(lines), 2, res.stdout)
+
+    def test_chained_runcatching_in_suspend_blocks_and_getorthrow_passes(self) -> None:
+        _write(
+            self.repo,
+            "src/main/kotlin/com/acme/Chain.kt",
+            "package com.acme\n\nclass Chain {\n"
+            "    suspend fun swallowed(): String = runCatching {\n"
+            "        \"x\"\n"
+            "    }.map { it }.getOrNull()\n\n"
+            "    suspend fun rethrown(): String = runCatching { \"x\" }.getOrThrow()\n"
+            "}\n",
+        )
+        res = self._run_inv()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        lines = [ln for ln in res.stdout.splitlines() if "run-catching-in-suspend" in ln]
+        self.assertEqual(len(lines), 1, res.stdout)
+        self.assertIn("Chain.kt:4", lines[0])
+
+    def test_multiline_entity_data_class_with_qualified_annotations(self) -> None:
+        _write(
+            self.repo,
+            "src/main/kotlin/com/acme/BadEntity.kt",
+            "package com.acme\n\nimport jakarta.persistence.Entity\n\n"
+            "@Entity\n"
+            "@jakarta.persistence.Table(name = \"bad\")\n"
+            "class BadEntity(\n"
+            "    val name: String\n"
+            ")\n",
+        )
+        res = self._run_inv()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("BLOCKER [entity-missing-id]", res.stdout)
+
+        _write(
+            self.repo,
+            "src/main/kotlin/com/acme/BadEntity.kt",
+            "package com.acme\n\nimport jakarta.persistence.Entity\n\n"
+            "@Entity\n"
+            "@jakarta.persistence.Table(name = \"good\")\n"
+            "class BadEntity(\n"
+            "    @field:Id val id: java.util.UUID\n"
+            "    val name: String\n"
+            ")\n",
+        )
+        res_ok = self._run_inv()
+        self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+
+    def test_flow_style_unsafe_yaml_blocks_and_safe_flow_passes(self) -> None:
+        _write(
+            self.repo,
+            "src/main/resources/application.yml",
+            'management: {endpoints: {web: {exposure: {include: "*"}}}}\n'
+            "spring: {jpa: {hibernate: {ddl-auto: update}}}\n",
+        )
+        res = self._run_props()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("actuator-unsafe-exposure", res.stdout)
+        self.assertIn("jpa-ddl-auto-unsafe", res.stdout)
+
+        _write(
+            self.repo,
+            "src/main/resources/application.yml",
+            'management: {endpoints: {web: {exposure: {include: "health,info"}}}}\n'
+            "spring: {jpa: {hibernate: {ddl-auto: validate}}}\n",
+        )
+        res_ok = self._run_props()
+        self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+        self.assertNotIn("BLOCKER", res_ok.stdout)
+
 if __name__ == "__main__":
     unittest.main()

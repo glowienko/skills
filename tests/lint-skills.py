@@ -30,6 +30,12 @@ Checks:
      `skills/*/SKILL.md`, and `skills/*/references/*.md`
  12. Agent budget parity: every `agents-src/*.md` declares a `- **Hard budget:**` line and all
      share the same exploration-turn / read-call / line numbers
+ 13. Routing eval parity (when evals/routing/{train,holdout}.jsonl exist): every skill has a train
+     case as `expected_skill`, every auto-invocable skill has a holdout case, and train/holdout
+     prompt sets are strictly disjoint
+ 14. Orphan skill files: every file under `skills/<name>/references/*.md` and
+     `skills/<name>/scripts/*` is referenced by a SKILL.md, a reference doc, or another script
+     (ignoring `__pycache__`, `glow_*.py` helpers, and `detekt.yml`)
 
 Exit codes:
   0  PASS
@@ -281,6 +287,140 @@ def check_agent_budget_parity(root: Path) -> list[str]:
             errors.append(
                 f"agents-src budget mismatch: {name} -> {list(nums)} (keep agents on one shared budget)"
             )
+    return errors
+
+
+ROUTING_DIR = "evals/routing"
+ORPHAN_IGNORED_DIRNAMES = frozenset(
+    {".git", "__pycache__", "dist", "skills-reviews", ".scratch", "node_modules", "tests", "evals", ".ruff_cache"}
+)
+ORPHAN_IGNORED_FILENAMES = frozenset({"detekt.yml"})
+ORPHAN_TEXT_SUFFIXES = frozenset({".md", ".py", ".sh", ".mjs", ".json", ".yml", ".yaml", ".txt"})
+
+
+def _skill_auto_invocable(skill_md: Path) -> bool:
+    try:
+        text = skill_md.read_text(encoding="utf-8")
+    except OSError:
+        return True
+    fm, fm_err = parse_frontmatter(text)
+    if fm_err or fm is None:
+        return True
+    return str(fm.get("disable-model-invocation", "false")).strip().lower() != "true"
+
+
+def _load_jsonl_cases(path: Path, rel: str, errors: list[str]) -> list[dict[str, object]]:
+    cases: list[dict[str, object]] = []
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError as exc:
+            errors.append(f"{rel}:{lineno}: invalid JSON: {exc}")
+            continue
+        if isinstance(obj, dict):
+            cases.append(obj)
+    return cases
+
+
+def check_routing_eval_parity(root: Path) -> list[str]:
+    train_path = root / ROUTING_DIR / "train.jsonl"
+    holdout_path = root / ROUTING_DIR / "holdout.jsonl"
+    if not (train_path.is_file() and holdout_path.is_file()):
+        return []
+    errors: list[str] = []
+    train = _load_jsonl_cases(train_path, f"{ROUTING_DIR}/train.jsonl", errors)
+    holdout = _load_jsonl_cases(holdout_path, f"{ROUTING_DIR}/holdout.jsonl", errors)
+
+    def expected_skills(cases: list[dict[str, object]]) -> set[str]:
+        out: set[str] = set()
+        for case in cases:
+            val = case.get("expected_skill")
+            if isinstance(val, str) and val:
+                out.add(val)
+        return out
+
+    train_skills = expected_skills(train)
+    holdout_skills = expected_skills(holdout)
+    skills_dir = root / "skills"
+    if skills_dir.is_dir():
+        for entry in sorted(skills_dir.iterdir()):
+            skill_md = entry / "SKILL.md"
+            if not entry.is_dir() or not skill_md.is_file():
+                continue
+            if entry.name not in train_skills:
+                errors.append(
+                    f"{ROUTING_DIR}/train.jsonl: missing routing case for skill `{entry.name}` "
+                    "(every skill needs an expected_skill entry)"
+                )
+            if _skill_auto_invocable(skill_md) and entry.name not in holdout_skills:
+                errors.append(
+                    f"{ROUTING_DIR}/holdout.jsonl: auto-invocable skill `{entry.name}` has no holdout case"
+                )
+
+    def prompts(cases: list[dict[str, object]]) -> set[str]:
+        out: set[str] = set()
+        for case in cases:
+            val = case.get("prompt")
+            if isinstance(val, str) and val.strip():
+                out.add(val.strip().lower())
+        return out
+
+    overlap = prompts(train) & prompts(holdout)
+    if overlap:
+        errors.append(
+            f"{ROUTING_DIR}: train/holdout prompt sets must be strictly disjoint "
+            f"({len(overlap)} duplicate prompt(s))"
+        )
+    return errors
+
+
+def check_orphan_skill_files(root: Path) -> list[str]:
+    skills_dir = root / "skills"
+    if not skills_dir.is_dir():
+        return []
+    candidates: list[Path] = []
+    for skill_dir in sorted(skills_dir.iterdir()):
+        if not skill_dir.is_dir():
+            continue
+        refs_dir = skill_dir / "references"
+        if refs_dir.is_dir():
+            candidates.extend(p for p in sorted(refs_dir.glob("*.md")) if p.is_file())
+        scripts_dir = skill_dir / "scripts"
+        if scripts_dir.is_dir():
+            candidates.extend(p for p in sorted(scripts_dir.iterdir()) if p.is_file())
+    candidates = [
+        p
+        for p in candidates
+        if p.name not in ORPHAN_IGNORED_FILENAMES
+        and not (p.suffix == ".py" and p.name.startswith("glow_"))
+    ]
+    if not candidates:
+        return []
+
+    corpus: list[tuple[Path, str]] = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        if any(part in ORPHAN_IGNORED_DIRNAMES for part in path.relative_to(root).parts):
+            continue
+        if path.suffix.lower() in ORPHAN_TEXT_SUFFIXES or path.name == "wiki":
+            try:
+                corpus.append((path, path.read_text(encoding="utf-8", errors="ignore")))
+            except OSError:
+                continue
+
+    errors: list[str] = []
+    for candidate in candidates:
+        name = candidate.name
+        if any(other != candidate and name in text for other, text in corpus):
+            continue
+        rel = candidate.relative_to(root).as_posix()
+        errors.append(
+            f"{rel}: orphan file not referenced by any SKILL.md, reference doc, or script "
+            "(reference it or delete it)"
+        )
     return errors
 
 
@@ -708,6 +848,8 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
     errors.extend(check_hermes_guard_patterns(root))
     errors.extend(check_portable_tool_names(root))
     errors.extend(check_agent_budget_parity(root))
+    errors.extend(check_routing_eval_parity(root))
+    errors.extend(check_orphan_skill_files(root))
     errors.extend(check_py39_annotations(root))
 
     return errors

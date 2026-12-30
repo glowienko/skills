@@ -217,7 +217,7 @@ class LintSkillsTests(unittest.TestCase):
             'description: "Maintains memory: enforces write-back contract."\n'
             "disable-model-invocation: true\n"
             "argument-hint: '[gaps | verify | adrs]'\n"
-            "---\nBody\n",
+            "---\nRun `scripts/check.sh` and see references/guide.md.\n",
         )
         res = self._run()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -229,7 +229,7 @@ class LintSkillsTests(unittest.TestCase):
             "name: demo-skill\n"
             "description: >-\n"
             "  Maintains memory: enforces write-back contract. Use when auditing docs.\n"
-            "---\nBody\n",
+            "---\nRun `scripts/check.sh` and see references/guide.md.\n",
         )
         res = self._run()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -293,7 +293,8 @@ class LintSkillsTests(unittest.TestCase):
         self._write(
             "skills/demo-skill/SKILL.md",
             '---\nname: demo-skill\ndescription: Runs checks. Use when testing.\nallowed-tools: Bash("${CLAUDE_SKILL_DIR}/../jvm-gates/scripts/*" *)\nmetadata:\n  glow-requires: jvm-gates\n---\n'
-            "Run `../jvm-gates/scripts/helper.sh`.\n",
+            "Run `../jvm-gates/scripts/helper.sh`.\n"
+            "Run `scripts/check.sh` and see references/guide.md.\n",
         )
         res = self._run()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -411,7 +412,8 @@ class LintSkillsTests(unittest.TestCase):
     def _skill_with_body(self, body: str, description: str = "Runs demo checks. Use when testing.", extra: str = ""):
         self._write(
             "skills/demo-skill/SKILL.md",
-            f"---\nname: demo-skill\ndescription: {description}\n{extra}---\n{body}",
+            f"---\nname: demo-skill\ndescription: {description}\n{extra}---\n"
+            f"{body.rstrip()}\n\nRun `scripts/check.sh` and consult [guide](references/guide.md).\n",
         )
 
     def test_skill_over_400_line_budget_fails_and_no_byte_cap(self):
@@ -429,6 +431,7 @@ class LintSkillsTests(unittest.TestCase):
 
     def test_reference_line_budget_150_and_toc_required_over_100(self):
         self._write("skills/demo-skill/references/long.md", "".join(f"line {i}\n" for i in range(151)))
+        self._skill_with_body("See `references/long.md`.")
         bad_len = self._run()
         self.assertEqual(bad_len.returncode, 1)
         self.assertIn("references/long.md: 151 lines exceeds budget of 150", bad_len.stdout)
@@ -635,7 +638,7 @@ class LintSkillsTests(unittest.TestCase):
         self._skill_with_body(
             "Never run `kubectl get secret -o yaml|json|jsonpath` or base64-decode secret data "
             "(`kubectl describe secret` key names/sizes is the maximum).\n"
-            "Never run `exec ... env`. Use `scripts/check.sh` to inspect RBAC.\n"
+            "Never run `exec ... env`. Use `scripts/check.sh` and `scripts/app-config.sh` to inspect RBAC.\n"
         )
         self._write(
             "skills/demo-skill/scripts/app-config.sh",
@@ -732,6 +735,71 @@ class LintSkillsTests(unittest.TestCase):
         partial = self._run()
         self.assertEqual(partial.returncode, 1)
         self.assertIn("must state exploration turns, read calls, and lines", partial.stdout)
+
+
+    def _write_routing(self, train_lines, holdout_lines):
+        self._write("evals/routing/train.jsonl", "\n".join(json.dumps(x) for x in train_lines) + "\n")
+        self._write("evals/routing/holdout.jsonl", "\n".join(json.dumps(x) for x in holdout_lines) + "\n")
+
+    def test_routing_eval_parity_passes(self):
+        self._write_routing(
+            [{"id": "t1", "kind": "routing", "prompt": "run demo checks", "expected_skill": "demo-skill"}],
+            [{"id": "h1", "kind": "routing", "prompt": "holdout demo prompt", "expected_skill": "demo-skill"}],
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_routing_eval_parity_missing_train_or_holdout_fails(self):
+        self._write_routing(
+            [{"id": "t1", "kind": "routing", "prompt": "run demo checks", "expected_skill": "other-skill"}],
+            [],
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("train.jsonl: missing routing case for skill `demo-skill`", res.stdout)
+        self.assertIn("holdout.jsonl: auto-invocable skill `demo-skill` has no holdout case", res.stdout)
+
+        # disable-model-invocation skills do not require holdout coverage
+        self._write(
+            "skills/demo-skill/SKILL.md",
+            "---\nname: demo-skill\ndescription: Runs checks.\ndisable-model-invocation: true\n---\n"
+            "Run `scripts/check.sh` and see references/guide.md.\n",
+        )
+        self._write_routing(
+            [{"id": "t1", "kind": "routing", "prompt": "run demo checks", "expected_skill": "demo-skill"}],
+            [],
+        )
+        res2 = self._run()
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+
+    def test_routing_eval_disjointness_failure(self):
+        self._write_routing(
+            [{"id": "t1", "kind": "routing", "prompt": "same demo prompt", "expected_skill": "demo-skill"}],
+            [{"id": "h1", "kind": "routing", "prompt": "SAME DEMO PROMPT", "expected_skill": "demo-skill"}],
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("train/holdout prompt sets must be strictly disjoint", res.stdout)
+
+    def test_orphan_skill_files_detected_and_ignored_helpers(self):
+        self._write("skills/demo-skill/scripts/unused.sh", "#!/usr/bin/env bash\n")
+        self._write("skills/demo-skill/references/unused.md", "# Unused\n")
+        res = self._run()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("skills/demo-skill/scripts/unused.sh: orphan file", res.stdout)
+        self.assertIn("skills/demo-skill/references/unused.md: orphan file", res.stdout)
+
+        # Referencing them clears the orphan error
+        self._skill_with_body("Run `scripts/unused.sh` and see `references/unused.md`.")
+        ok = self._run()
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
+        # detekt.yml, glow_*.py helpers, and __pycache__ are ignored
+        self._write("skills/demo-skill/scripts/detekt.yml", "complexity: {}\n")
+        self._write("skills/demo-skill/scripts/glow_helper.py", "X = 1\n")
+        self._write("skills/demo-skill/scripts/__pycache__/x.pyc", "x")
+        ok2 = self._run()
+        self.assertEqual(ok2.returncode, 0, ok2.stdout + ok2.stderr)
 
 
 if __name__ == "__main__":

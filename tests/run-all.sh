@@ -8,7 +8,16 @@ cd "$ROOT"
 
 echo "== 1. Shell syntax (bash -n) =="
 find scripts skills tests -name '*.sh' -exec bash -n {} +
+bash -n .githooks/pre-commit .githooks/pre-push
 echo "ok - all shell scripts parse cleanly"
+
+echo "== 1b. Shellcheck (warning severity) =="
+if command -v shellcheck >/dev/null 2>&1; then
+  shellcheck -S warning scripts/*.sh skills/*/scripts/*.sh tests/*.sh .githooks/*
+  echo "ok - shellcheck passed"
+else
+  echo "skip - shellcheck not installed"
+fi
 
 echo "== 2. Python syntax (compile) =="
 python3 -B - \
@@ -21,6 +30,7 @@ python3 -B - \
   skills/jvm-gates/scripts/spring-props-gate.py \
   skills/jvm-gates/scripts/jvm-outline.py \
   skills/jvm-gates/scripts/security-scan.py \
+  skills/jvm-gates/scripts/contract-gate.py \
   skills/jvm-gates/scripts/dep-report.py \
   skills/spring-boot-upgrade/scripts/boot-upgrade-plan.py \
   skills/jvm-diagnose/scripts/threads.py \
@@ -46,6 +56,9 @@ python3 -B - \
   tests/test_hooks.py \
   tests/test_api_surface.py \
   tests/test_gate_precision.py \
+  skills/refine-plan/scripts/plan-preflight.py \
+  tests/test_contract_gate.py \
+  tests/test_plan_preflight.py \
   tests/test_static_gate.py \
   tests/test_test_proof.py \
   tests/test_jvm_invariant_gate.py \
@@ -232,11 +245,11 @@ import sys
 
 doc = json.loads(open(sys.argv[1], encoding="utf-8").read())
 overall = doc["summary"]["overall"]
-assert overall["cases"] == 111, overall
-assert overall["trials_total"] == 333, overall
+assert overall["cases"] == 113, overall
+assert overall["trials_total"] == 339, overall
 assert overall["pass@k"] == 1.0 and overall["pass^k"] == 1.0, overall
 assert set(doc["summary"]["by_tier"]) == {"regression", "capability"}, doc["summary"]["by_tier"]
-print("ok - evals/run-evals.py mock full-suite JSON verified (111 cases x 3 trials)")
+print("ok - evals/run-evals.py mock full-suite JSON verified (113 cases x 3 trials)")
 PY
 }
 
@@ -283,6 +296,9 @@ run_section "18. Unit tests: jvm-outline.py" python3 -B -m unittest -v tests/tes
 run_section "19. Unit tests: init-agent-repo.py" python3 -B -m unittest -v tests/test_init_agent_repo.py
 run_section "24. Unit tests: setup-glow (glow-doctor.py)" python3 -B -m unittest -v tests/test_glow_doctor.py
 run_section "26. Unit tests: safety scripts (release-watch, monitor, pr-ci-watch, argo-manual-sync)" ./tests/test-safety-scripts.sh
+run_section "30. Unit tests: repo-local .githooks" ./tests/test-githooks.sh
+run_section "31. Unit tests: plan-preflight.py" python3 -B -m unittest -v tests/test_plan_preflight.py
+run_section "32. Unit tests: contract-gate.py" python3 -B -m unittest -v tests/test_contract_gate.py
 
 if [ "$JOBS" -gt 1 ]; then
   FAILED_RC=0

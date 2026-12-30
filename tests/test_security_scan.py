@@ -175,5 +175,43 @@ class SecurityScanTests(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+    def test_staged_secrets_reads_index_and_ignores_unstaged_wip(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="glow-sec-staged-"))
+        try:
+            _git(tmp, "init", "-q")
+            _git(tmp, "config", "user.email", "test@example.com")
+            _git(tmp, "config", "user.name", "Test")
+            src = tmp / "src" / "main" / "kotlin" / "Leak.kt"
+            src.parent.mkdir(parents=True)
+            src.write_text("class Leak { val token = \"clean\" }\n", encoding="utf-8")
+            _git(tmp, "add", ".")
+            _git(tmp, "commit", "-q", "-m", "base")
+
+            leaked = 'class Leak {\n    val token = "ghp_01' + '23456789abcdefghijklmnopqrstuvwxyz"\n}\n'
+            src.write_text(leaked, encoding="utf-8")
+            _git(tmp, "add", "src/main/kotlin/Leak.kt")
+            # Unstaged WIP removes the secret; --staged still scans the index blob.
+            src.write_text("class Leak { val token = \"clean\" }\n", encoding="utf-8")
+            res = subprocess.run(
+                [sys.executable, str(SECURITY_SCAN), "--root", str(tmp), "--secrets", "--staged"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn("SECURITY: secrets FAIL", res.stdout)
+            self.assertIn("Leak.kt", res.stdout)
+
+            # Staging the clean version and leaking only in the worktree passes.
+            _git(tmp, "add", "src/main/kotlin/Leak.kt")
+            src.write_text(leaked, encoding="utf-8")
+            res_clean = subprocess.run(
+                [sys.executable, str(SECURITY_SCAN), "--root", str(tmp), "--secrets", "--staged"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res_clean.returncode, 0, res_clean.stdout + res_clean.stderr)
+            self.assertIn("SECURITY: secrets PASS", res_clean.stdout)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

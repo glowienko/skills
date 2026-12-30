@@ -12,5 +12,19 @@
         ]
       }
     ]
+  },
+  "glow-post-edit": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/gate_hook.py --event post-edit --format antigravity",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
   }
 }

@@ -247,5 +247,35 @@ class StaticGateTests(unittest.TestCase):
         self.assertIn("STATIC: FAIL (1 blockers, 0 warnings; skipped: ktlint)", res.stdout)
 
 
+    def test_staged_mode_reads_index_and_ignores_unstaged_wip(self) -> None:
+        import os as _os
+        env = dict(_os.environ)
+        env["PATH"] = f"{self.bin_dir}:{env.get('PATH', '')}"
+        svc = self.repo / "src" / "Service.kt"
+        svc.write_text(
+            "class Service {\n  fun legacy() { /* LEGACY_COMPLEX */ }\n  fun fresh() { /* NEW_COMPLEX */ }\n}\n",
+            encoding="utf-8",
+        )
+        self._git("add", "src/Service.kt")
+        # Unstaged WIP removes the new complexity; --staged must still block on the index.
+        svc.write_text("class Service {\n  fun legacy() { /* LEGACY_COMPLEX */ }\n}\n", encoding="utf-8")
+        res = subprocess.run(
+            [sys.executable, str(STATIC_GATE), "--staged"], cwd=self.repo, capture_output=True, text=True, env=env
+        )
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("BLOCKER detekt:", res.stdout)
+
+        # Staging the legacy-only version and leaving NEW_COMPLEX unstaged must pass.
+        self._git("add", "src/Service.kt")
+        svc.write_text(
+            "class Service {\n  fun legacy() { /* LEGACY_COMPLEX */ }\n  fun fresh() { /* NEW_COMPLEX */ }\n}\n",
+            encoding="utf-8",
+        )
+        res_clean = subprocess.run(
+            [sys.executable, str(STATIC_GATE), "--staged"], cwd=self.repo, capture_output=True, text=True, env=env
+        )
+        self.assertEqual(res_clean.returncode, 0, res_clean.stdout + res_clean.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -77,7 +77,7 @@ class DatasetSchemaTests(unittest.TestCase):
         train = run_evals.load_routing_cases(REPO_ROOT, "train")
         holdout = run_evals.load_routing_cases(REPO_ROOT, "holdout")
         self.assertEqual(len(train), 49)
-        self.assertEqual(len(holdout), 21)
+        self.assertEqual(len(holdout), 23)
         self.assertAlmostEqual(len(train) / (len(train) + len(holdout)), 0.70, delta=0.02)
 
         train_ids = {c["id"] for c in train}
@@ -289,8 +289,8 @@ class CliEndToEndTests(unittest.TestCase):
             data = json.loads(out_file.read_text(encoding="utf-8"))
             self.assertEqual(data["schema_version"], 1)
             self.assertEqual(data["catalog"]["skill_count"], 20)
-            self.assertEqual(data["summary"]["overall"]["cases"], 111)
-            self.assertEqual(data["summary"]["overall"]["trials_total"], 333)
+            self.assertEqual(data["summary"]["overall"]["cases"], 113)
+            self.assertEqual(data["summary"]["overall"]["trials_total"], 339)
             self.assertEqual(data["summary"]["overall"]["pass@k"], 1.0)
             self.assertEqual(data["summary"]["overall"]["pass^k"], 1.0)
             self.assertIn("git_dirty", data)
@@ -1464,10 +1464,10 @@ class SandboxAndSplitOutTests(unittest.TestCase):
             hold_doc = json.loads(hold_p.read_text(encoding="utf-8"))
             self.assertEqual(hold_doc["suite"], "routing")
             self.assertEqual(hold_doc["split"], "holdout")
-            self.assertEqual(hold_doc["summary"]["overall"]["cases"], 21)
-            self.assertEqual(hold_doc["summary"]["overall"]["trials_total"], 63)
-            self.assertEqual(hold_doc["summary"]["routing"]["cases"], 21)
-            self.assertEqual(hold_doc["summary"]["overall"]["tokens"]["total"], 63 * 165)
+            self.assertEqual(hold_doc["summary"]["overall"]["cases"], 23)
+            self.assertEqual(hold_doc["summary"]["overall"]["trials_total"], 69)
+            self.assertEqual(hold_doc["summary"]["routing"]["cases"], 23)
+            self.assertEqual(hold_doc["summary"]["overall"]["tokens"]["total"], 69 * 165)
             self.assertEqual(hold_doc["summary"]["overall"]["tokens"]["tokens_per_accepted_case"], 495.0)
 
             bad_split = self._run_inproc(
@@ -1857,8 +1857,8 @@ class SandboxAndSplitOutTests(unittest.TestCase):
             )
             self.assertEqual(res_same.returncode, 0, res_same.stdout + res_same.stderr)
             same_doc = json.loads(same_hold.read_text(encoding="utf-8"))
-            self.assertEqual(same_doc["summary"]["overall"]["cases"], 58)
-            self.assertEqual(same_doc["summary"]["routing"]["cases"], 21)
+            self.assertEqual(same_doc["summary"]["overall"]["cases"], 60)
+            self.assertEqual(same_doc["summary"]["routing"]["cases"], 23)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

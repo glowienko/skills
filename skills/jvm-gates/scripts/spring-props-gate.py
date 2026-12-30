@@ -10,6 +10,10 @@ compiled project classes (target/classes, build/classes).
 Usage:
   spring-props-gate.py --base REF [--metadata PATH ...] [--boot-version VER] [--strict]
   spring-props-gate.py --all [--metadata PATH ...] [--boot-version VER] [--strict]
+  spring-props-gate.py --staged [--metadata PATH ...] [--boot-version VER] [--strict]
+
+  --staged   Diff the staged index blobs (`git show :<path>`) against HEAD so unstaged WIP
+             edits never interfere with a pre-commit run
 
 Checks (diff-scoped against REF unless --all):
   1. duplicate-yaml-key            (BLOCKER) Duplicate sibling key in same YAML mapping/doc
@@ -159,6 +163,79 @@ def strip_yaml_comment(rest: str) -> str:
     return rest.rstrip()
 
 
+def _split_top_level(text: str, sep: str) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    quote = ""
+    for ch in text:
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = ""
+            continue
+        if ch in "\"'":
+            quote = ch
+            buf.append(ch)
+            continue
+        if ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth = max(0, depth - 1)
+        if ch == sep and depth == 0:
+            parts.append("".join(buf).strip())
+            buf = []
+            continue
+        buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _find_top_level_colon(text: str) -> int:
+    depth = 0
+    quote = ""
+    for i, ch in enumerate(text):
+        if quote:
+            if ch == quote:
+                quote = ""
+            continue
+        if ch in "\"'":
+            quote = ch
+        elif ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth = max(0, depth - 1)
+        elif ch == ":" and depth == 0:
+            return i
+    return -1
+
+
+def _flow_mapping_leaves(text: str) -> list[tuple[str, str]]:
+    """Flatten a YAML flow mapping (`{a: {b: "x"}}`) into (dotted_key, scalar_value) leaves."""
+    s = text.strip()
+    if not (s.startswith("{") and s.endswith("}")):
+        return []
+    out: list[tuple[str, str]] = []
+    for item in _split_top_level(s[1:-1], ","):
+        if not item:
+            continue
+        sep = _find_top_level_colon(item)
+        if sep <= 0:
+            continue
+        key = _strip_scalar_quotes(item[:sep].strip())
+        val = item[sep + 1 :].strip()
+        if not key:
+            continue
+        if val.startswith("{") and val.endswith("}"):
+            for sub_key, sub_val in _flow_mapping_leaves(val):
+                out.append((f"{key}.{sub_key}", sub_val))
+        else:
+            out.append((key, _strip_scalar_quotes(val)))
+    return out
+
+
 def parse_yaml_keys(text: str) -> tuple[list[tuple[int, str, str]], list[tuple[int, str]]]:
     """
     Extract (line_no, dotted_key, raw_value) leaves and (line_no, duplicate_full_key) from a Spring YAML file.
@@ -241,6 +318,12 @@ def parse_yaml_keys(text: str) -> tuple[list[tuple[int, str, str]], list[tuple[i
             else:
                 seen_set.add(norm_seg)
 
+        if rest.startswith("{") and rest.endswith("}"):
+            flow = _flow_mapping_leaves(rest)
+            if flow:
+                for sub_key, sub_val in flow:
+                    leaves.append((lineno, f"{full_key}.{sub_key}", sub_val))
+                continue
         if YAML_BLOCK_SCALAR_RE.match(rest):
             in_block_scalar_indent = effective_indent
             leaves.append((lineno, full_key, ""))
@@ -628,6 +711,21 @@ def _load_local_profiles(repo_root: Path | None, cli_profiles: str | None) -> tu
         if items:
             return items
     if repo_root is not None:
+        glow_cfg = repo_root / ".glow.json"
+        if glow_cfg.is_file():
+            try:
+                data = json.loads(glow_cfg.read_text(encoding="utf-8", errors="ignore"))
+                extra = data.get("localProfiles") if isinstance(data, dict) else None
+                if isinstance(extra, list):
+                    merged = list(DEFAULT_LOCAL_PROFILES)
+                    for item in extra:
+                        if isinstance(item, str) and item.strip():
+                            prof = item.strip().lower()
+                            if prof not in merged:
+                                merged.append(prof)
+                    return tuple(merged)
+            except (OSError, ValueError):
+                pass
         agents = repo_root / "AGENTS.md"
         if agents.is_file():
             try:
@@ -754,6 +852,10 @@ def _yaml_key_values(text: str, target_norm_key: str) -> list[tuple[int, str]]:
             if normalize_key(full_key) == wanted:
                 sequence_indent = indent
             stack.append((indent, key_seg))
+        elif rest.startswith("{") and rest.endswith("}"):
+            for sub_key, sub_val in _flow_mapping_leaves(rest):
+                if normalize_key(f"{full_key}.{sub_key}") == wanted:
+                    out.append((lineno, sub_val))
         elif normalize_key(full_key) == wanted:
             out.append((lineno, rest))
 
@@ -1125,6 +1227,26 @@ def changed_target_files(base_ref: str, repo_root: Path) -> tuple[list[str], lis
     return cfg, jvm
 
 
+def staged_target_files(repo_root: Path) -> tuple[list[str], list[str]]:
+    staged = git("diff", "--cached", "--name-only", "--diff-filter=ACMR", cwd=repo_root).splitlines()
+    all_changed = {f for f in staged if f}
+    cfg = sorted(f for f in all_changed if is_spring_config_file(f))
+    jvm = sorted(f for f in all_changed if Path(f).suffix in JVM_EXTS)
+    return cfg, jvm
+
+
+def staged_file_text(rel_path: str, repo_root: Path) -> str | None:
+    proc = subprocess.run(
+        ["git", "show", f":{rel_path}"],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return None
+    return proc.stdout
+
+
 def all_target_files(repo_root: Path) -> tuple[list[str], list[str]]:
     cfg: list[str] = []
     jvm: list[str] = []
@@ -1168,6 +1290,9 @@ def main() -> int:
     group = parser.add_mutually_exclusive_group(required=False)
     group.add_argument("--base", help="Base git ref to diff against (only new issues block)")
     group.add_argument("--all", action="store_true", help="Scan all Spring config files in repo")
+    group.add_argument(
+        "--staged", action="store_true", help="Diff staged index blobs against HEAD (ignores unstaged WIP)"
+    )
     parser.add_argument("--file", action="append", default=[], help="Scan specific file(s) only")
     parser.add_argument("--repo-root", default=".", help="Repository root directory (default: .)")
     parser.add_argument("--metadata", action="append", default=[], help="Explicit metadata .json/.jar/dir path (repeatable)")
@@ -1176,8 +1301,8 @@ def main() -> int:
     parser.add_argument("--strict", action="store_true", help="Exit 2 if Spring config files changed but no metadata found")
     args = parser.parse_args()
 
-    if not args.all and not args.base and not args.file:
-        parser.error("one of --base, --all, or --file is required")
+    if not args.all and not args.base and not args.file and not args.staged:
+        parser.error("one of --base, --all, --staged, or --file is required")
     if args.all and args.file:
         parser.error("--all cannot be combined with --file")
 
@@ -1187,6 +1312,9 @@ def main() -> int:
     try:
         if args.all:
             cfg_files, jvm_files = all_target_files(repo_root)
+        elif args.staged:
+            git("rev-parse", "--show-toplevel", cwd=repo_root)
+            cfg_files, jvm_files = staged_target_files(repo_root)
         elif args.file:
             if args.base:
                 git("rev-parse", "--verify", f"{args.base}^{{commit}}", cwd=repo_root)
@@ -1246,17 +1374,23 @@ def main() -> int:
                 new_warnings.append((rel, lineno, rule, msg))
 
     for rel in cfg_files:
-        full = repo_root / rel
-        if not full.is_file():
-            continue
-        cur_text = full.read_text(encoding="utf-8", errors="ignore")
+        if args.staged:
+            cur_text = staged_file_text(rel, repo_root)
+            if cur_text is None:
+                continue
+        else:
+            full = repo_root / rel
+            if not full.is_file():
+                continue
+            cur_text = full.read_text(encoding="utf-8", errors="ignore")
         cur_b, cur_w = scan_config_text(rel, cur_text, idx, local_profiles=local_profiles)
         if not cur_b and not cur_w:
             continue
-        if args.all or not args.base:
+        if args.all or (not args.base and not args.staged):
             _diff_collect(rel, cur_b, cur_w, [], [])
         else:
-            old_text = base_file_text(args.base, rel, repo_root)
+            base_ref = "HEAD" if args.staged else args.base
+            old_text = base_file_text(base_ref, rel, repo_root)
             old_b, old_w = (
                 scan_config_text(rel, old_text, idx, local_profiles=local_profiles)
                 if old_text is not None
@@ -1265,17 +1399,23 @@ def main() -> int:
             _diff_collect(rel, cur_b, cur_w, old_b, old_w)
 
     for rel in jvm_files:
-        full = repo_root / rel
-        if not full.is_file():
-            continue
-        cur_text = full.read_text(encoding="utf-8", errors="ignore")
+        if args.staged:
+            cur_text = staged_file_text(rel, repo_root)
+            if cur_text is None:
+                continue
+        else:
+            full = repo_root / rel
+            if not full.is_file():
+                continue
+            cur_text = full.read_text(encoding="utf-8", errors="ignore")
         cur_b, cur_w = scan_jvm_value_annotations(cur_text, idx)
         if not cur_b and not cur_w:
             continue
-        if args.all or not args.base:
+        if args.all or (not args.base and not args.staged):
             _diff_collect(rel, cur_b, cur_w, [], [])
         else:
-            old_text = base_file_text(args.base, rel, repo_root)
+            base_ref = "HEAD" if args.staged else args.base
+            old_text = base_file_text(base_ref, rel, repo_root)
             old_b, old_w = scan_jvm_value_annotations(old_text, idx) if old_text is not None else ([], [])
             _diff_collect(rel, cur_b, cur_w, old_b, old_w)
 

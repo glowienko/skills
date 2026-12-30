@@ -4,6 +4,7 @@ description: Adversarially reviews an ADR or implementation plan against the act
 context: fork
 agent: plan-refiner
 argument-hint: <plan or ADR path>
+allowed-tools: Bash("${CLAUDE_SKILL_DIR}/scripts/*" *)
 ---
 
 # Refine a Plan
@@ -12,7 +13,7 @@ One fresh-context adversarial review pass on an implementation plan or ADR befor
 
 ## Steps
 
-1. **Locate plan & spec.** Resolve the plan from `$ARGUMENTS`, else the newest `docs/adr/` matching the branch, else `.scratch/` or `plans/`, else ask; confirm the file is non-empty. Locate the spec from issue references in the plan (`#123`) or `docs/`/`specs/`/`.scratch/`, else record `none`. Done when both paths (or `none`) are recorded.
+1. **Locate plan & spec.** Resolve the plan from `$ARGUMENTS`, else the newest `docs/adr/` matching the branch, else `.scratch/` or `plans/`, else ask; confirm the file is non-empty. Locate the spec from issue references in the plan (`#123`) or `docs/`/`specs/`/`.scratch/`, else record `none`. Run `scripts/plan-preflight.py <plan>` (add `--strict` when the plan must carry an Oracle): `PREFLIGHT: FAIL` blocks review until placeholders are filled, and `MISSING PATH`/`RELATED ADR` lines go into the review inputs. Done when both paths (or `none`) are recorded and the pre-flight summary is captured.
 2. **Adversarial review (single bounded pass).** Run one read-only `plan-refiner` pass with the plan path, the spec path (or `none`), and any focus areas. Present `GAPS`, `RISKS`, `SUGGESTIONS`, `Not checked` (if any), and `Verdict` verbatim. Done when the verdict and every finding are presented.
 3. **Route by verdict.**
    - `APPROVED`: ready for `/glow:jvm-implement`.

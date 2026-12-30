@@ -17,7 +17,7 @@ Run from the target repository root:
   ```bash
   scripts/jvm-gates.sh --base <REF> [--fix]
   ```
-  Resolves `git merge-base <REF> HEAD`, runs `static-gate.py` (when `.kt`/`.kts` changed; `--fix` auto-formats first), `test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, and `verify-drift.sh --all`. Stops at the first failure and prints one `GATE <name>: PASS|SKIP|FAIL` line plus each gate's verbatim status line.
+  Resolves `git merge-base <REF> HEAD`, runs `static-gate.py` (when `.kt`/`.kts` changed; `--fix` auto-formats first), `test-proof.py`, `jvm-invariant-gate.py`, `spring-props-gate.py`, `security-scan.py --secrets`, `contract-gate.py`, `agent-docs/scripts/wiki verify` (when `AGENTS.md` exists), and `verify-drift.sh --all`. Stops at the first failure and prints one `GATE <name>: PASS|SKIP|FAIL` line plus each gate's verbatim status line.
 - **Stack & build discovery:** `scripts/build-commands.sh [--summary] [REPO_DIR]` — emits `BUILD_TOOL`, `SPRING_BOOT`, `LANGUAGES`, `JAVA_VERSION`, `KOTLIN_VERSION`, `SPRING_BOOT_VERSION`, `STACK_HINTS`, and verified build/test commands.
 - **Diff API surface (for Context7 checks):** `python3 scripts/api-surface.py --base <REF>` — lists newly introduced dependencies, framework imports, and annotations.
 - **Individual gates:**
@@ -28,7 +28,8 @@ Run from the target repository root:
   - `scripts/verify-drift.sh --all` → `DRIFT: NONE|N/A|DETECTED`
   - `scripts/pin-diff.sh HEAD` → prints `FIXED_POINT=<sha>`
   - `python3 scripts/jvm-outline.py <dir> --max-lines 120` → compact class/annotation outline without loading full files
-  - `python3 scripts/security-scan.py [--deps] [--secrets] [--config] [--history] [--base REF]` → `SECURITY: <module> PASS|FAIL|SKIP (...)`
+  - `python3 scripts/security-scan.py [--deps] [--secrets] [--config] [--history] [--base REF]` → `SECURITY: <module> PASS|FAIL|SKIP (...)`; `--secrets --staged` scans index blobs for pre-commit
+  - `python3 scripts/contract-gate.py --base <REF>` → `CONTRACTS: PASS|SKIP|FAIL (...)` (OpenAPI/Avro breaking changes in the diff)
   - `python3 scripts/dep-report.py [--root DIR] [--offline]` → `DEP-REPORT: <tool> | total: <N> | updates: <U> (...) | boot-crossing: yes|no`
 
 ## Exit codes

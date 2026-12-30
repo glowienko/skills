@@ -31,7 +31,7 @@ Conductor for delivering one issue end to end. Each stage hands off to the skill
 
 ## Stages
 
-1. **Intake.** Confirm the issue key, story/spec summary, and target repository. Read the repo's `AGENTS.md`/`CLAUDE.md` for local conventions. Done when all three are known and the mode is stated in one line.
+1. **Intake.** Confirm the issue key, story/spec summary, and target repository. Read the repo's `AGENTS.md`/`CLAUDE.md` for local conventions. Lock the plan's `## Oracle` block (observable acceptance proof; see `../refine-plan/SKILL.md`) before coding. Done when all three are known, the Oracle is recorded, and the mode is stated in one line.
 2. **Branch.** Run `git fetch origin`, then `git switch -c feature/<KEY>-<short-name> origin/<default>`. Done when `git status` shows the clean feature branch.
 3. **Implement.** Read `../jvm-implement/SKILL.md` and follow it with the story as its spec (its Step 1 Goal Checkpoint handles plan refinement automatically). Commit each green slice as `<KEY> <what>`. Done when its hand-off criteria hold and `git status` shows no tracked changes.
 4. **Review.** If Stage 3 left unresolved BLOCKERs in `Open decisions`, stop and surface them to the user. If Step 7 completed on the final committed diff with zero unresolved BLOCKERs, carry its triage ledger forward and proceed. Otherwise (commits changed after Step 7, or the user requested a separate/PR review), invoke `jvm-review` against `origin/<default>`, fix BLOCKERs, and commit. Done when zero unresolved BLOCKERs remain.

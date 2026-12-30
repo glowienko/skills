@@ -183,6 +183,61 @@ class GlowDoctorTests(unittest.TestCase):
         self.assertIn("[✓] CI jvm-gates action — configured", ready.stdout)
         self.assertIn("Next: /glow:jvm-implement <ticket>", ready.stdout)
 
+
+    def test_shift_left_readiness_flags_gaps_and_passes_when_wired(self):
+        self._stub(*CORE_TOOLS)
+        # No JVM build file -> section is absent.
+        no_jvm = self._run("--repo", str(self.repo))
+        self.assertNotIn("shift-left readiness:", no_jvm.stdout)
+
+        # Minimal Kotlin project: every shift-left check should be [!] with an actionable hint.
+        (self.repo / "build.gradle.kts").write_text(
+            'plugins { kotlin("jvm") version "2.1.0" }\n', encoding="utf-8"
+        )
+        (self.repo / "src" / "main" / "kotlin" / "com" / "acme").mkdir(parents=True)
+        gaps = self._run("--repo", str(self.repo))
+        self.assertEqual(gaps.returncode, 0, gaps.stdout + gaps.stderr)
+        self.assertIn("shift-left readiness:", gaps.stdout)
+        self.assertIn("[!] Kotlin plugin.spring — missing", gaps.stdout)
+        self.assertIn("[!] Kotlin plugin.jpa — missing", gaps.stdout)
+        self.assertIn("[!] spring-boot-configuration-processor — missing", gaps.stdout)
+        self.assertIn("[!] ArchitectureTest — missing — run /glow:scaffold-architecture-tests", gaps.stdout)
+        self.assertIn("[!] Static analysis — missing", gaps.stdout)
+        self.assertIn("[!] CI jvm-gates action — missing", gaps.stdout)
+
+        # Wire everything -> every shift-left check passes.
+        (self.repo / "build.gradle.kts").write_text(
+            'plugins {\n'
+            '  kotlin("jvm") version "2.1.0"\n'
+            '  kotlin("plugin.spring") version "2.1.0"\n'
+            '  kotlin("plugin.jpa") version "2.1.0"\n'
+            '  id("io.gitlab.arturbosch.detekt") version "1.23.7"\n'
+            '}\n'
+            'dependencies {\n'
+            '  annotationProcessor("org.springframework.boot:spring-boot-configuration-processor")\n'
+            '  implementation("com.pinterest.ktlint:ktlint-cli:1.5.0")\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        test_dir = self.repo / "src" / "test" / "kotlin" / "com" / "acme"
+        test_dir.mkdir(parents=True)
+        (test_dir / "ArchitectureTest.kt").write_text("class ArchitectureTest\n", encoding="utf-8")
+        wf_dir = self.repo / ".github" / "workflows"
+        wf_dir.mkdir(parents=True)
+        (wf_dir / "ci.yml").write_text("uses: glowienko/skills/actions/jvm-gates@v0.9.3\n", encoding="utf-8")
+
+        ready = self._run("--repo", str(self.repo))
+        self.assertEqual(ready.returncode, 0, ready.stdout + ready.stderr)
+        for label in (
+            "Kotlin plugin.spring",
+            "Kotlin plugin.jpa",
+            "spring-boot-configuration-processor",
+            "ArchitectureTest",
+            "Static analysis",
+            "CI jvm-gates action",
+        ):
+            self.assertIn(f"[✓] {label}", ready.stdout)
+        self.assertNotIn("[!] Kotlin plugin.spring", ready.stdout)
     def test_fix_prompts_and_installs_context7_for_antigravity_on_yes(self):
         self._stub(*CORE_TOOLS)
         (self.tmp / ".gemini" / "config").mkdir(parents=True)
