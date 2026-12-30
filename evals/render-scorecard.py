@@ -3,8 +3,8 @@
 
 Usage:
   python3 evals/render-scorecard.py
-  python3 evals/render-scorecard.py --baseline evals/results/v0913-routing-hermes-deepseek-flash.json \
-      --exec-ab evals/results/v0913-exec-ab-hermes-deepseek-flash.json \
+  python3 evals/render-scorecard.py --baseline evals/results/v0100-routing-hermes-deepseek-flash.json \
+      --exec-ab evals/results/v0100-exec-ab-hermes-deepseek-flash.json \
       --out evals/results/eval-assessment.svg
   python3 evals/render-scorecard.py --input path/to/scorecard.json --out out.svg
 """
@@ -343,12 +343,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument(
         "--baseline",
-        default=str(evals_dir / "results" / "v0913-routing-hermes-deepseek-flash.json"),
+        default=str(evals_dir / "results" / "v0100-routing-hermes-deepseek-flash.json"),
         help="Baseline full-suite JSON scorecard path",
     )
     ap.add_argument(
         "--exec-ab",
-        default=str(evals_dir / "results" / "v0913-exec-ab-hermes-deepseek-flash.json"),
+        default=str(evals_dir / "results" / "v0100-exec-ab-hermes-deepseek-flash.json"),
         help="Optional execution A/B JSON scorecard path (pass '' to omit)",
     )
     ap.add_argument(

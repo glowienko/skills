@@ -3,6 +3,10 @@
 jvm-invariant-gate.py: Diff-scoped deterministic invariant checks for Java + Kotlin repos.
 
 Usage: jvm-invariant-gate.py --base REF [--file PATH ...] [--boot-version VER]
+       jvm-invariant-gate.py --staged [--file PATH ...] [--boot-version VER]
+
+  --staged  Compare staged index blobs (`git show :<path>`) against HEAD so unstaged WIP
+            edits never interfere with a pre-commit run
 
 Enforces BLOCKER invariants on changes introduced since REF (legacy debt at REF is ignored
 via multiset diffing, matching static-gate.py):
@@ -31,6 +35,11 @@ via multiset diffing, matching static-gate.py):
  23. catch-swallows-cancellation  catch (Exception/Throwable) inside Kotlin suspend fun without CancellationException rethrow
  24. unsafe-deserialization       ObjectInputStream, Jackson default typing, or unsafe SnakeYAML load in prod code
  25. network-io-in-transaction    Direct broker/HTTP client call inside a @Transactional method body
+ 26. entity-missing-id            @Entity class in src/main without @Id/@EmbeddedId (subclasses/MappedSuperclass exempt)
+ 27. jwt-missing-audience-validator  NimbusJwtDecoder.withIssuerLocation/withJwkSetUri or
+                                     JwtDecoders/ReactiveJwtDecoders.fromIssuerLocation/fromOidcIssuerLocation
+                                     without a visible audience-validating validator
+ 28. empty-catch-block            Truly empty catch block in src/main (comment-only bodies are allowed)
 
 Diff-scoped WARNINGs (never fail the gate by themselves):
  26. dirties-context-in-test       New @DirtiesContext in src/test/
@@ -43,6 +52,8 @@ Diff-scoped WARNINGs (never fail the gate by themselves):
  33. high-cardinality-metric-tag Unbounded ID/URI/exception message used in Micrometer metric tag
  34. non-static-testcontainer    @Container field is not static / in companion object under @Testcontainers
  35. lock-unsafe-ddl             New SQL migration runs non-CONCURRENTLY index or locking SET NOT NULL on existing table
+ 36. raw-thread-or-unbounded-executor  Raw Thread / Executors.newCachedThreadPool|newFixedThreadPool in src/main
+ 37. jwt-audience-validator-unverified  Wired validator is defined in another file; confirm it checks `aud`
 
 Exit codes:
   0  PASS (0 new blockers; warnings may be present)
@@ -145,6 +156,14 @@ TIME_UNIT_BARE_SLEEP_RE = re.compile(
 )
 THREAD_SLEEP_STATIC_IMPORT_RE = re.compile(
     r"^\s*import\s+(?:static\s+)?java\s*\.\s*lang\s*\.\s*Thread\s*\.\s*(?:sleep|\*)",
+    re.MULTILINE,
+)
+THREAD_ALIAS_IMPORT_RE = re.compile(
+    r"^\s*import\s+java\s*\.\s*lang\s*\.\s*Thread\s+as\s+([A-Za-z_]\w*)",
+    re.MULTILINE,
+)
+THREAD_SLEEP_ALIAS_IMPORT_RE = re.compile(
+    r"^\s*import\s+java\s*\.\s*lang\s*\.\s*Thread\s*\.\s*sleep\s+as\s+([A-Za-z_]\w*)",
     re.MULTILINE,
 )
 BARE_SLEEP_CALL_RE = re.compile(r"(?<![\w.])\bsleep\s*\(")
@@ -276,6 +295,54 @@ HTTP_TIMEOUT_HINT_RE = re.compile(
 )
 SCHEDULED_RE = re.compile(r"@Scheduled\b")
 SHEDLOCK_OR_DBSCHED_RE = re.compile(r"@SchedulerLock\b|\b(?:RecurringTask|OneTimeTask|Tasks\.recurring|SchedulerClient)\b")
+ENTITY_ANNO_RE = re.compile(r"@(?:[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)*Entity\b")
+JPA_ID_ANNO_RE = re.compile(
+    r"@(?:(?:field|get|property|param|setparam):)?(?:[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)*(?:Id|EmbeddedId)\b"
+)
+JPA_ID_BRACKET_RE = re.compile(r"@(?:\w+:)?\[[^\]]*\b(?:Id|EmbeddedId)\b[^\]]*\]")
+JPA_ID_ALIAS_IMPORT_RE = re.compile(
+    r"^\s*import\s+(?:jakarta|javax)\.persistence\.(?:Id|EmbeddedId)\s+as\s+(\w+)", re.MULTILINE
+)
+FOREIGN_ENTITY_IMPORT_RE = re.compile(
+    r"^\s*import\s+(?!(?:jakarta|javax)\.persistence\.)[\w.]+\.Entity\s*;?\s*$", re.MULTILINE
+)
+CONSTRUCTOR_LINE_RE = re.compile(r"(?:(?:public|private|protected|internal)\s+)?constructor\b")
+MAPPED_SUPERCLASS_ANNO_RE = re.compile(r"@MappedSuperclass\b")
+CLASS_DECL_RE = re.compile(r"\bclass\b")
+JWT_DECODER_RE = re.compile(
+    r"\b(?:Nimbus(?:Reactive)?JwtDecoder\s*\.\s*(?:withIssuerLocation|withJwkSetUri)"
+    r"|(?:Reactive)?JwtDecoders\s*\.\s*(?:fromIssuerLocation|fromOidcIssuerLocation))\s*\("
+)
+JWT_VALIDATOR_WIRING_RE = re.compile(r"(?<![A-Za-z0-9_])(?:setJwtValidator\s*\(|jwtValidator\s*=)")
+JWT_CLAIM_VALIDATOR_AUD_RE = re.compile(
+    r"""\bJwtClaimValidator\s*(?:<[^;{}]*>)?\s*\([^;{}]*(?:["']aud["']|\bJwtClaimNames\s*\.\s*AUD\b)"""
+)
+JWT_AUD_TOKEN_RE = re.compile(
+    r"""(?:["']aud["']|\bJwtClaimNames\s*\.\s*AUD\b|\.\s*(?:getAudience\s*\(\s*\)|audience\b))"""
+)
+JWT_NON_AUDIENCE_CALL_RE = re.compile(
+    r"(?:\bJwtValidators\s*\.\s*createDefault(?:WithIssuer)?|\bJwtIssuerValidator|\bJwtTimestampValidator)"
+    r"\s*\((?:[^()]|\([^()]*\))*\)"
+)
+JWT_VALIDATOR_BUILTINS = {
+    "new", "Jwt", "JwtValidators", "OAuth2TokenValidator", "DelegatingOAuth2TokenValidator",
+    "List", "Arrays", "listOf", "arrayOf",
+}
+DELEGATING_VALIDATOR_RE = re.compile(r"\bDelegatingOAuth2TokenValidator\s*(?:<[^;{}]*>)?\s*\(")
+OAUTH2_VALIDATOR_RE = re.compile(r"\bOAuth2TokenValidator\s*(?:<[^;{}]*>)?\s*(?:\(|\{)")
+OAUTH2_VALIDATOR_IMPL_RE = re.compile(r"(?:\bimplements\b|:)\s*[^\n{]*\bOAuth2TokenValidator\b")
+CATCH_KEYWORD_RE = re.compile(r"\bcatch\s*\(")
+RAW_THREAD_RE = re.compile(r"(?:(?<![\w.$])|\bjava\.lang\.)Thread\s*\(")
+KOTLIN_THREAD_LAMBDA_RE = re.compile(r"(?:(?<![\w.$])|\bjava\.lang\.)Thread\s*\{")
+KOTLIN_THREAD_BUILDER_IMPORT_RE = re.compile(r"^\s*import\s+kotlin\.concurrent\.(?:thread|\*)\s*$", re.MULTILINE)
+KOTLIN_THREAD_BUILDER_RE = re.compile(r"(?<![\w.$])thread\s*[({]")
+UNBOUNDED_EXECUTOR_RE = re.compile(
+    r"\bExecutors\s*\.\s*(?:newCachedThreadPool|newFixedThreadPool)\s*\("
+)
+RAW_THREAD_MSG = (
+    "raw Thread/ExecutorService creation bypasses Spring lifecycle and observability; "
+    "inject a managed TaskExecutor or configure a bounded, named pool with explicit shutdown"
+)
 
 WARNING_RULES = {
     "dirties-context-in-test",
@@ -288,6 +355,8 @@ WARNING_RULES = {
     "high-cardinality-metric-tag",
     "non-static-testcontainer",
     "lock-unsafe-ddl",
+    "raw-thread-or-unbounded-executor",
+    "jwt-audience-validator-unverified",
 }
 NEW_DECL_LINE_RE = re.compile(
     r"(?:(?:public|private|protected|internal|override|open|final|abstract|sealed|data|value|inline|suspend|companion)\s+)*"
@@ -295,8 +364,16 @@ NEW_DECL_LINE_RE = re.compile(
 )
 
 
+def run_git(*args: str, check: bool = False) -> subprocess.CompletedProcess[str]:
+    """Run git, decoding leniently (blobs may be non-UTF-8) and without quoting non-ASCII paths."""
+    return subprocess.run(
+        ["git", "-c", "core.quotepath=false", *args],
+        check=check, capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+
+
 def git(*args: str) -> str:
-    return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+    return run_git(*args, check=True).stdout
 
 
 def _mask_backticks(text: str) -> str:
@@ -767,14 +844,19 @@ def is_src_test_path(rel_path: str) -> bool:
     return any(parts[i : i + 2] == ("src", "test") for i in range(len(parts) - 1))
 
 
-def _load_agents_domain_packages(repo_root: Path) -> list[str]:
-    agents = repo_root / "AGENTS.md"
-    if not agents.is_file():
-        return []
-    try:
-        txt = agents.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        return []
+def _load_agents_domain_packages(repo_root: Path, staged: bool = False) -> list[str]:
+    if staged:
+        txt = read_index_text("AGENTS.md")
+        if txt is None:
+            return []
+    else:
+        agents = repo_root / "AGENTS.md"
+        if not agents.is_file():
+            return []
+        try:
+            txt = agents.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return []
     m = re.search(r"domain-packages\s*:\s*([^\n]+)", txt, re.IGNORECASE)
     if not m:
         return []
@@ -821,25 +903,78 @@ def is_immutable_migration(rel_path: str) -> bool:
     return False
 
 
-def _detect_helm_multi_replica(repo_root: Path) -> bool:
-    for pattern in ("helm/**/values*.yaml", "helm/**/values*.yml", "charts/**/values*.yaml", "charts/**/values*.yml", "deploy/**/values*.y*ml"):
-        for f in repo_root.glob(pattern):
-            if not f.is_file():
-                continue
-            try:
-                txt = f.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
-                continue
-            m = re.search(r"^\s*replicaCount\s*:\s*(\d+)", txt, re.MULTILINE)
-            if m and int(m.group(1)) > 1:
-                return True
+HELM_VALUES_PATTERNS = (
+    "helm/**/values*.yaml", "helm/**/values*.yml", "charts/**/values*.yaml",
+    "charts/**/values*.yml", "deploy/**/values*.y*ml",
+)
+
+
+def _glob_re(pattern: str) -> re.Pattern[str]:
+    """Compile a pathlib-style glob (`**/` matches zero or more directories) for index paths."""
+    out: list[str] = []
+    i = 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile("^" + "".join(out) + "$")
+
+
+def _detect_helm_multi_replica(repo_root: Path, staged: bool = False) -> bool:
+    texts: list[str | None] = []
+    if staged:
+        r = run_git("ls-files", "-z")
+        rels = [p for p in r.stdout.split("\0") if p] if r.returncode == 0 else []
+        patterns = [_glob_re(p) for p in HELM_VALUES_PATTERNS]
+        texts = [
+            read_index_text(rel) for rel in rels if any(rx.match(rel) for rx in patterns)
+        ]
+    else:
+        for pattern in HELM_VALUES_PATTERNS:
+            for f in repo_root.glob(pattern):
+                if not f.is_file():
+                    continue
+                try:
+                    texts.append(f.read_text(encoding="utf-8", errors="ignore"))
+                except OSError:
+                    continue
+    for txt in texts:
+        if txt is None:
+            continue
+        m = re.search(r"^\s*replicaCount\s*:\s*(\d+)", txt, re.MULTILINE)
+        if m and int(m.group(1)) > 1:
+            return True
     return False
 
 
 def _detect_kotlin_compiler_plugins(
-    repo_root: Path, target_files: list[str] | None = None
+    repo_root: Path, target_files: list[str] | None = None, staged: bool = False
 ) -> tuple[bool, bool, bool]:
     """Return (has_kotlin_build, has_allopen_spring, has_jpa_noarg) across root, submodules, buildSrc, and catalogs."""
+
+    def _read(p: Path) -> str:
+        if staged:
+            try:
+                return read_index_text(p.relative_to(repo_root).as_posix()) or ""
+            except ValueError:
+                return ""
+        try:
+            return p.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return ""
+
     candidate_dirs: list[Path] = []
     seen_dirs: set[Path] = set()
 
@@ -870,25 +1005,16 @@ def _detect_kotlin_compiler_plugins(
         for name in ("build.gradle.kts", "build.gradle", "pom.xml"):
             p = d / name
             if p.is_file():
-                try:
-                    build_texts.append(p.read_text(encoding="utf-8", errors="ignore"))
-                except OSError:
-                    pass
+                build_texts.append(_read(p))
         gdir = d / "gradle"
         if gdir.is_dir():
             for toml in sorted(gdir.glob("*.versions.toml")):
-                try:
-                    build_texts.append(toml.read_text(encoding="utf-8", errors="ignore"))
-                except OSError:
-                    pass
+                build_texts.append(_read(toml))
     build_src = repo_root / "buildSrc"
     if build_src.is_dir():
         for sub in sorted(build_src.rglob("*.gradle*")):
             if sub.is_file():
-                try:
-                    build_texts.append(sub.read_text(encoding="utf-8", errors="ignore"))
-                except OSError:
-                    pass
+                build_texts.append(_read(sub))
     if not build_texts:
         return False, True, True
     combined = "\n".join(build_texts)
@@ -961,7 +1087,7 @@ def _kotlin_entity_has_noarg_ctor(lines: list[str], class_idx: int) -> bool:
 
 
 def _strip_one_annotation(s: str) -> tuple[str, int]:
-    m = re.match(r"^@\w+(?::\w+)?", s)
+    m = re.match(r"^@\w+(?:\s*\.\s*\w+)*(?::\w+)?", s)
     if not m:
         return s, 0
     pos = m.end()
@@ -1549,6 +1675,7 @@ def _check_sql_ddl_safety(
     changed: dict[str, tuple[str, str]],
     untracked: set[str],
     target_set: set[str] | None,
+    staged: bool = False,
 ) -> list[str]:
     """Warn on lock-unsafe DDL in newly added Flyway V<n>__*.sql migrations on pre-existing tables."""
     warnings: list[str] = []
@@ -1565,10 +1692,15 @@ def _check_sql_ddl_safety(
             added_sql.append(cur_path)
 
     for rel in added_sql:
-        full = root_path / rel
-        if not full.is_file():
-            continue
-        raw = full.read_text(encoding="utf-8", errors="replace")
+        if staged:
+            raw = read_index_text(rel)
+            if raw is None:
+                continue
+        else:
+            full = root_path / rel
+            if not full.is_file():
+                continue
+            raw = full.read_text(encoding="utf-8", errors="replace")
         sql = _strip_sql_comments(raw)
         created_tables = {m.group(1).strip('"`').lower() for m in SQL_CREATE_TABLE_RE.finditer(sql)}
         has_not_valid = bool(re.search(r"\bNOT\s+VALID\b|\bVALIDATE\s+CONSTRAINT\b", sql, re.IGNORECASE))
@@ -1593,6 +1725,228 @@ def _check_sql_ddl_safety(
                     "on Postgres; prefer `CHECK (... IS NOT NULL) NOT VALID` + `VALIDATE CONSTRAINT`"
                 )
     return warnings
+
+
+def is_src_main_path(rel_path: str) -> bool:
+    parts = Path(rel_path).parts
+    return any(parts[i] == "src" and parts[i + 1] == "main" for i in range(len(parts) - 1))
+
+
+def _strip_import_lines(code: str) -> str:
+    out = [
+        re.sub(r"[^\n]", " ", ln) if re.match(r"\s*(?:package|import)\b", ln) else ln
+        for ln in code.splitlines()
+    ]
+    return "\n".join(out)
+
+
+def _is_subclass_head(head: str, body: str) -> bool:
+    if re.search(r"\bextends\b", head):
+        return True
+    # Kotlin inheritance uses a top-level ':' outside constructor params/generics. Only a superclass is
+    # constructed (`: Base(...)` or `super(...)` in the body); `: Serializable` cannot provide the @Id.
+    colon = _top_level_colon(head)
+    return colon >= 0 and ("(" in head[colon:] or bool(re.search(r"\bsuper\s*\(", body)))
+
+
+def _class_member_span(code: str, decl_offset: int) -> tuple[int, int]:
+    """Return the span of a class header + body (or its constructor params when bodyless)."""
+    n = len(code)
+    pos = decl_offset
+    paren_depth = 0
+    while pos < n:
+        ch = code[pos]
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch == "{" and paren_depth == 0:
+            span = _extract_brace_block(code, pos)
+            return decl_offset, (span[1] if span is not None else pos)
+        elif ch == ";" and paren_depth == 0:
+            return decl_offset, pos + 1
+        elif ch == "\n" and paren_depth == 0:
+            look = pos + 1
+            while look < n and code[look] in " \t\r\n":
+                look += 1
+            if look >= n:
+                return decl_offset, pos
+            nxt = code[look]
+            if nxt == "{":
+                span = _extract_brace_block(code, look)
+                return decl_offset, (span[1] if span is not None else look)
+            line_end = code.find("\n", look)
+            decl = strip_leading_annotations(code[look : line_end if line_end != -1 else n])
+            if CONSTRUCTOR_LINE_RE.match(decl):
+                # Kotlin primary constructor on the line after the class name.
+                pos = look + 1
+                continue
+            if nxt == "@" or nxt == "}" or NEW_DECL_LINE_RE.match(code, look):
+                return decl_offset, pos
+        pos += 1
+    return decl_offset, n
+
+
+def scan_entity_missing_id(code: str) -> list[tuple[int, str, str]]:
+    """Flag @Entity classes without @Id/@EmbeddedId; exempt @MappedSuperclass and subclasses."""
+    lines = code.splitlines()
+    offsets = _line_start_offsets(code)
+    out: list[tuple[int, str, str]] = []
+    foreign_import = bool(FOREIGN_ENTITY_IMPORT_RE.search(code))
+    id_aliases = [re.compile(rf"@(?:\w+:)?{re.escape(name)}\b") for name in JPA_ID_ALIAS_IMPORT_RE.findall(code)]
+    for i, raw in enumerate(lines):
+        anno = ENTITY_ANNO_RE.search(raw)
+        if not anno:
+            continue
+        # jMolecules and similar libraries also ship an `@Entity` that is not a JPA mapping.
+        if "persistence" not in anno.group(0) if "." in anno.group(0) else foreign_import:
+            continue
+        target = _annotated_declaration(lines, i)
+        if target is None:
+            continue
+        t_idx, t_decl = target
+        if not CLASS_DECL_RE.search(t_decl):
+            continue
+        annotation_block = "\n".join(lines[i : t_idx + 1])
+        if MAPPED_SUPERCLASS_ANNO_RE.search(annotation_block):
+            continue
+        decl_offset = offsets[t_idx] if t_idx < len(offsets) else len(code)
+        start, end = _class_member_span(code, decl_offset)
+        brace = code.find("{", start, end)
+        head = code[start:brace] if brace != -1 else code[start:end]
+        members = code[start:end]
+        if _is_subclass_head(head, members):
+            continue
+        if any(p.search(members) for p in (JPA_ID_ANNO_RE, JPA_ID_BRACKET_RE, *id_aliases)):
+            continue
+        out.append(
+            (
+                i + 1,
+                "entity-missing-id",
+                "`@Entity` class has no `@Id`/`@EmbeddedId` identifier; JPA requires a primary key mapping",
+            )
+        )
+    return out
+
+
+def _wires_external_validator(code: str) -> bool:
+    """True when a wired validator is defined outside this file, so its `aud` check cannot be judged here."""
+    pending: list[str] = []
+    for match in JWT_VALIDATOR_WIRING_RE.finditer(code):
+        if match.group(0).endswith("("):
+            close = _find_closing_paren(code, match.end() - 1)
+            pending.append(code[match.end() : close if close is not None else len(code)])
+        else:
+            pending.append(re.split(r"[;\n]", code[match.end() :], maxsplit=1)[0])
+    seen: set[str] = set()
+    while pending:
+        expr = STRING_LITERAL_RE.sub("", JWT_NON_AUDIENCE_CALL_RE.sub("", pending.pop()))
+        for name in re.findall(r"(?<![\w.])[A-Za-z_]\w*", expr):
+            if name in seen or name in JWT_VALIDATOR_BUILTINS:
+                continue
+            seen.add(name)
+            assigned = re.findall(rf"\b{name}\b\s*(?::[^=\n]*)?=(?!=)\s*([^;\n]+)", code)
+            pending.extend(assigned)
+            if not assigned and not re.search(rf"\bclass\s+{name}\b", code):
+                return True
+    return False
+
+
+def _jwt_audience_validation(code: str) -> str:
+    """Classify the wired validator as 'ok' (aud visible), 'external' (defined elsewhere) or 'missing'."""
+    if not JWT_VALIDATOR_WIRING_RE.search(code):
+        return "missing"
+    if JWT_CLAIM_VALIDATOR_AUD_RE.search(code):
+        return "ok"
+    if _wires_external_validator(code):
+        return "external"
+    if not JWT_AUD_TOKEN_RE.search(code):
+        return "missing"
+    if DELEGATING_VALIDATOR_RE.search(code):
+        return "ok"
+    if OAUTH2_VALIDATOR_RE.search(code):
+        return "ok"
+    if OAUTH2_VALIDATOR_IMPL_RE.search(code):
+        return "ok"
+    return "missing"
+
+
+def scan_jwt_missing_audience_validator(code_no_strings: str, cleaned: str) -> list[tuple[int, str, str]]:
+    """Flag NimbusJwtDecoder/JwtDecoders built without a visible audience-validating OAuth2TokenValidator."""
+    if not JWT_DECODER_RE.search(code_no_strings):
+        return []
+    status = _jwt_audience_validation(_strip_import_lines(cleaned))
+    if status == "ok":
+        return []
+    if status == "external":
+        rule = "jwt-audience-validator-unverified"
+        message = (
+            "the wired JWT validator is defined outside this file; confirm that it checks `aud`"
+        )
+    else:
+        rule = "jwt-missing-audience-validator"
+        message = (
+            "`NimbusJwtDecoder` is created without an audience-validating validator; wire "
+            "`setJwtValidator(...)` with `JwtClaimValidator(\"aud\", ...)` or an `OAuth2TokenValidator` that checks `aud`"
+        )
+    out: list[tuple[int, str, str]] = []
+    for match in JWT_DECODER_RE.finditer(code_no_strings):
+        lineno = code_no_strings.count("\n", 0, match.start()) + 1
+        out.append((lineno, rule, message))
+    return out
+
+
+def scan_empty_catch_blocks(code_no_strings: str, raw: str) -> list[tuple[int, str, str]]:
+    """Flag strictly empty catch blocks; a comment-only body counts as explicitly handled."""
+    out: list[tuple[int, str, str]] = []
+    for match in CATCH_KEYWORD_RE.finditer(code_no_strings):
+        open_paren = match.end() - 1
+        close_paren = _find_closing_paren(code_no_strings, open_paren)
+        if close_paren is None:
+            continue
+        pos = close_paren + 1
+        while pos < len(code_no_strings) and code_no_strings[pos].isspace():
+            pos += 1
+        if pos >= len(code_no_strings) or code_no_strings[pos] != "{":
+            continue
+        span = _extract_brace_block(code_no_strings, pos)
+        if span is None:
+            continue
+        b_start, b_end = span
+        # Raw text, so a comment or a literal fallback value (`catch (e: X) { "" }`) counts as handled.
+        if raw[b_start + 1 : b_end - 1].strip():
+            continue
+        lineno = code_no_strings.count("\n", 0, match.start()) + 1
+        out.append(
+            (
+                lineno,
+                "empty-catch-block",
+                "empty catch block silently swallows exceptions; handle, log, or rethrow",
+            )
+        )
+    return out
+
+
+def scan_raw_thread_or_unbounded_executor(code: str, is_kt: bool = False) -> list[tuple[int, str, str]]:
+    """Warn on raw Thread/ExecutorService creation in production code."""
+    out: list[tuple[int, str, str]] = []
+    seen: set[int] = set()
+    patterns = [RAW_THREAD_RE, UNBOUNDED_EXECUTOR_RE]
+    if is_kt:
+        patterns.append(KOTLIN_THREAD_LAMBDA_RE)
+        if KOTLIN_THREAD_BUILDER_IMPORT_RE.search(code):
+            patterns.append(KOTLIN_THREAD_BUILDER_RE)
+    for pattern in patterns:
+        for match in pattern.finditer(code):
+            # `fun worker(): Thread {` is a return type followed by the function body.
+            if pattern is KOTLIN_THREAD_LAMBDA_RE and code[: match.start()].rstrip().endswith(":"):
+                continue
+            if match.start() in seen:
+                continue
+            seen.add(match.start())
+            lineno = code.count("\n", 0, match.start()) + 1
+            out.append((lineno, "raw-thread-or-unbounded-executor", RAW_THREAD_MSG))
+    return out
 
 
 def scan_jvm_file(
@@ -1814,6 +2168,13 @@ def scan_jvm_file(
                     )
                 )
 
+    # 26-28 & 36. src/main entity, JWT audience, empty-catch, and thread-pool checks.
+    if not test_file and ext in {".java", ".kt"} and is_src_main_path(rel_path):
+        out.extend(scan_entity_missing_id(code_no_strings))
+        out.extend(scan_jwt_missing_audience_validator(code_no_strings, cleaned))
+        out.extend(scan_empty_catch_blocks(code_no_strings, content))
+        out.extend(scan_raw_thread_or_unbounded_executor(code_no_strings, is_kt=is_kt))
+
     if domain_file:
         out.extend(scan_domain_time_source(code_no_strings))
 
@@ -1827,6 +2188,13 @@ def scan_jvm_file(
     )
     for pattern in (THREAD_SLEEP_RE, TIME_UNIT_SLEEP_RE, LOCK_SUPPORT_PARK_RE):
         for match in pattern.finditer(code_no_strings):
+            lineno = code_no_strings.count("\n", 0, match.start()) + 1
+            out.append((lineno, "blocking-sleep", sleep_message))
+    alias_calls = [rf"{name}\s*\.\s*sleep" for name in THREAD_ALIAS_IMPORT_RE.findall(code_no_strings)]
+    alias_calls += THREAD_SLEEP_ALIAS_IMPORT_RE.findall(code_no_strings)
+    for call in alias_calls:
+        alias_call = re.compile(rf"(?<![\w.]){call}\s*\(")
+        for match in alias_call.finditer(code_no_strings):
             lineno = code_no_strings.count("\n", 0, match.start()) + 1
             out.append((lineno, "blocking-sleep", sleep_message))
     if TIME_UNIT_STATIC_IMPORT_RE.search(code_no_strings):
@@ -1879,17 +2247,55 @@ def changed_files(base: str) -> tuple[dict[str, tuple[str, str]], set[str]]:
 
 
 def read_at_base(base: str, path: str) -> str | None:
-    r = subprocess.run(["git", "show", f"{base}:{path}"], capture_output=True, text=True)
+    r = run_git("show", f"{base}:{path}")
     return r.stdout if r.returncode == 0 else None
+
+
+def _has_head() -> bool:
+    r = run_git("rev-parse", "--verify", "HEAD^{commit}")
+    return r.returncode == 0
+
+
+def staged_changed_files() -> dict[str, tuple[str, str]]:
+    """Staged files mapping {current_path: (status, base_path)} read from the index, including deletions (`D`)."""
+    fields = git(
+        "-c", "diff.renameLimit=10000", "diff", "--cached", "-z", "--name-status", "-M30%", "--diff-filter=ACDMR"
+    ).split("\0")
+    changed: dict[str, tuple[str, str]] = {}
+    i = 0
+    while i < len(fields) - 1:
+        status = fields[i]
+        if status.startswith(("R", "C")):
+            old_path, new_path = fields[i + 1], fields[i + 2]
+            changed[new_path] = (status, old_path)
+            i += 3
+        else:
+            path = fields[i + 1]
+            changed[path] = (status, path)
+            i += 2
+    return changed
+
+
+def read_index_text(path: str) -> str | None:
+    r = run_git("show", f":{path}")
+    return r.stdout if r.returncode == 0 else None
+
+
+def _index_dir_names(dir_rel: str) -> list[str]:
+    r = run_git("ls-files", "-z", "--", dir_rel or ".")
+    if r.returncode != 0:
+        return []
+    parent = dir_rel or "."
+    return [
+        Path(f).name
+        for f in r.stdout.split("\0")
+        if f and Path(f).parent.as_posix() == parent
+    ]
 
 
 def _base_stack_files(base: str, pattern: re.Pattern[str], grep_pattern: str) -> set[str]:
     """Return production JVM files at `base` that reference the given resilience package."""
-    r = subprocess.run(
-        ["git", "grep", "-l", "-E", grep_pattern, base, "--", "*.java", "*.kt"],
-        capture_output=True,
-        text=True,
-    )
+    r = run_git("grep", "-l", "-E", grep_pattern, base, "--", "*.java", "*.kt")
     if r.returncode not in (0, 1):
         return set()
     files: set[str] = set()
@@ -1910,23 +2316,29 @@ def _current_stack_files(
     pattern: re.Pattern[str],
     grep_pattern: str,
     untracked: set[str],
+    staged: bool = False,
 ) -> set[str]:
     """Return current production JVM files that reference the given resilience package."""
-    r = subprocess.run(
-        ["git", "grep", "-l", "-E", grep_pattern, "--", "*.java", "*.kt"],
-        capture_output=True,
-        text=True,
-    )
-    paths = set(r.stdout.splitlines()) if r.returncode in (0, 1) else set()
-    paths.update(p for p in untracked if Path(p).suffix in {".java", ".kt"})
+    if staged:
+        r = run_git("grep", "--cached", "-l", "-E", grep_pattern, "--", "*.java", "*.kt")
+        paths = set(r.stdout.splitlines()) if r.returncode in (0, 1) else set()
+    else:
+        r = run_git("grep", "-l", "-E", grep_pattern, "--", "*.java", "*.kt")
+        paths = set(r.stdout.splitlines()) if r.returncode in (0, 1) else set()
+        paths.update(p for p in untracked if Path(p).suffix in {".java", ".kt"})
     files: set[str] = set()
     for path in paths:
         if Path(path).suffix not in {".java", ".kt"} or is_test_path(path):
             continue
-        try:
-            content = Path(path).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
+        if staged:
+            content = read_index_text(path)
+            if content is None:
+                continue
+        else:
+            try:
+                content = Path(path).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
         if pattern.search(strip_comments_and_strings(content, is_kt=path.endswith(".kt"))):
             files.add(path)
     return files
@@ -1934,7 +2346,7 @@ def _current_stack_files(
 
 def _base_migration_versions(base: str) -> dict[str, set[tuple[int, ...]]]:
     """Return {migration_dir: {version_tuple, ...}} for all V<n>__ files at `base`."""
-    r = subprocess.run(["git", "ls-tree", "-r", "--name-only", base], capture_output=True, text=True)
+    r = run_git("ls-tree", "-r", "--name-only", base)
     by_dir: dict[str, set[tuple[int, ...]]] = collections.defaultdict(set)
     if r.returncode != 0:
         return by_dir
@@ -1952,6 +2364,7 @@ def _check_flyway_hygiene(
     changed: dict[str, tuple[str, str]],
     untracked: set[str],
     target_set: set[str] | None,
+    staged: bool = False,
 ) -> list[str]:
     """Check edited/deleted/duplicate/out-of-order Flyway & Liquibase migrations."""
     blockers: list[str] = []
@@ -2001,7 +2414,12 @@ def _check_flyway_hygiene(
 
         # Duplicate version number in same migration directory
         same_ver = []
-        if mig_dir_abs.is_dir():
+        if staged:
+            for name in sorted(_index_dir_names(mig_dir_key)):
+                sm = FLYWAY_VERSIONED_RE.match(name)
+                if sm and version_tuple(sm.group(1)) == ver_t:
+                    same_ver.append(name)
+        elif mig_dir_abs.is_dir():
             for sib in sorted(mig_dir_abs.iterdir()):
                 if not sib.is_file():
                     continue
@@ -2085,23 +2503,33 @@ def _normalize_target_file(raw: str, root: Path, base_cwd: Path | None = None) -
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base", default=None, help="Git ref to diff against (e.g. main, HEAD, merge-base)")
+    ap.add_argument("--staged", action="store_true", help="Diff staged index blobs against HEAD (ignores unstaged WIP)")
     ap.add_argument("--file", action="append", default=[], help="Specific file(s) to check (instead of all changed files)")
     ap.add_argument("--boot-version", default=None, help="Override detected Spring Boot version (e.g. 3.4.2)")
     args = ap.parse_args()
 
-    if not args.base and not args.file:
-        ap.error("one of --base or --file is required")
+    if not args.base and not args.file and not args.staged:
+        ap.error("one of --base, --file, or --staged is required")
+    if args.base and args.staged:
+        ap.error("--staged always compares against HEAD and cannot be combined with --base")
 
+    staged = args.staged
     orig_cwd = Path.cwd().resolve()
     changed: dict[str, tuple[str, str]] = {}
     untracked: set[str] = set()
     try:
-        if args.base:
+        if staged:
+            root = git("rev-parse", "--show-toplevel").strip()
+            os.chdir(root)
+            changed = staged_changed_files()
+            untracked = set()
+            args.base = "HEAD" if _has_head() else None
+        elif args.base:
             root = git("rev-parse", "--show-toplevel").strip()
             os.chdir(root)
             changed, untracked = changed_files(args.base)
         else:
-            r = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+            r = run_git("rev-parse", "--show-toplevel")
             root = r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else str(orig_cwd)
             os.chdir(root)
     except subprocess.CalledProcessError as exc:
@@ -2109,8 +2537,8 @@ def main() -> int:
         return 2
 
     root_path = Path(root).resolve()
-    extra_domain_packages = _load_agents_domain_packages(root_path)
-    helm_multi_replica = _detect_helm_multi_replica(root_path)
+    extra_domain_packages = _load_agents_domain_packages(root_path, staged=staged)
+    helm_multi_replica = _detect_helm_multi_replica(root_path, staged=staged)
 
     blocker_report: list[str] = []
     warning_report: list[str] = []
@@ -2119,26 +2547,40 @@ def main() -> int:
         target_files = [_normalize_target_file(f, root_path, orig_cwd) for f in args.file]
         target_set = set(target_files)
         if args.base:
-            blocker_report.extend(_check_flyway_hygiene(args.base, root_path, changed, untracked, target_set))
-            warning_report.extend(_check_sql_ddl_safety(root_path, changed, untracked, target_set))
-        all_jvm = sorted(p for p in target_set if Path(p).suffix in JVM_EXTS and os.path.isfile(p))
-    else:
-        blocker_report.extend(_check_flyway_hygiene(args.base, root_path, changed, untracked, None))
-        warning_report.extend(_check_sql_ddl_safety(root_path, changed, untracked, None))
+            blocker_report.extend(_check_flyway_hygiene(args.base, root_path, changed, untracked, target_set, staged=staged))
+            warning_report.extend(_check_sql_ddl_safety(root_path, changed, untracked, target_set, staged=staged))
         all_jvm = sorted(
             p
-            for p in (set(changed) | untracked)
-            if Path(p).suffix in JVM_EXTS and os.path.isfile(p)
+            for p in target_set
+            if Path(p).suffix in JVM_EXTS
+            and (read_index_text(p) is not None if staged else os.path.isfile(p))
         )
+    else:
+        if args.base:
+            blocker_report.extend(_check_flyway_hygiene(args.base, root_path, changed, untracked, None, staged=staged))
+            warning_report.extend(_check_sql_ddl_safety(root_path, changed, untracked, None, staged=staged))
+        if staged:
+            all_jvm = sorted(p for p, (status, _bp) in changed.items() if status != "D" and Path(p).suffix in JVM_EXTS)
+        else:
+            all_jvm = sorted(
+                p
+                for p in (set(changed) | untracked)
+                if Path(p).suffix in JVM_EXTS and os.path.isfile(p)
+            )
 
-    kotlin_plugins = _detect_kotlin_compiler_plugins(root_path, target_files=all_jvm or None)
-    boot_major = detect_spring_boot_major(root_path, args.boot_version, target_files=all_jvm or None)
+    kotlin_plugins = _detect_kotlin_compiler_plugins(root_path, target_files=all_jvm or None, staged=staged)
+    boot_major = detect_spring_boot_major(root_path, args.boot_version, target_files=all_jvm or None, staged=staged)
 
     current_resilience4j: dict[str, int] = {}
     current_spring_retry: dict[str, int] = {}
 
     for cur_path in all_jvm:
-        cur_text = Path(cur_path).read_text(encoding="utf-8", errors="replace")
+        if staged:
+            cur_text = read_index_text(cur_path)
+            if cur_text is None:
+                continue
+        else:
+            cur_text = Path(cur_path).read_text(encoding="utf-8", errors="replace")
         if not is_test_path(cur_path) and Path(cur_path).suffix in {".java", ".kt"}:
             stack_code = strip_comments_and_strings(cur_text, is_kt=Path(cur_path).suffix == ".kt")
             for pattern, bucket in (
@@ -2194,10 +2636,10 @@ def main() -> int:
         base_resilience4j = _base_stack_files(args.base, RESILIENCE4J_USAGE_RE, RESILIENCE4J_GREP_RE)
         base_spring_retry = _base_stack_files(args.base, SPRING_RETRY_USAGE_RE, SPRING_RETRY_GREP_RE)
         current_all_resilience4j = _current_stack_files(
-            RESILIENCE4J_USAGE_RE, RESILIENCE4J_GREP_RE, untracked
+            RESILIENCE4J_USAGE_RE, RESILIENCE4J_GREP_RE, untracked, staged=staged
         )
         current_all_spring_retry = _current_stack_files(
-            SPRING_RETRY_USAGE_RE, SPRING_RETRY_GREP_RE, untracked
+            SPRING_RETRY_USAGE_RE, SPRING_RETRY_GREP_RE, untracked, staged=staged
         )
         base_mixed = bool(base_resilience4j and base_spring_retry)
         current_mixed = bool(current_all_resilience4j and current_all_spring_retry)

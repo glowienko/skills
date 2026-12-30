@@ -2,10 +2,11 @@
 # jvm-gates.sh — run the JVM verification gates in order, one GATE line each.
 # Usage: scripts/jvm-gates.sh --base <REF> [--fix]
 #   test-proof.py (with --base to require reports for changed modules), jvm-invariant-gate.py, spring-props-gate.py,
+#   security-scan.py --secrets, contract-gate.py, wiki verify (when AGENTS.md exists; RUN_DOCS_VERIFY=false skips),
 #   verify-drift.sh --all, and static-gate.py (only when .kt/.kts files changed or are untracked).
 # Gates run from the repo root. static-gate.py runs first so its `ktlint -F` edits precede test-proof.py's
 # freshness check. Each gate's output goes to a temp file; its machine status line (TESTS:, JVM-INVARIANTS:,
-# SPRING-PROPS:, STATIC:, DRIFT:) is printed verbatim, and its WARNING: lines are forwarded on success. On the first
+# SPRING-PROPS:, STATIC:, SECURITY:, CONTRACTS:, DOCS:, DRIFT:) is printed verbatim, and its WARNING: lines are forwarded on success. On the first
 # non-zero exit, the captured tail goes to stderr and the script exits with that gate's exit code.
 set -euo pipefail
 
@@ -67,7 +68,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 # status_line FILE: last machine status line of a gate's output, or empty.
 status_line() {
-  grep -E '^(TESTS|JVM-INVARIANTS|SPRING-PROPS|STATIC|DRIFT):' "$1" | tail -1 || true
+  grep -E '^(TESTS|JVM-INVARIANTS|SPRING-PROPS|STATIC|SECURITY|CONTRACTS|DOCS|DRIFT):' "$1" | tail -1 || true
 }
 
 # run_gate NAME CMD...: run one gate, print its GATE line, forwarded WARNING lines and status line; stop on failure.
@@ -81,7 +82,7 @@ run_gate() {
   status="$(status_line "$out")"
   if [ "$rc" -eq 0 ]; then
     case "$status" in
-      "STATIC: SKIP"*) echo "GATE $name: SKIP" ;;
+      "STATIC: SKIP"*|"CONTRACTS: SKIP"*|"DOCS: SKIP"*) echo "GATE $name: SKIP" ;;
       *) echo "GATE $name: PASS" ;;
     esac
     grep -E '(^WARNING[: ]|:[0-9]+: WARNING \[)' "$out" || true
@@ -104,6 +105,29 @@ fi
 run_gate test-proof python3 "$S/test-proof.py" --base "$BASE"
 run_gate jvm-invariant python3 "$S/jvm-invariant-gate.py" --base "$BASE"
 run_gate spring-props python3 "$S/spring-props-gate.py" --base "$BASE"
+run_gate secrets python3 "$S/security-scan.py" --root . --secrets --base "$BASE"
+run_gate contracts python3 "$S/contract-gate.py" --base "$BASE"
+
+WIKI="${GLOW_WIKI_SCRIPT:-$S/../../agent-docs/scripts/wiki}"
+if [ "${RUN_DOCS_VERIFY:-true}" = "true" ] && [ -f "$ROOT/AGENTS.md" ] && [ -f "$WIKI" ]; then
+  docs_out="$TMP/docs.out"
+  docs_rc=0
+  python3 "$WIKI" verify --repo "$ROOT" >"$docs_out" 2>&1 || docs_rc=$?
+  if [ "$docs_rc" -eq 0 ]; then
+    echo "GATE docs: PASS"
+    echo "DOCS: PASS"
+  else
+    echo "GATE docs: FAIL (exit $docs_rc)"
+    echo "DOCS: FAIL"
+    echo "--- docs output (tail) ---" >&2
+    tail -n 60 "$docs_out" >&2
+    exit "$docs_rc"
+  fi
+else
+  echo "GATE docs: SKIP"
+  echo "DOCS: SKIP"
+fi
+
 run_gate verify-drift "$S/verify-drift.sh" --all
 
 exit 0

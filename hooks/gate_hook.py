@@ -18,6 +18,7 @@ scripts under `skills/jvm-gates/scripts/`:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -49,6 +50,24 @@ JVM_BUILD_FILES = {
     "libs.versions.toml",
 }
 SPRING_CFG_EXTS = {".yml", ".yaml", ".properties"}
+API_SURFACE_BUILD_FILES = {"pom.xml", "build.gradle", "build.gradle.kts", "libs.versions.toml"}
+TEXT_SECRET_EXTS = frozenset(
+    {
+        ".java", ".kt", ".kts", ".yml", ".yaml", ".properties", ".xml", ".gradle",
+        ".toml", ".env", ".json", ".sh", ".tf", ".conf", ".ini",
+    }
+)
+TEST_PATH_RE = re.compile(
+    r"(?:^|/)(?:src/(?:test|integrationTest|it|testFixtures)|tests?|fixtures?|evals)/",
+    re.IGNORECASE,
+)
+DOCKERFILE_NAME_RE = re.compile(r"^(?:Dockerfile(?:\..+)?|.+\.Dockerfile)$", re.IGNORECASE)
+MIGRATION_PATH_RE = re.compile(
+    r"(?:^|/)(?:db/migration|db/migrations|db/changelog|db/changelogs|liquibase)/",
+    re.IGNORECASE,
+)
+SQL_MIGRATION_NAME_RE = re.compile(r"^(?:V\d+(?:[._]\d+)*__.*|R__.*|U\d+__.*)\.sql$")
+DOCKERFILE_BLOCKER_RULES = {"dockerfile-missing-user", "dockerfile-root-user", "dockerfile-high-ram-pct"}
 
 
 def _plugin_scripts_dir() -> Path:
@@ -57,9 +76,29 @@ def _plugin_scripts_dir() -> Path:
     return root / "skills" / "jvm-gates" / "scripts"
 
 
-def _is_strict_mode() -> bool:
-    val = os.environ.get("GLOW_STRICT_PRE_PUSH", "").strip().lower()
-    return val in {"1", "true", "yes"}
+def _read_glow_config(repo_root: Path | None) -> dict[str, Any]:
+    if repo_root is None:
+        return {}
+    cfg = repo_root / ".glow.json"
+    if not cfg.is_file():
+        return {}
+    try:
+        data = json.loads(cfg.read_text(encoding="utf-8", errors="ignore"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _is_strict_mode(repo_root: Path | None = None) -> bool:
+    raw = os.environ.get("GLOW_STRICT_PRE_PUSH")
+    if raw is not None and raw.strip() != "":
+        return raw.strip().lower() in {"1", "true", "yes"}
+    val = _read_glow_config(repo_root).get("strictPrePush")
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        return val.strip().lower() in {"1", "true", "yes"}
+    return bool(val) if isinstance(val, (int, float)) else False
 
 
 def _subprocess_timeout(default_s: float) -> float:
@@ -157,6 +196,144 @@ def _emit_post_edit(fmt: str, message: str) -> int:
     return 0
 
 
+def _rel_to_repo(target: Path, repo_root: Path) -> str:
+    try:
+        return target.relative_to(repo_root).as_posix()
+    except ValueError:
+        return target.name
+
+
+def _is_sql_migration_path(rel_path: str) -> bool:
+    p = Path(rel_path)
+    if p.suffix.lower() != ".sql":
+        return False
+    return bool(MIGRATION_PATH_RE.search(rel_path)) or bool(SQL_MIGRATION_NAME_RE.match(p.name))
+
+
+def _load_glow_secrets(scripts_dir: Path) -> Any:
+    path = scripts_dir / "glow_secrets.py"
+    if not path.is_file():
+        return None
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    try:
+        import glow_secrets  # type: ignore[import-not-found]
+
+        return glow_secrets
+    except Exception:
+        return None
+
+
+def _load_security_scan(scripts_dir: Path) -> Any:
+    path = scripts_dir / "security-scan.py"
+    if not path.is_file():
+        return None
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    try:
+        spec = importlib.util.spec_from_file_location("glow_security_scan_hook", path)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def _secret_messages(rel_path: str, text: str, scripts_dir: Path) -> list[str]:
+    mod = _load_glow_secrets(scripts_dir)
+    if mod is None:
+        return []
+    findings = mod.scan_text_for_raw_secrets(text, include_assignments=True)
+    if not findings:
+        return []
+    lineno, rule_id, summary = findings[0]
+    extra = f" (+{len(findings) - 1} more)" if len(findings) > 1 else ""
+    return [f"BLOCKER [secret]: {rel_path}:{lineno} {rule_id}: {summary}{extra}"]
+
+
+def _dockerfile_messages(rel_path: str, text: str, scripts_dir: Path) -> list[str]:
+    mod = _load_security_scan(scripts_dir)
+    if mod is None or not hasattr(mod, "scan_dockerfile_text"):
+        return []
+    findings = mod.scan_dockerfile_text(rel_path, text)
+    blockers = [
+        f
+        for f in findings
+        if f.get("severity", "blocker") != "warning" and f.get("rule") in DOCKERFILE_BLOCKER_RULES
+    ]
+    if not blockers:
+        return []
+    first = blockers[0]
+    extra = f" (+{len(blockers) - 1} more)" if len(blockers) > 1 else ""
+    return [f"BLOCKER [{first['rule']}]: {first['message']}{extra}"]
+
+
+def _api_surface_messages(repo_root: Path, scripts_dir: Path, timeout_s: float) -> list[str]:
+    """Emit one Context7 hint line when a build-file edit adds dependency coordinates."""
+    script = scripts_dir / "api-surface.py"
+    if not script.is_file():
+        return []
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(script), "--base", "HEAD", "--repo", str(repo_root), "--json"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=min(timeout_s, 2.0),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if proc.returncode != 0:
+        return []
+    try:
+        data = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        return []
+    deps = data.get("dependencies") if isinstance(data, dict) else None
+    if not isinstance(deps, list) or not deps:
+        return []
+    return [
+        f"INFO [api-surface]: new deps ({', '.join(str(d) for d in deps)}) — "
+        "verify version-sensitive APIs via Context7 before coding"
+    ]
+
+
+def _wiki_script(scripts_dir: Path) -> Path:
+    return scripts_dir.parent.parent / "agent-docs" / "scripts" / "wiki"
+
+
+def _wiki_messages(repo_root: Path, scripts_dir: Path, timeout_s: float) -> list[str]:
+    wiki = _wiki_script(scripts_dir)
+    if not wiki.is_file() or not (repo_root / "AGENTS.md").is_file():
+        return []
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(wiki), "verify", "--repo", str(repo_root)],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+        )
+    except subprocess.TimeoutExpired:
+        return [f"WARNING [hook]: wiki verify timed out after {timeout_s:g}s"]
+    except OSError:
+        return []
+    if proc.returncode == 0:
+        return []
+    lines = [ln.strip() for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if ln.strip()]
+    detail = next(
+        (ln for ln in lines if "error" in ln.lower() or "fail" in ln.lower() or "broken" in ln.lower()),
+        lines[0] if lines else f"exit {proc.returncode}",
+    )
+    return [f"BLOCKER [docs]: {detail}"]
+
+
+def _is_docs_edit(rel_path: str) -> bool:
+    return rel_path == "AGENTS.md" or (rel_path.startswith("docs/adr/") and rel_path.endswith(".md"))
+
+
 def _handle_post_edit(payload: dict[str, Any], fmt: str) -> int:
     tool_input = _extract_tool_input(payload)
     file_path = tool_input.get("file_path") or tool_input.get("path") or tool_input.get("Path") or ""
@@ -177,48 +354,97 @@ def _handle_post_edit(payload: dict[str, Any], fmt: str) -> int:
     is_spring_cfg = suffix == ".properties" or (
         suffix in YAML_EXTS and (name.startswith("application") or name.startswith("bootstrap"))
     )
-    if not is_jvm and not is_spring_cfg:
-        return 0
+    is_dockerfile = bool(DOCKERFILE_NAME_RE.match(target.name))
 
-    scripts_dir = _plugin_scripts_dir()
-    gate_script = scripts_dir / ("jvm-invariant-gate.py" if is_jvm else "spring-props-gate.py")
-    if not gate_script.is_file():
-        return _emit_post_edit(
-            fmt,
-            f"WARNING [hook]: missing jvm-gates script {gate_script.name}; reinstall glow with jvm-gates",
-        )
     resolved = target.resolve()
     try:
         repo_root, has_head = _git_context(resolved.parent)
     except subprocess.TimeoutExpired:
         return _emit_post_edit(fmt, "BLOCKER [hook]: git rev-parse timed out")
 
-    if is_jvm:
-        cmd = [sys.executable, str(gate_script), "--file", str(resolved)]
-        if has_head:
-            cmd.extend(["--base", "HEAD"])
-    else:
-        cmd = [
-            sys.executable,
-            str(gate_script),
-            "--repo-root",
-            str(repo_root),
-            "--file",
-            str(resolved),
-        ]
-        if has_head:
-            cmd.extend(["--base", "HEAD"])
-
-    timeout_s = _subprocess_timeout(DEFAULT_POST_EDIT_TIMEOUT)
-    try:
-        proc = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        return _emit_post_edit(fmt, f"BLOCKER [hook]: {Path(cmd[1]).name} timed out after {timeout_s:g}s")
-
-    if proc.returncode == 0:
+    rel_path = _rel_to_repo(resolved, repo_root)
+    is_sql_migration = _is_sql_migration_path(rel_path)
+    is_docs = _is_docs_edit(rel_path)
+    is_secret_text = (
+        suffix in TEXT_SECRET_EXTS or name == ".env" or name.startswith(".env.") or is_dockerfile
+    )
+    if not (is_jvm or is_spring_cfg or is_sql_migration or is_dockerfile or is_secret_text or is_docs):
         return 0
 
-    return _emit_post_edit(fmt, _first_blocker_line(proc))
+    try:
+        text = resolved.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return 0
+
+    scripts_dir = _plugin_scripts_dir()
+    timeout_s = _subprocess_timeout(DEFAULT_POST_EDIT_TIMEOUT)
+    messages: list[str] = []
+
+    # Raw secret scan on any edited non-test text/Dockerfile file; fully silent when clean.
+    if is_secret_text and not TEST_PATH_RE.search(rel_path):
+        messages.extend(_secret_messages(rel_path, text, scripts_dir))
+
+    if is_dockerfile:
+        messages.extend(_dockerfile_messages(rel_path, text, scripts_dir))
+
+    if is_jvm or is_sql_migration:
+        gate_script = scripts_dir / "jvm-invariant-gate.py"
+        if not gate_script.is_file():
+            messages.append(
+                f"WARNING [hook]: missing jvm-gates script {gate_script.name}; reinstall glow with jvm-gates"
+            )
+        else:
+            cmd = [sys.executable, str(gate_script), "--file", str(resolved)]
+            if has_head:
+                cmd.extend(["--base", "HEAD"])
+            try:
+                proc = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, timeout=timeout_s)
+            except subprocess.TimeoutExpired:
+                messages.append(f"BLOCKER [hook]: jvm-invariant-gate.py timed out after {timeout_s:g}s")
+            else:
+                if proc.returncode != 0:
+                    messages.append(_first_blocker_line(proc))
+                elif is_sql_migration:
+                    for line in proc.stdout.splitlines():
+                        if "WARNING" in line:
+                            messages.append(line.strip())
+                            break
+
+    if is_spring_cfg:
+        gate_script = scripts_dir / "spring-props-gate.py"
+        if not gate_script.is_file():
+            messages.append(
+                f"WARNING [hook]: missing jvm-gates script {gate_script.name}; reinstall glow with jvm-gates"
+            )
+        else:
+            cmd = [
+                sys.executable,
+                str(gate_script),
+                "--repo-root",
+                str(repo_root),
+                "--no-maven",
+                "--file",
+                str(resolved),
+            ]
+            if has_head:
+                cmd.extend(["--base", "HEAD"])
+            try:
+                proc = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, timeout=timeout_s)
+            except subprocess.TimeoutExpired:
+                messages.append(f"BLOCKER [hook]: spring-props-gate.py timed out after {timeout_s:g}s")
+            else:
+                if proc.returncode != 0:
+                    messages.append(_first_blocker_line(proc))
+
+    if target.name in API_SURFACE_BUILD_FILES:
+        messages.extend(_api_surface_messages(repo_root, scripts_dir, timeout_s))
+
+    if is_docs:
+        messages.extend(_wiki_messages(repo_root, scripts_dir, timeout_s))
+
+    if not messages:
+        return 0
+    return _emit_post_edit(fmt, "; ".join(messages))
 
 
 def _split_shell_segments(command: str) -> list[str]:
@@ -587,6 +813,7 @@ def _handle_pre_push(payload: dict[str, Any], fmt: str) -> int:
     timeout_s = _subprocess_timeout(DEFAULT_PRE_PUSH_TIMEOUT)
     failures: list[str] = []
     checked_repos: set[Path] = set()
+    strict_mode = False
 
     for cdir, _rest in pushes:
         start_dir = Path(cdir).expanduser() if cdir else default_cwd
@@ -604,6 +831,7 @@ def _handle_pre_push(payload: dict[str, Any], fmt: str) -> int:
             )
         except subprocess.TimeoutExpired:
             failures.append("git rev-parse timed out")
+            strict_mode = strict_mode or _is_strict_mode(start_dir)
             continue
         if git_top.returncode != 0 or not git_top.stdout.strip():
             continue
@@ -611,13 +839,12 @@ def _handle_pre_push(payload: dict[str, Any], fmt: str) -> int:
         if repo_root in checked_repos:
             continue
         checked_repos.add(repo_root)
+        failures_before = len(failures)
 
         push_base: str | None = None
         try:
-            if _is_jvm_project(repo_root):
-                has_jvm, push_base = _jvm_push_context(repo_root)
-            else:
-                has_jvm = False
+            jvm_changes, push_base = _jvm_push_context(repo_root)
+            has_jvm = jvm_changes and _is_jvm_project(repo_root)
         except subprocess.TimeoutExpired:
             failures.append("git diff check timed out")
             has_jvm = False
@@ -661,6 +888,81 @@ def _handle_pre_push(payload: dict[str, Any], fmt: str) -> int:
                     except subprocess.TimeoutExpired:
                         failures.append(f"{label}: timed out after {timeout_s:g}s")
 
+                # Static gate only when the outgoing diff actually touches Kotlin sources.
+                static_script = scripts_dir / "static-gate.py"
+                if static_script.is_file():
+                    kt_diff = subprocess.run(
+                        [
+                            "git", "-C", str(repo_root), "diff", "--name-only",
+                            f"{push_base}..HEAD", "--", "*.kt", "*.kts",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                    touches_kt = kt_diff.returncode == 0 and bool(kt_diff.stdout.strip())
+                    if touches_kt:
+                        try:
+                            sg = subprocess.run(
+                                [sys.executable, str(static_script), "--base", push_base],
+                                cwd=str(repo_root),
+                                capture_output=True,
+                                text=True,
+                                timeout=timeout_s,
+                            )
+                            if sg.returncode != 0:
+                                failures.append(f"static-gate: {_first_detail(sg, 'STATIC:')}")
+                        except subprocess.TimeoutExpired:
+                            failures.append(f"static-gate: timed out after {timeout_s:g}s")
+
+        if push_base:
+            security_script = scripts_dir / "security-scan.py"
+            if security_script.is_file():
+                try:
+                    sp = subprocess.run(
+                        [
+                            sys.executable,
+                            str(security_script),
+                            "--root",
+                            str(repo_root),
+                            "--secrets",
+                            "--base",
+                            push_base,
+                        ],
+                        cwd=str(repo_root),
+                        capture_output=True,
+                        text=True,
+                        timeout=timeout_s,
+                    )
+                    if sp.returncode != 0:
+                        failures.append(_first_detail(sp, "SECURITY:"))
+                except subprocess.TimeoutExpired:
+                    failures.append(f"secrets: timed out after {timeout_s:g}s")
+
+        wiki = _wiki_script(scripts_dir)
+        if (repo_root / "AGENTS.md").is_file() and wiki.is_file():
+            try:
+                wp = subprocess.run(
+                    [sys.executable, str(wiki), "verify", "--repo", str(repo_root)],
+                    cwd=str(repo_root),
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_s,
+                )
+                if wp.returncode != 0:
+                    lines = [
+                        ln.strip()
+                        for ln in (wp.stdout + "\n" + wp.stderr).splitlines()
+                        if ln.strip()
+                    ]
+                    detail = next(
+                        (ln for ln in lines if "error" in ln.lower() or "fail" in ln.lower()),
+                        lines[0] if lines else f"exit {wp.returncode}",
+                    )
+                    failures.append(f"wiki: {detail}")
+            except subprocess.TimeoutExpired:
+                failures.append(f"wiki: timed out after {timeout_s:g}s")
+
         verify_drift_script = scripts_dir / "verify-drift.sh"
         if not verify_drift_script.is_file():
             failures.append(f"verify-drift: missing jvm-gates script {verify_drift_script.name}")
@@ -678,8 +980,12 @@ def _handle_pre_push(payload: dict[str, Any], fmt: str) -> int:
             except subprocess.TimeoutExpired:
                 failures.append(f"verify-drift: timed out after {timeout_s:g}s")
 
+        # Only a repo that failed its own gates may turn the push into a block.
+        if len(failures) > failures_before and _is_strict_mode(repo_root):
+            strict_mode = True
+
     if failures:
-        return _emit_pre_push_failure(fmt, "; ".join(failures), _is_strict_mode())
+        return _emit_pre_push_failure(fmt, "; ".join(failures), strict_mode)
     return 0
 
 

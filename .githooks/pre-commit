@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Repo-local pre-commit: skill lint, packaging drift, and syntax checks on staged files.
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+status=0
+
+python3 tests/lint-skills.py --root . || status=1
+python3 scripts/build-packages.py --check || status=1
+
+staged="$(git diff --cached --name-only --diff-filter=ACMR)"
+while IFS= read -r file; do
+  [ -n "$file" ] || continue
+  [ -f "$file" ] || continue
+  case "$file" in
+    *.sh) bash -n "$file" || status=1 ;;
+    *.py) python3 -m py_compile "$file" || status=1 ;;
+    bin/cli.mjs) node --check "$file" || status=1 ;;
+  esac
+done <<< "$staged"
+
+if [ "$status" -ne 0 ]; then
+  echo "pre-commit: failed; fix the errors above before committing." >&2
+fi
+exit "$status"

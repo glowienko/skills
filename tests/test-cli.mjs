@@ -407,3 +407,73 @@ test('install --target antigravity removes owned hooks when upgrading a jvm-gate
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+
+test('install-git-hooks --dry-run reports hooks and config without writing', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-hooks-home-'));
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-hooks-repo-'));
+  try {
+    spawnSync('git', ['init', '-q'], { cwd: repo });
+    const res = runCli(['install-git-hooks', '--repo', repo, '--dry-run'], home);
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /\[dry-run\] write: .*pre-commit/);
+    assert.match(res.stdout, /\[dry-run\] write: .*pre-push/);
+    assert.match(res.stdout, /git config core\.hooksPath \.githooks/);
+    assert.ok(!fs.existsSync(path.join(repo, '.githooks')));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('install-git-hooks writes executable hooks, sets core.hooksPath, and protects unmanaged hooks unless --force', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-hooks-home-'));
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-hooks-repo-'));
+  try {
+    spawnSync('git', ['init', '-q'], { cwd: repo });
+    const res = runCli(['install-git-hooks', '--repo', repo], home);
+    assert.equal(res.status, 0, res.stderr);
+    const preCommit = path.join(repo, '.githooks', 'pre-commit');
+    const prePush = path.join(repo, '.githooks', 'pre-push');
+    assert.ok(fs.existsSync(preCommit));
+    assert.ok(fs.existsSync(prePush));
+    assert.ok((fs.statSync(preCommit).mode & 0o111) !== 0);
+    assert.ok((fs.statSync(prePush).mode & 0o111) !== 0);
+    assert.match(fs.readFileSync(preCommit, 'utf8'), /--staged/);
+    assert.match(fs.readFileSync(preCommit, 'utf8'), /security-scan\.py/);
+    assert.match(fs.readFileSync(prePush, 'utf8'), /test-proof\.py/);
+    assert.match(fs.readFileSync(prePush, 'utf8'), /verify-drift\.sh/);
+    assert.match(fs.readFileSync(prePush, 'utf8'), /static-gate\.py/);
+    const configured = spawnSync('git', ['-C', repo, 'config', 'core.hooksPath'], { encoding: 'utf8' });
+    assert.equal(configured.stdout.trim(), '.githooks');
+
+    // A custom (unmanaged) hook is preserved without --force and replaced (with backup) with --force
+    fs.writeFileSync(preCommit, '#!/bin/sh\necho custom\n');
+    const again = runCli(['install-git-hooks', '--repo', repo], home);
+    assert.equal(again.status, 0, again.stderr);
+    assert.match(again.stdout, /SKIPPED: .*pre-commit/);
+    assert.match(fs.readFileSync(preCommit, 'utf8'), /echo custom/);
+
+    const forced = runCli(['install-git-hooks', '--repo', repo, '--force'], home);
+    assert.equal(forced.status, 0, forced.stderr);
+    assert.match(fs.readFileSync(preCommit, 'utf8'), /glow: managed by/);
+    const backups = fs.readdirSync(path.join(repo, '.githooks')).filter((f) => f.startsWith('pre-commit.bak-'));
+    assert.equal(backups.length, 1);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('install-git-hooks rejects a non-git directory', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-hooks-home-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-cli-hooks-nongit-'));
+  try {
+    const res = runCli(['install-git-hooks', '--repo', dir], home);
+    assert.equal(res.status, 2);
+    assert.match(res.stderr, /Not a git repository/);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -8,6 +8,7 @@ Everyday default for aggregates, outbox workers, retries, billing, and legacy re
 - [2. Stateful MBT — Kotlin (kotest-property)](#2-stateful-mbt--kotlin-kotest-property)
 - [3. Differential Testing (Legacy Rewrite Oracle)](#3-differential-testing-legacy-rewrite-oracle)
 - [4. Seeded In-JVM Deterministic Simulation Testing (DST)](#4-seeded-in-jvm-deterministic-simulation-testing-dst)
+- [5. Diff-Scoped Mutation Testing (PITest)](#5-diff-scoped-mutation-testing-pitest)
 
 ## 1. Stateful MBT — Java (jqwik)
 
@@ -121,3 +122,20 @@ Drive async workflows, retries, outbox polling, and timeouts from one `seed: Lon
 - **Inject deterministic seams:** `MutableClock(Instant)` (no `Instant.now()`), `Random(seed)` (no `ThreadLocalRandom`/`UUID.randomUUID()`), and a single-threaded `TestScheduler` priority queue ordered by virtual `Instant`.
 - **Simulate faults from `Random(seed)`:** duplicate deliveries, reordered messages, transient `5xx`/timeouts, and clock jumps past lease/retry deadlines (`clock.advanceBy(...)` + `scheduler.drainUntilIdle()`).
 - **Assert invariants & print seed:** verify no double-apply, bounded retries, and convergence once faults stop; include `seed=$seed` in failure messages for exact `@Test` replay.
+
+## 5. Diff-Scoped Mutation Testing (PITest)
+
+Opt-in: limit `targetClasses` to the classes changed since the branch point so a large legacy codebase stays fast. Open-source PIT has no git filter; line-level `+GIT(from[<ref>])` needs the commercial Arcmutate plugin and a licence file. Run it on critical domain packages (pricing, billing, state machines), not everywhere.
+
+- **Maven (`pitest-maven`):**
+  ```bash
+  mvn test-compile org.pitest:pitest-maven:mutationCoverage \
+    -DtargetClasses='com.acme.orders.domain.Order*' \
+    -Dmutators=STRONGER -DoutputFormats=HTML,XML
+  ```
+- **Gradle (`info.solidsoft.pitest`):**
+  ```groovy
+  pitest { targetClasses = ['com.acme.orders.domain.Order*']; mutators = ['STRONGER'] }
+  ```
+  Then `./gradlew pitest`.
+- **Gate the score:** fail the build only when the mutation score on changed domain classes drops below the agreed threshold (e.g. `< 70`), and upload the XML report as a CI artifact; treat surviving mutants as review input, not a BLOCKER on day one.

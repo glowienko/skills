@@ -13,8 +13,23 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    runs-on: ubuntu-latest
+  verify-matrix:
+    name: verify-matrix
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Pinned: setup-python has no 3.9 build for the 26.04 image ubuntu-latest now resolves to.
+          - os: ubuntu-24.04
+            python: "3.12"
+            node: "22"
+          - os: ubuntu-24.04
+            python: "3.9"
+            node: "18"
+          - os: macos-latest
+            python: "3.12"
+            node: "22"
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -23,11 +38,11 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version: ${{ matrix.node }}
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
 
       - name: Install ruff (pinned)
         run: python3 -m pip install --no-cache-dir ruff==0.17.8
@@ -35,5 +50,27 @@ jobs:
       - name: Ruff static checks
         run: ruff check .
 
+      - name: Install shellcheck
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+
+      - name: Shellcheck
+        if: runner.os == 'Linux'
+        run: shellcheck -S warning scripts/*.sh skills/*/scripts/*.sh tests/*.sh .githooks/*
+
       - name: Run deterministic verification suite
         run: ./tests/run-all.sh
+
+  # Branch protection requires a status check named exactly `verify`; matrix
+  # legs report as `verify-matrix (<os>, <python>, <node>)`, so this aggregator
+  # carries that context and turns red if any leg fails or is cancelled.
+  verify:
+    name: verify
+    needs: verify-matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Matrix verification passed
+        run: echo "All verify-matrix legs passed."

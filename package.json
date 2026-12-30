@@ -1,6 +1,6 @@
 {
   "name": "@glowienko/skills",
-  "version": "0.9.17",
+  "version": "0.10.0",
   "description": "Deterministic agent skills, fresh-context subagents, and static/test gates for Kotlin/Spring Boot, GitHub workflows, SonarQube, and Kubernetes/Argo CD.",
   "license": "MIT",
   "type": "module",
@@ -28,7 +28,9 @@
   },
   "scripts": {
     "test": "./tests/run-all.sh",
-    "doctor": "node ./bin/cli.mjs doctor"
+    "doctor": "node ./bin/cli.mjs doctor",
+    "hooks:install": "git config core.hooksPath .githooks",
+    "eval:diff": "python3 evals/run-evals.py --provider openai-compat --suite routing --changed-skills origin/master --trials 3"
   },
   "keywords": [
     "ai-agents",

@@ -777,5 +777,47 @@ class SpringPropsGateTests(unittest.TestCase):
         self.assertNotIn("literal-secret-in-config", safe.stdout)
 
 
+    def test_staged_mode_reads_index_and_ignores_unstaged_wip(self) -> None:
+        res_dir = self.repo / "src" / "main" / "resources"
+        res_dir.mkdir(parents=True)
+        app = res_dir / "application.yml"
+        app.write_text("server:\n  port: 8080\n", encoding="utf-8")
+        git_commit_all(self.repo, "base config")
+
+        bad = "spring:\n  jpa:\n    show-sql: false\nspring:\n  datasource:\n    url: jdbc:h2:mem:test\n"
+        app.write_text(bad, encoding="utf-8")
+        subprocess.run(["git", "add", "src/main/resources/application.yml"], cwd=self.repo, check=True)
+        # Unstaged WIP reverts the duplicate-key change; --staged must still see the index.
+        app.write_text("server:\n  port: 8080\n", encoding="utf-8")
+        proc = self.run_gate("--staged", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("duplicate-yaml-key", proc.stdout)
+
+        # Staging the clean version and leaving the bad edit unstaged must pass.
+        subprocess.run(["git", "add", "src/main/resources/application.yml"], cwd=self.repo, check=True)
+        app.write_text(bad, encoding="utf-8")
+        proc_clean = self.run_gate("--staged", "--metadata", str(self.meta_file))
+        self.assertEqual(proc_clean.returncode, 0, proc_clean.stdout + proc_clean.stderr)
+
+    def test_glow_json_local_profiles_merges_with_defaults(self) -> None:
+        res_dir = self.repo / "src" / "main" / "resources"
+        res_dir.mkdir(parents=True)
+        qa = res_dir / "application-qa.yml"
+        qa.write_text("spring:\n  jpa:\n    hibernate:\n      ddl-auto: create-drop\n", encoding="utf-8")
+        # Without .glow.json, qa is a prod profile and unsafe DDL blocks.
+        proc = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("jpa-ddl-auto-unsafe", proc.stdout)
+
+        (self.repo / ".glow.json").write_text('{"localProfiles": ["qa"]}\n', encoding="utf-8")
+        proc_local = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc_local.returncode, 0, proc_local.stdout + proc_local.stderr)
+        # Default profiles remain local after the merge.
+        local = res_dir / "application-local.yml"
+        local.write_text("spring:\n  jpa:\n    hibernate:\n      ddl-auto: update\n", encoding="utf-8")
+        proc_both = self.run_gate("--base", "HEAD", "--metadata", str(self.meta_file))
+        self.assertEqual(proc_both.returncode, 0, proc_both.stdout + proc_both.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

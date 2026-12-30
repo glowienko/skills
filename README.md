@@ -201,24 +201,24 @@ flowchart TD
     <img src="evals/results/eval-assessment.svg" alt="glowienko/skills Eval Harness Assessment Scorecard" width="100%" />
   </a>
   <br/>
-  <sub><em>Live v0.9.13 evals (2026-12-18, Hermes <code>deepseek/deepseek-v4.1-flash-1214</code> + Direct HTTP <code>deepseek-chat</code> + <code>openai/gpt-oss-120b</code>). Re-run <code>evals/run-evals.py</code> + <code>evals/render-scorecard.py</code> to refresh.</em></sub>
+  <sub><em>Live v0.10.0 Hermes rows (2026-12-30, Hermes <code>deepseek/deepseek-v4.1-flash-1214</code>); Direct HTTP <code>deepseek-chat</code>, <code>openai/gpt-oss-120b</code>, and sandbox rows are v0.9.13 (2026-12-18). Re-run <code>evals/run-evals.py</code> + <code>evals/render-scorecard.py</code> to refresh.</em></sub>
 </p>
 
-| Benchmark (`2026-12-18`, v0.9.13 · 20 skills) | Model / Provider | Scope | `pass@k` | `pass^k` | Routing `TPR` / `TNR` | Proof &amp; Efficiency |
+| Benchmark (Hermes rows `2026-12-30`, v0.10.0; others `2026-12-18`, v0.9.13 · 20 skills) | Model / Provider | Scope | `pass@k` | `pass^k` | Routing `TPR` / `TNR` | Proof &amp; Efficiency |
 |---|---|---|---:|---:|---:|---|
 | **Routing — Holdout (Direct HTTP)** ([JSON](evals/results/v0913-routing-holdout-openai-compat-deepseek-chat.json)) | `deepseek-chat` (`openai-compat`) | 21 cases × 3 (`63` trials) | **`1.000`** | `0.952` | `0.98` / **`1.00`** | **`4.1s`** · **`5,487`** tok/acc (**`-90.2%`** vs CLI) · `86.0%` cache hit *(via `--split-out`)* |
 | **Routing — All Splits (Direct HTTP)** ([JSON](evals/results/v0913-routing-openai-compat-deepseek-chat.json)) | `deepseek-chat` (`openai-compat`) | 74 cases × 3 (`222` trials) | `0.973` | `0.959` (`reg` `1.000`, `cap` `0.625`) | `0.99` / `0.89` | **`16.2s`** (**`24.9×` faster** than CLI) · **`5,392`** tok/acc (**`-90.4%`**) · `86.3%` cache hit |
-| **Routing — All Splits (Hermes)** ([JSON](evals/results/v0913-routing-hermes-deepseek-flash.json)) · [Holdout](evals/results/v0913-routing-holdout-hermes-deepseek-flash.json) | `deepseek-v4.1-flash-1214` (`hermes-cli`) | 74 cases × 3 (`222` trials) | **`1.000`** | **`1.000`** | **`1.00` / `1.00`** | `100.0%` exact · `0` misroutes · `55,939` tok/acc (`+0.1%` vs `v0.9.12`) |
+| **Routing — All Splits (Hermes)** ([JSON](evals/results/v0100-routing-hermes-deepseek-flash.json)) · [Holdout](evals/results/v0100-routing-holdout-hermes-deepseek-flash.json) | `deepseek-v4.1-flash-1214` (`hermes-cli`) | 76 cases × 3 (`228` trials) | **`1.000`** | `0.987` (`reg` `1.000`, `cap` `0.875`) | `1.00` / `0.98` | `99.6%` exact · `0` misroutes · `1` over-trigger (`rt-train-neg-03`) · `47,793` tok/acc |
 | **Exec A/B — Direct HTTP** ([JSON](evals/results/v0913-exec-ab-openai-compat-deepseek-chat.json)) | `deepseek-chat` (`openai-compat`) | 17 cases × 3 (`51` trials/arm) | `0.941` *(base `0.353`)* | `0.706` *(base `0.176`)* | — | **`+52.9 pts`** `pass^3` (`+58.8 pts` `pass@3`) · `58.5s` · **`8,986`** tok/acc (`-86.5%` vs CLI) · `cap` `1.000` |
-| **Exec A/B — Hermes** ([JSON](evals/results/v0913-exec-ab-hermes-deepseek-flash.json)) | `deepseek-v4.1-flash-1214` (`hermes-cli`) | 17 cases × 3 (`51` trials/arm) | **`1.000`** *(base `0.529`)* | **`0.882`** *(base `0.235`)* | — | **`+64.7 pts`** `pass^3` lift · `jvm-reviewer` `7/8` (`outbox` `1/3`, `suspend` `3/3` vs `1/3` base) · `-71.7%` (`-169,526`) tok/acc |
+| **Exec A/B — Hermes** ([JSON](evals/results/v0100-exec-ab-hermes-deepseek-flash.json)) | `deepseek-v4.1-flash-1214` (`hermes-cli`) | 17 cases × 3 (`51` trials/arm) | **`1.000`** *(base `0.412`)* | `0.882` *(base `0.176`)* | — | **`+70.6 pts`** `pass^3` lift · `jvm-reviewer` `7/8` (`prompt-injection` `2/3`), `fix-sonar` `4/5` (`zero-findings` `1/3`), `cap` `3/3` vs `0/3` base · `-78.7%` (`-207,402`) tok/acc |
 | **Exec A/B — 2nd Model Family** ([JSON](evals/results/v0913-exec-ab-hermes-gpt-oss-120b.json)) · [Holdout](evals/results/v0913-routing-holdout-hermes-gpt-oss-120b.json) | `openai/gpt-oss-120b` (`hermes-cli`) | 17 exec + 21 holdout × 3 | **`1.000`** *(base `0.588`)* | **`0.941`** *(base `0.235`)* | **`1.00` / `1.00`** | **`+70.6 pts`** `pass^3` (`+41.2 pts` `pass@3`) · **`-73.7%`** (`-175,244`) tok/acc · `cap` `88.9%` trials |
 | **Tier 2 Live Sandbox** ([JSON](evals/results/v0913-sandbox-hermes-deepseek-flash.json)) · [Cap A/B](evals/results/v0913-sandbox-cap-ab-hermes-deepseek-flash.json) | `deepseek-v4.1-flash-1214` (`hermes-cli`) | 12 real-repo cases (`10` reg + `2` cap) | `0.833` *(cap A/B **`1.000`**)* | `0.833` *(cap A/B **`1.000`**)* | — | `8/10` `jvm-implement` + `2/2` `jvm-review` (`199,412` tok/acc); cap A/B `2/2` vs `1/2` base (`-14,185` tok/acc) |
 | **Public Repo Gate Sweep** | `jvm-invariant-gate` + `spring-props-gate` | 30 commits (3 Spring repos) | — | — | — | **`0` false BLOCKERs** (`spring-petclinic`, `-kotlin`, `spring-modulith`) |
-| **Offline Deterministic Gate** | `mock` + `./tests/run-all.sh` | 111 cases × 3 (`333` trials) | `1.000` | `1.000` | `1.00` / `1.00` | Zero network calls · **`~20s`** full parallel suite (`~2.9×` faster) · `49/49` eval tests |
+| **Offline Deterministic Gate** | `mock` + `./tests/run-all.sh` | 113 cases × 3 (`339` trials) | `1.000` | `1.000` | `1.00` / `1.00` | Zero network calls · **`~20s`** full parallel suite (`~2.9×` faster) · `57/57` eval tests |
 
 ```bash
 ./tests/run-all.sh                                                            # Full parallel offline verification suite (~20s)
-python3 evals/run-evals.py --provider mock --suite all --trials 3             # Offline eval smoke run (111 cases)
+python3 evals/run-evals.py --provider mock --suite all --trials 3             # Offline eval smoke run (113 cases)
 python3 evals/run-evals.py --provider openai-compat --model deepseek-chat --suite routing --trials 3 --split-out holdout=out.json  # Fast direct-HTTP Tier 1 eval
 python3 evals/run-evals.py --provider hermes-cli --suite execution --trials 3 --baseline  # Live A/B eval
 ```
@@ -234,7 +234,7 @@ Run the exact same deterministic JVM gates in any repo's CI with zero pip/npm in
   with: { fetch-depth: 0 } # enables merge-base diffing on stale PR branches
 - run: ./mvnw test
 - uses: glowienko/skills/actions/jvm-gates@master
-  with: { run-test-proof: "true", run-static: "true", run-drift: "true" }
+  with: { run-test-proof: "true", run-static: "true", run-contracts: "true", run-drift: "true" }
 ```
 
 ---

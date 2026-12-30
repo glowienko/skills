@@ -34,10 +34,10 @@ Reject hand-typed test summaries. If `test-proof.py` is missing, `fresh: no`, or
 - Carry over `jvm-invariant-gate.py`, `spring-props-gate.py`, and `static-gate.py` findings verbatim without re-deriving mechanical rules.
 - Semantic defects scripts cannot catch:
   - **Spec breaks:** behavior contradicting spec, locked deliverables, or out-of-scope list.
-  - **Persistence (BLOCKER):** N+1 lazy loads in loops, unbounded `findAll`, wrong `@Transactional` rollback/propagation, unsafe locking DDL.
-  - **Transactions, messaging & resilience (BLOCKER):** network I/O inside `@Transactional`, DB+broker dual writes without outbox, non-idempotent consumers/retries, missing circuit breaker or connect/read timeouts, mixing Resilience4j with Spring `@Retryable` on one path, poison messages blocking partitions.
-  - **Concurrency:** shared mutable state, unbounded executors, blocking calls on coroutine/event-loop threads, lost `ThreadLocal`/MDC/trace context across suspension or virtual threads.
-  - **Security & observability (BLOCKER):** endpoints lacking explicit authz rules or 401/403 tests, missing OAuth2 audience check, secrets/PII in logs, unbounded metric cardinality, external deps in liveness probes.
+  - **Persistence (BLOCKER):** N+1 lazy loads in loops, wrong `@Transactional` rollback/propagation, missing indexes or locks under contention.
+  - **Transactions, messaging & resilience (BLOCKER):** DB+broker dual writes without outbox, non-idempotent consumers/retries, missing circuit breaker or connect/read timeouts, poison messages blocking partitions.
+  - **Concurrency:** shared mutable state, blocking calls on coroutine/event-loop threads, lost `ThreadLocal`/MDC/trace context across suspension or virtual threads.
+  - **Security & observability (BLOCKER):** endpoints lacking explicit authz rules or 401/403 tests, secrets/PII in logs, external deps in liveness probes.
 - **Empirical proof:** back every BLOCKER/WARNING with a code quote + executable/computed proof; drop speculative nits.
 - **Test quality:** behavioral assertions (fakes over mock-only tests); flag missing entry-point/integration tests on new endpoints/consumers/integrations (allow slice tests for narrow deltas). Flag hand-rolled sleeps, poll/retry loops, and timing hacks; recommend Awaitility at external async boundaries (Kafka, outbox, Testcontainers), `kotlinx-coroutines-test` (`runTest`/virtual time) for coroutines, and Testcontainers/WireMock/AssertJ where fitting. Keep `blocking-sleep` gate findings as BLOCKERs with the library recommendation as remediation (verify new deps via Context7).
 - **Design (WARNING only for real impact):** anemic domain models where invariants live in services (skip trivial CRUD); shallow pass-through wrappers.

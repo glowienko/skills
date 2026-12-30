@@ -1,7 +1,7 @@
 name: Glow JVM Gates
 description: >-
   Run JVM verification gates (test-proof, jvm-invariant-gate,
-  spring-props-gate, static-gate, and verify-drift) without LLM cost.
+  spring-props-gate, static-gate, contract-gate, and verify-drift) without LLM cost.
 
 inputs:
   base-ref:
@@ -32,6 +32,20 @@ inputs:
       closed (exit 2) when Spring config files changed (true|false).
     required: false
     default: "true"
+  run-secrets:
+    description: Run security-scan.py --secrets --base diff-scoped secret scan (true|false).
+    required: false
+    default: "true"
+  run-contracts:
+    description: >-
+      Run contract-gate.py --base diff-scoped OpenAPI/Avro compatibility check
+      (true|false).
+    required: false
+    default: "true"
+  run-docs-verify:
+    description: Run wiki verify on AGENTS.md/CLAUDE.md/ADRs when AGENTS.md exists (true|false).
+    required: false
+    default: "true"
 
 runs:
   using: composite
@@ -48,6 +62,9 @@ runs:
         RUN_STATIC: ${{ inputs.run-static }}
         RUN_DRIFT: ${{ inputs.run-drift }}
         STRICT_PROPS: ${{ inputs.strict-props }}
+        RUN_SECRETS: ${{ inputs.run-secrets }}
+        RUN_CONTRACTS: ${{ inputs.run-contracts }}
+        RUN_DOCS_VERIFY: ${{ inputs.run-docs-verify }}
       run: |
         set -euo pipefail
 
@@ -113,12 +130,32 @@ runs:
         fi
         python3 "$ACTION_SCRIPTS/spring-props-gate.py" "${PROPS_ARGS[@]}"
 
+        if [ "$RUN_SECRETS" = "true" ]; then
+          python3 "$ACTION_SCRIPTS/security-scan.py" --root . --secrets --base "$BASE_REF"
+        fi
+
+        if [ "$RUN_CONTRACTS" = "true" ]; then
+          python3 "$ACTION_SCRIPTS/contract-gate.py" --base "$BASE_REF"
+        fi
+
         if [ "$RUN_STATIC" = "true" ]; then
           kotlin_changed="$(git diff --name-only "$BASE_REF" -- '*.kt' '*.kts')"
           kotlin_untracked="$(git ls-files --others --exclude-standard -- '*.kt' '*.kts')"
           if [ -n "$kotlin_changed" ] || [ -n "$kotlin_untracked" ]; then
             python3 "$ACTION_SCRIPTS/static-gate.py" --base "$BASE_REF"
           fi
+        fi
+
+        WIKI_SCRIPT="$ACTION_SCRIPTS/../../agent-docs/scripts/wiki"
+        if [ "${RUN_DOCS_VERIFY:-true}" = "true" ] && [ -f AGENTS.md ] && [ -f "$WIKI_SCRIPT" ]; then
+          if python3 "$WIKI_SCRIPT" verify --repo .; then
+            echo "DOCS: PASS"
+          else
+            echo "DOCS: FAIL"
+            exit 1
+          fi
+        else
+          echo "DOCS: SKIP"
         fi
 
         if [ "$RUN_DRIFT" = "true" ]; then

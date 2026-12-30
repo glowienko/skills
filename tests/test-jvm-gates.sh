@@ -55,7 +55,17 @@ make_stub test-proof "TESTS: 3 passed, 0 failed, 0 skipped | fresh: yes | sha: a
 make_stub jvm-invariant-gate "JVM-INVARIANTS: PASS (0 violations)"
 make_stub spring-props-gate "SPRING-PROPS: PASS (0 new issues)"
 make_stub static-gate "STATIC: PASS (0 blockers, 0 warnings)"
+make_stub security-scan "SECURITY: secrets PASS (0 findings)"
+make_stub contract-gate "CONTRACTS: SKIP (no contract files changed)"
 make_stub verify-drift "DRIFT: N/A (no verify-*/SKILL.md found)" ".sh"
+cat > "$BIN/wiki-stub" <<'EOF'
+#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+Path(os.environ["STUB_DIR"]).joinpath("ran-wiki").write_text(" ".join(sys.argv[1:]), encoding="utf-8")
+print("PASS: 1 doc(s) verified, 0 errors, 0 warnings")
+sys.exit(int(os.environ.get("WIKI_RC", "0")))
+EOF
 
 REPO="$TMP/repo"
 mkdir -p "$REPO/src"
@@ -92,17 +102,23 @@ new_case allpass
 echo "class B" > "$REPO/src/B.kt"
 run_jvm --base HEAD
 [ "$RC" -eq 0 ] || fail "all-pass should exit 0, got $RC"
-[ "$(grep -c '^GATE ' "$TMP/out")" -eq 5 ] || fail "all-pass should print 5 GATE lines"
+[ "$(grep -c '^GATE ' "$TMP/out")" -eq 8 ] || fail "all-pass should print 8 GATE lines"
 grep -qx "GATE test-proof: PASS" "$TMP/out" || fail "missing GATE test-proof: PASS"
 grep -qx "TESTS: 3 passed, 0 failed, 0 skipped | fresh: yes | sha: abc1234" "$TMP/out" \
   || fail "TESTS status line must be verbatim"
 grep -qx "GATE static: PASS" "$TMP/out" || fail "missing GATE static: PASS"
+grep -qx "GATE secrets: PASS" "$TMP/out" || fail "missing GATE secrets: PASS"
+grep -qx "SECURITY: secrets PASS (0 findings)" "$TMP/out" || fail "SECURITY status line must be verbatim"
+grep -q -- "--secrets" "$STUB_DIR/ran-security-scan" || fail "security-scan must run with --secrets"
+grep -qx "GATE contracts: SKIP" "$TMP/out" || fail "missing GATE contracts: SKIP"
+grep -qx "GATE docs: SKIP" "$TMP/out" || fail "missing GATE docs: SKIP without AGENTS.md"
+grep -qx "DOCS: SKIP" "$TMP/out" || fail "missing DOCS: SKIP without AGENTS.md"
 grep -qx "GATE verify-drift: PASS" "$TMP/out" || fail "missing GATE verify-drift: PASS"
 grep -qx "DRIFT: N/A (no verify-\*/SKILL.md found)" "$TMP/out" || fail "missing DRIFT status line"
 [ -f "$STUB_DIR/ran-static-gate" ] || fail "static-gate should run when .kt is untracked"
 [ "$(cat "$STUB_DIR/ran-verify-drift")" = "--all" ] || fail "verify-drift must be invoked with --all"
 rm -f "$REPO/src/B.kt"
-pass "all gates pass: 5 GATE lines, status lines verbatim, exit 0"
+pass "all gates pass: 8 GATE lines, status lines verbatim, exit 0"
 
 # --- positive: .kt change tracked-modified triggers static-gate ---
 new_case tracked
@@ -119,10 +135,10 @@ new_case mdonly
 echo "more" >> "$REPO/README.md"
 run_jvm --base HEAD
 [ "$RC" -eq 0 ] || fail "md-only change should exit 0, got $RC"
-[ "$(grep -c '^GATE ' "$TMP/out")" -eq 4 ] || fail "md-only change should print 4 GATE lines"
+[ "$(grep -c '^GATE ' "$TMP/out")" -eq 7 ] || fail "md-only change should print 7 GATE lines"
 [ ! -e "$STUB_DIR/ran-static-gate" ] || fail "static-gate must not run for a .md-only change"
 git -C "$REPO" checkout -q -- README.md
-pass ".md-only change does not run static-gate (4 GATE lines)"
+pass ".md-only change does not run static-gate (7 GATE lines)"
 
 # --- negative: invariant failure stops the run and skips spring-props ---
 new_case invfail
@@ -202,6 +218,20 @@ grep -qx "DRIFT: DETECTED" "$TMP/out" || fail "missing DRIFT: DETECTED status li
 grep -q "DRIFT: src/RetryPolicy.kt" "$TMP/err" || fail "drifted file should appear in stderr tail"
 pass "verify-drift failure exits 1 with DRIFT: DETECTED and stderr tail"
 
+# --- negative: secrets gate failure fails jvm-gates and forwards SECURITY line ---
+new_case secretsfail
+echo "class Sec" > "$REPO/src/Sec.kt"
+echo "SECURITY: secrets FAIL (1 findings)" > "$STUB_DIR/status-security-scan"
+export FAIL_GATE=security-scan FAIL_RC=1
+run_jvm --base HEAD
+unset FAIL_GATE FAIL_RC
+[ "$RC" -eq 1 ] || fail "secrets failure should exit 1, got $RC"
+grep -qx "GATE secrets: FAIL (exit 1)" "$TMP/out" || fail "missing GATE secrets FAIL line"
+grep -qx "SECURITY: secrets FAIL (1 findings)" "$TMP/out" || fail "SECURITY FAIL status line must be forwarded"
+[ ! -e "$STUB_DIR/ran-verify-drift" ] || fail "verify-drift must not run after secrets failure"
+rm -f "$REPO/src/Sec.kt"
+pass "secrets failure exits 1 and forwards SECURITY: secrets FAIL verbatim"
+
 # --- negative: invalid --base exits 2 ---
 new_case badbase
 run_jvm --base nonexistent-ref-xyz
@@ -242,5 +272,30 @@ grep -q "BLOCKER \[blocking-sleep\]" "$TMP/err" \
   || fail "blocking sleep blocker should appear in stderr tail"
 rm -f "$REPO/src/main/kotlin/Sleepy.kt"
 pass "real invariant gate fails jvm-gates.sh on a new blocking sleep"
+
+
+# --- docs verify: AGENTS.md present, wiki pass and fail; skipped without AGENTS.md ---
+new_case docs
+export GLOW_WIKI_SCRIPT="$BIN/wiki-stub"
+echo "# Agents" > "$REPO/AGENTS.md"
+run_jvm --base HEAD
+[ "$RC" -eq 0 ] || fail "docs wiki pass should exit 0, got $RC"
+grep -qx "GATE docs: PASS" "$TMP/out" || fail "missing GATE docs: PASS"
+grep -qx "DOCS: PASS" "$TMP/out" || fail "missing DOCS: PASS"
+grep -q -- "verify --repo" "$STUB_DIR/ran-wiki" || fail "wiki must run verify --repo <root>"
+export WIKI_RC=1
+run_jvm --base HEAD
+unset WIKI_RC
+[ "$RC" -eq 1 ] || fail "docs wiki fail should exit 1, got $RC"
+grep -qx "GATE docs: FAIL (exit 1)" "$TMP/out" || fail "missing GATE docs: FAIL (exit 1)"
+grep -qx "DOCS: FAIL" "$TMP/out" || fail "missing DOCS: FAIL"
+rm -f "$REPO/AGENTS.md"
+unset GLOW_WIKI_SCRIPT
+new_case docsskip
+run_jvm --base HEAD
+[ "$RC" -eq 0 ] || fail "docs skip should exit 0, got $RC"
+grep -qx "GATE docs: SKIP" "$TMP/out" || fail "missing GATE docs: SKIP"
+grep -qx "DOCS: SKIP" "$TMP/out" || fail "missing DOCS: SKIP"
+pass "docs verify: pass/fail with AGENTS.md, skip without it"
 
 echo "ALL jvm-gates CHECKS PASSED"

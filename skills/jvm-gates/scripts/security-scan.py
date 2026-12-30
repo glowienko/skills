@@ -8,8 +8,11 @@ and production-safety config checks, plus Dockerfile non-root checks.
 
 Usage:
   security-scan.py [--root DIR] [--deps] [--secrets] [--config] [--history]
-                   [--base REF] [--scanner auto|trivy|osv-scanner|none]
+                   [--base REF] [--staged] [--scanner auto|trivy|osv-scanner|none]
                    [--trivy-json PATH] [--osv-json PATH] [--history-limit N] [--json]
+
+  --staged   With --secrets: scan staged index blobs (`git show :<path>`) so unstaged WIP
+             edits never affect the pre-commit run
 
 Exit codes:
   0  PASS (all enabled modules PASS or SKIP)
@@ -56,6 +59,7 @@ TEXT_EXTS = frozenset(
     }
 )
 TEST_PATH_RE = re.compile(r"(?:^|/)(?:src/(?:test|integrationTest|it|testFixtures)|tests?|fixtures?|evals)/", re.IGNORECASE)
+DOCKER_FROM_RE = re.compile(r"^\s*FROM\s+(?:--\S+\s+)*(?P<image>\S+)(?:\s+AS\s+(?P<alias>\S+))?", re.IGNORECASE)
 DOCKERFILE_NAME_RE = re.compile(r"^(?:Dockerfile(?:\..+)?|.+\.Dockerfile)$", re.IGNORECASE)
 
 
@@ -223,32 +227,21 @@ def scan_deps(
     }
 
 
+def _git_text(repo_root: Path, *args: str) -> str:
+    """Git output decoded leniently: blobs may be binary or non-UTF-8."""
+    return subprocess.run(
+        ["git", "-C", str(repo_root), *args],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
+    ).stdout
+
+
 def _collect_target_files(repo_root: Path, base_ref: str | None) -> list[Path]:
     if base_ref:
-        mb = subprocess.run(
-            ["git", "-C", str(repo_root), "merge-base", base_ref, "HEAD"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        diff_out = subprocess.run(
-            ["git", "-C", str(repo_root), "-c", "core.quotepath=false", "diff", "--name-only", "--diff-filter=ACMR", mb],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-        untracked_out = subprocess.run(
-            ["git", "-C", str(repo_root), "-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-        seen: set[Path] = set()
-        for rel in diff_out.splitlines() + untracked_out.splitlines():
-            p = repo_root / rel.strip()
-            if rel.strip() and p.is_file():
-                seen.add(p)
-        return sorted(seen)
+        mb = _git_text(repo_root, "merge-base", base_ref, "HEAD").strip()
+        diff_out = _git_text(repo_root, "diff", "-z", "--relative", "--name-only", "--diff-filter=ACMR", mb)
+        untracked_out = _git_text(repo_root, "ls-files", "-z", "--others", "--exclude-standard")
+        names = {rel for rel in (diff_out + untracked_out).split("\0") if rel}
+        return sorted(p for p in (repo_root / rel for rel in names) if p.is_file())
 
     result: list[Path] = []
     for p in sorted(repo_root.rglob("*")):
@@ -261,28 +254,50 @@ def _collect_target_files(repo_root: Path, base_ref: str | None) -> list[Path]:
     return result
 
 
-def scan_secrets(repo_root: Path, base_ref: str | None, props_mod: Any) -> dict[str, Any]:
+def _staged_secret_targets(repo_root: Path) -> list[tuple[str, str, str]]:
+    """(rel, name, text) for staged ACMR files read from the index, ignoring worktree WIP."""
+    out = _git_text(repo_root, "diff", "--cached", "-z", "--relative", "--name-only", "--diff-filter=ACMR")
+    return [
+        (rel, Path(rel).name, _git_text(repo_root, "show", f":./{rel}"))
+        for rel in out.split("\0")
+        # Submodule entries have no blob to show.
+        if rel and not _git_text(repo_root, "ls-files", "-s", "--", rel).startswith("160000")
+    ]
+
+
+def scan_secrets(repo_root: Path, base_ref: str | None, props_mod: Any, staged: bool = False) -> dict[str, Any]:
     findings: list[dict[str, Any]] = []
-    for path in _collect_target_files(repo_root, base_ref):
-        rel = path.relative_to(repo_root).as_posix()
+    local_profiles = props_mod._load_local_profiles(repo_root, None, staged=staged)
+    targets: list[tuple[str, str, str]] = []
+    if staged:
+        targets = _staged_secret_targets(repo_root)
+    else:
+        for path in _collect_target_files(repo_root, base_ref):
+            rel = path.relative_to(repo_root).as_posix()
+            try:
+                text = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            targets.append((rel, path.name, text))
+
+    for rel, name, text in targets:
         if TEST_PATH_RE.search(rel):
             continue
-        is_docker = bool(DOCKERFILE_NAME_RE.match(path.name))
-        if path.suffix.lower() not in TEXT_EXTS and not is_docker:
-            continue
-        try:
-            text = path.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
+        is_docker = bool(DOCKERFILE_NAME_RE.match(name))
+        name_l = name.lower()
+        is_env_file = name_l == ".env" or name_l.startswith(".env.")
+        if Path(rel).suffix.lower() not in TEXT_EXTS and not is_docker and not is_env_file:
             continue
 
         # Spring config property literal secret check (exempt local/dev profiles)
-        if props_mod.is_spring_config_file(rel) and not props_mod.LOCAL_OR_DEV_CONFIG_RE.match(path.name):
-            if path.suffix.lower() in (".yml", ".yaml"):
+        if props_mod.is_spring_config_file(rel) and props_mod.is_non_local_config(rel, local_profiles):
+            local_lines = props_mod._local_profile_lines(rel, text, local_profiles)
+            if Path(rel).suffix.lower() in (".yml", ".yaml"):
                 leaves, _ = props_mod.parse_yaml_keys(text)
             else:
                 leaves = props_mod.parse_properties_keys(text)
             for lineno, raw_key, raw_val in leaves:
-                if is_literal_secret(raw_key, raw_val):
+                if lineno not in local_lines and is_literal_secret(raw_key, raw_val):
                     findings.append(
                         {
                             "file": rel,
@@ -325,6 +340,8 @@ def scan_history(repo_root: Path, limit: int, props_mod: Any) -> dict[str, Any]:
         ["git", "-C", str(repo_root), "log", "-p", "--no-color", f"-n{limit}", "--format=COMMIT:%H"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=120,
     )
     if res.returncode != 0:
@@ -339,6 +356,7 @@ def scan_history(repo_root: Path, limit: int, props_mod: Any) -> dict[str, Any]:
     seen: set[tuple[str, str, str]] = set()
     cur_commit = ""
     cur_file = ""
+    local_profiles = props_mod._load_local_profiles(repo_root, None)
 
     for line in res.stdout.splitlines():
         if line.startswith("COMMIT:"):
@@ -366,8 +384,7 @@ def scan_history(repo_root: Path, limit: int, props_mod: Any) -> dict[str, Any]:
                     }
                 )
         # Also catch YAML/properties literal secrets committed to non-local config files
-        fname = Path(cur_file).name
-        if props_mod.is_spring_config_file(cur_file) and not props_mod.LOCAL_OR_DEV_CONFIG_RE.match(fname):
+        if props_mod.is_spring_config_file(cur_file) and props_mod.is_non_local_config(cur_file, local_profiles):
             m = re.match(r"""^\s*([A-Za-z0-9_.-]+)\s*[:=]\s*(.+?)\s*$""", added)
             if m and is_literal_secret(m.group(1), m.group(2)):
                 sig = (cur_commit, cur_file, "literal-secret-in-config")
@@ -391,6 +408,72 @@ def scan_history(repo_root: Path, limit: int, props_mod: Any) -> dict[str, Any]:
     }
 
 
+def scan_dockerfile_text(rel: str, text: str) -> list[dict[str, Any]]:
+    """Check one Dockerfile's text for a non-root USER and bounded JVM memory flags."""
+    findings: list[dict[str, Any]] = []
+
+    # (line, user) in effect for the current stage; a stage built FROM an earlier one inherits its USER.
+    effective: tuple[int, str] | None = None
+    stages: dict[str, tuple[int, str] | None] = {}
+    alias = ""
+    for idx, ln in enumerate(text.splitlines(), 1):
+        from_m = DOCKER_FROM_RE.match(ln)
+        user_m = re.match(r"^\s*USER\s+(\S+)", ln, re.IGNORECASE)
+        if from_m:
+            image = from_m.group("image")
+            # Distroless-style `:nonroot` tags already run as an unprivileged user.
+            tag = image.split("@")[0].rpartition(":")[2].lower()
+            effective = stages.get(image.lower(), (idx, "nonroot") if "nonroot" in tag else None)
+            alias = (from_m.group("alias") or "").lower()
+        elif user_m:
+            effective = (idx, user_m.group(1).strip("\"'").split(":")[0].lower())
+        if alias:
+            stages[alias] = effective
+    if effective is None:
+        findings.append(
+            {
+                "file": rel,
+                "line": 1,
+                "rule": "dockerfile-missing-user",
+                "message": f"{rel}:1: Dockerfile has no non-root USER instruction",
+            }
+        )
+    elif effective[1] in ("root", "0"):
+        findings.append(
+            {
+                "file": rel,
+                "line": effective[0],
+                "rule": "dockerfile-root-user",
+                "message": f"{rel}:{effective[0]}: final Dockerfile USER is root ({effective[1]})",
+            }
+        )
+    for idx, raw_ln in enumerate(text.splitlines(), 1):
+        stripped = raw_ln.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        ram_m = re.search(r"-XX:MaxRAMPercentage\s*=\s*(\d+(?:\.\d+)?)", stripped)
+        if ram_m and float(ram_m.group(1)) > 80.0:
+            findings.append(
+                {
+                    "file": rel,
+                    "line": idx,
+                    "rule": "dockerfile-high-ram-pct",
+                    "message": f"{rel}:{idx}: `-XX:MaxRAMPercentage={ram_m.group(1)}` (>80%) risks container OOMKill (use 65.0-75.0)",
+                }
+            )
+        if re.search(r"(?:^|[\s\"'])-Xmx\d+[kmgKMG]?\b", stripped):
+            findings.append(
+                {
+                    "file": rel,
+                    "line": idx,
+                    "rule": "dockerfile-hardcoded-xmx",
+                    "severity": "warning",
+                    "message": f"{rel}:{idx}: hardcoded `-Xmx` in Dockerfile drifts from container limits; prefer `-XX:MaxRAMPercentage=65.0`–`75.0`",
+                }
+            )
+    return findings
+
+
 def scan_config(repo_root: Path) -> dict[str, Any]:
     findings: list[dict[str, Any]] = []
 
@@ -407,7 +490,7 @@ def scan_config(repo_root: Path) -> dict[str, Any]:
         if line.startswith("BLOCKER ") or line.startswith("[BLOCKER]"):
             findings.append({"rule": "spring-props-gate", "message": line.strip()})
 
-    # 2. Dockerfile non-root check
+    # 2. Dockerfile non-root & JVM memory checks (shared with post-edit hook)
     for path in sorted(repo_root.rglob("*")):
         if not path.is_file():
             continue
@@ -417,57 +500,7 @@ def scan_config(repo_root: Path) -> dict[str, Any]:
             continue
         rel = path.relative_to(repo_root).as_posix()
         text = path.read_text(encoding="utf-8", errors="ignore")
-        user_lines: list[tuple[int, str]] = []
-        for idx, ln in enumerate(text.splitlines(), 1):
-            if re.match(r"^\s*FROM\s+", ln, re.IGNORECASE):
-                user_lines = []
-            elif re.match(r"^\s*USER\s+", ln, re.IGNORECASE):
-                user_lines.append((idx, ln.strip()))
-        if not user_lines:
-            findings.append(
-                {
-                    "file": rel,
-                    "line": 1,
-                    "rule": "dockerfile-missing-user",
-                    "message": f"{rel}:1: Dockerfile has no non-root USER instruction",
-                }
-            )
-        else:
-            last_ln, last_user = user_lines[-1]
-            user_val = last_user.split(None, 1)[1].strip().split(":")[0].lower()
-            if user_val in ("root", "0"):
-                findings.append(
-                    {
-                        "file": rel,
-                        "line": last_ln,
-                        "rule": "dockerfile-root-user",
-                        "message": f"{rel}:{last_ln}: final Dockerfile USER is root ({user_val})",
-                    }
-                )
-        for idx, raw_ln in enumerate(text.splitlines(), 1):
-            stripped = raw_ln.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            ram_m = re.search(r"-XX:MaxRAMPercentage\s*=\s*(\d+(?:\.\d+)?)", stripped)
-            if ram_m and float(ram_m.group(1)) > 80.0:
-                findings.append(
-                    {
-                        "file": rel,
-                        "line": idx,
-                        "rule": "dockerfile-high-ram-pct",
-                        "message": f"{rel}:{idx}: `-XX:MaxRAMPercentage={ram_m.group(1)}` (>80%) risks container OOMKill (use 65.0-75.0)",
-                    }
-                )
-            if re.search(r"(?:^|[\s\"'])-Xmx\d+[kmgKMG]?\b", stripped):
-                findings.append(
-                    {
-                        "file": rel,
-                        "line": idx,
-                        "rule": "dockerfile-hardcoded-xmx",
-                        "severity": "warning",
-                        "message": f"{rel}:{idx}: hardcoded `-Xmx` in Dockerfile drifts from container limits; prefer `-XX:MaxRAMPercentage=65.0`–`75.0`",
-                    }
-                )
+        findings.extend(scan_dockerfile_text(rel, text))
 
     blocking = [f for f in findings if f.get("severity", "blocker") != "warning"]
     status = "FAIL" if blocking else "PASS"
@@ -508,6 +541,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--history", action="store_true", help="Scan git commit history for leaked secrets")
     parser.add_argument("--base", default=None, help="Limit --secrets to files changed since git merge-base REF HEAD")
     parser.add_argument(
+        "--staged", action="store_true", help="With --secrets: scan staged index blobs (ignores unstaged WIP)"
+    )
+    parser.add_argument(
         "--scanner",
         choices=("auto", "trivy", "osv-scanner", "none"),
         default="auto",
@@ -518,6 +554,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--history-limit", type=int, default=200, help="Max git commits for --history (default: 200)")
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     args = parser.parse_args(argv)
+    if args.staged and (args.base or not args.secrets):
+        parser.error("--staged requires --secrets and cannot be combined with --base")
 
     repo_root = Path(args.root).expanduser().resolve()
     if not repo_root.is_dir():
@@ -537,7 +575,7 @@ def main(argv: list[str] | None = None) -> int:
         if run_deps:
             results.append(scan_deps(repo_root, args.scanner, args.trivy_json, args.osv_json))
         if run_secrets:
-            results.append(scan_secrets(repo_root, args.base, props_mod))
+            results.append(scan_secrets(repo_root, args.base, props_mod, staged=args.staged))
         if run_config:
             results.append(scan_config(repo_root))
         if run_history:

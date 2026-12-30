@@ -222,7 +222,21 @@ def _render_antigravity_hooks_json() -> str:
                     ],
                 }
             ]
-        }
+        },
+        "glow-post-edit": {
+            "PostToolUse": [
+                {
+                    "matcher": "edit_file|write_file",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "python3 ./hooks/gate_hook.py --event post-edit --format antigravity",
+                            "timeout": 10,
+                        }
+                    ],
+                }
+            ]
+        },
     }
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 

@@ -82,6 +82,13 @@ class BuildPackagesTests(unittest.TestCase):
             self.assertIn("glow-pre-push", agy_hooks)
             self.assertNotIn("hooks", agy_hooks)
             self.assertIn("PreToolUse", agy_hooks["glow-pre-push"])
+            self.assertIn("glow-post-edit", agy_hooks)
+            self.assertIn("PostToolUse", agy_hooks["glow-post-edit"])
+            post_edit_hook = agy_hooks["glow-post-edit"]["PostToolUse"][0]
+            self.assertEqual(post_edit_hook["matcher"], "edit_file|write_file")
+            post_edit_cmd = post_edit_hook["hooks"][0]
+            self.assertIn("--event post-edit --format antigravity", post_edit_cmd["command"])
+            self.assertEqual(post_edit_cmd["timeout"], 10)
             agy_hooks_src = json.loads(
                 (repo / ".antigravity-plugin" / "hooks.json").read_text(encoding="utf-8")
             )

@@ -112,11 +112,12 @@ Usage:
   npx @glowienko/skills [command] [options]
 
 Commands:
-  install     Install skills, shared scripts, and subagents (default)
-  uninstall   Remove items installed by glowienko/skills
-  list        List available skill groups and skills
-  doctor      Check required CLI tools and report skill readiness
-  help        Show this help message
+  install       Install skills, shared scripts, and subagents (default)
+  install-git-hooks  Write .githooks/pre-commit and pre-push delegating to installed glow gates
+  uninstall     Remove items installed by glowienko/skills
+  list          List available skill groups and skills
+  doctor        Check required CLI tools and report skill readiness
+  help          Show this help message
 
 Options:
   --group <list>    Comma-separated groups: jvm, verify, harness, gh, k8s, all (default: all; alias: think -> harness)
@@ -130,6 +131,7 @@ Options:
   --symlink         Symlink instead of copy (for local git checkouts; refused from npx cache)
   --dry-run         Show what would change without touching disk
   --force           Replace existing unmanaged skills/scripts/agents (backs them up to .bak-<ts>)
+  --repo <dir>      Target git repository for install-git-hooks (default: current directory)
   -v, --version     Print version
   -h, --help        Show help
 
@@ -159,6 +161,7 @@ function parseArgs(argv) {
     project: false,
     help: false,
     version: false,
+    repo: null,
     doctorArgs: [],
   };
   if (cmd === 'doctor') {
@@ -178,6 +181,8 @@ function parseArgs(argv) {
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--force') opts.force = true;
     else if (a === '--project') opts.project = true;
+    else if (a === '--repo') opts.repo = requireVal(args, ++i, '--repo');
+    else if (a.startsWith('--repo=')) opts.repo = a.slice('--repo='.length);
     else if (a === '--all') opts.group = 'all';
     else if (a === '--group') opts.group = requireVal(args, ++i, '--group');
     else if (a.startsWith('--group=')) opts.group = a.slice('--group='.length);
@@ -682,6 +687,115 @@ function cmdDoctor(doctorArgs = []) {
   process.exit(res.status ?? 0);
 }
 
+const GLOW_HOOK_MARKER = '# glow: managed by';
+const PRE_COMMIT_HOOK = [
+  '#!/usr/bin/env bash',
+  '# glow: managed by `glowienko/skills install-git-hooks`; regenerate with --force.',
+  'set -euo pipefail',
+  'ROOT="$(git rev-parse --show-toplevel)"',
+  'S=""',
+  'for base in "${GLOW_SKILLS_DIR:-$HOME/.agents/skills}" "$HOME/.claude/skills" "$HOME/.copilot/skills"; do',
+  '  if [ -f "$base/jvm-gates/scripts/jvm-invariant-gate.py" ]; then',
+  '    S="$base/jvm-gates/scripts"',
+  '    break',
+  '  fi',
+  'done',
+  'if [ -z "$S" ]; then',
+  '  echo "glow pre-commit: jvm-gates scripts not found; skipping"',
+  '  exit 0',
+  'fi',
+  'python3 "$S/jvm-invariant-gate.py" --staged',
+  'python3 "$S/spring-props-gate.py" --staged --repo-root "$ROOT"',
+  'python3 "$S/security-scan.py" --root "$ROOT" --secrets --staged',
+  '',
+].join('\n');
+
+const PRE_PUSH_HOOK = [
+  '#!/usr/bin/env bash',
+  '# glow: managed by `glowienko/skills install-git-hooks`; regenerate with --force.',
+  'set -euo pipefail',
+  'ROOT="$(git rev-parse --show-toplevel)"',
+  'cd "$ROOT"',
+  'S=""',
+  'for base in "${GLOW_SKILLS_DIR:-$HOME/.agents/skills}" "$HOME/.claude/skills" "$HOME/.copilot/skills"; do',
+  '  if [ -f "$base/jvm-gates/scripts/test-proof.py" ]; then',
+  '    S="$base/jvm-gates/scripts"',
+  '    break',
+  '  fi',
+  'done',
+  'if [ -z "$S" ]; then',
+  '  echo "glow pre-push: jvm-gates scripts not found; skipping"',
+  '  exit 0',
+  'fi',
+  'BASE=""',
+  'for ref in origin/main origin/master; do',
+  '  if BASE="$(git merge-base "$ref" HEAD 2>/dev/null)"; then',
+  '    break',
+  '  fi',
+  '  BASE=""',
+  'done',
+  'if [ -z "$BASE" ]; then',
+  '  BASE="$(git rev-parse --verify HEAD 2>/dev/null || true)"',
+  'fi',
+  'python3 "$S/test-proof.py" --root "$ROOT"',
+  'bash "$S/verify-drift.sh" --all --repo "$ROOT"',
+  'if [ -n "$BASE" ]; then',
+  '  python3 "$S/static-gate.py" --base "$BASE"',
+  'fi',
+  '',
+].join('\n');
+
+function cmdInstallGitHooks(opts) {
+  const target = path.resolve(opts.repo || process.cwd());
+  if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) {
+    console.error(`Repository directory not found: ${target}`);
+    process.exit(2);
+  }
+  const top = spawnSync('git', ['-C', target, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+  if (top.status !== 0) {
+    console.error(`Not a git repository: ${target}`);
+    process.exit(2);
+  }
+  const root = top.stdout.trim();
+  const hooksDir = path.join(root, '.githooks');
+  if (!opts.dryRun) fs.mkdirSync(hooksDir, { recursive: true });
+  for (const [name, body] of [
+    ['pre-commit', PRE_COMMIT_HOOK],
+    ['pre-push', PRE_PUSH_HOOK],
+  ]) {
+    const dest = path.join(hooksDir, name);
+    if (fs.existsSync(dest)) {
+      const existing = fs.readFileSync(dest, 'utf8');
+      if (!existing.includes(GLOW_HOOK_MARKER) && !opts.force) {
+        console.log(`  SKIPPED: ${dest} exists and is not a glow-managed hook; rerun with --force to replace it`);
+        continue;
+      }
+      if (opts.force && existing !== body) {
+        const backup = `${dest}.bak-${Date.now()}`;
+        if (opts.dryRun) console.log(`  [dry-run] backup: ${dest} -> ${backup}`);
+        else fs.copyFileSync(dest, backup);
+      }
+    }
+    if (opts.dryRun) {
+      console.log(`  [dry-run] write: ${dest}`);
+    } else {
+      fs.writeFileSync(dest, body, { mode: 0o755 });
+      fs.chmodSync(dest, 0o755);
+    }
+  }
+  if (opts.dryRun) {
+    console.log('  [dry-run] run: git config core.hooksPath .githooks');
+    return;
+  }
+  const res = spawnSync('git', ['-C', root, 'config', 'core.hooksPath', '.githooks'], { encoding: 'utf8' });
+  if (res.status !== 0) {
+    console.error(`Failed to run git config core.hooksPath .githooks: ${res.stderr || res.error?.message || 'unknown error'}`);
+    process.exit(2);
+  }
+  console.log(`Installed glow hooks in ${hooksDir}`);
+  console.log('git config core.hooksPath .githooks');
+}
+
 const { cmd, opts } = parseArgs(process.argv.slice(2));
 if (opts.version) {
   console.log(PKG.version);
@@ -695,6 +809,9 @@ if (opts.help || cmd === 'help') {
 switch (cmd) {
   case 'install':
     cmdInstall(opts);
+    break;
+  case 'install-git-hooks':
+    cmdInstallGitHooks(opts);
     break;
   case 'uninstall':
     cmdUninstall(opts);

@@ -86,7 +86,7 @@ class JvmInvariantGateTests(unittest.TestCase):
     def test_entity_on_kotlin_data_class_blocks_and_regular_class_passes(self):
         self._write(
             "src/main/kotlin/com/acme/OrderEntity.kt",
-            "@Entity\n@Table(name = \"orders\")\ndata class OrderEntity(val id: Long)\n",
+            "@Entity\n@Table(name = \"orders\")\ndata class OrderEntity(@field:Id val id: Long)\n",
         )
         res = self._run()
         self.assertEqual(res.returncode, 1)
@@ -95,7 +95,7 @@ class JvmInvariantGateTests(unittest.TestCase):
         # Fix by removing `data`
         self._write(
             "src/main/kotlin/com/acme/OrderEntity.kt",
-            "@Entity\n@Table(name = \"orders\")\nclass OrderEntity(val id: Long)\n",
+            "@Entity\n@Table(name = \"orders\")\nclass OrderEntity(@field:Id val id: Long)\n",
         )
         res2 = self._run()
         self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
@@ -1074,6 +1074,7 @@ class JvmInvariantGateTests(unittest.TestCase):
             "src/main/java/com/acme/OrderEntity.java",
             "import jakarta.persistence.*;\n"
             "@Entity class OrderEntity {\n"
+            "    @Id Long id;\n"
             "    @ManyToOne CustomerEntity customer;\n"
             "    @OneToOne(fetch = FetchType.LAZY) InvoiceEntity invoice;\n"
             "}\n",
@@ -1178,7 +1179,7 @@ class JvmInvariantGateTests(unittest.TestCase):
             "service/src/main/kotlin/Api.kt",
             'import org.springframework.web.bind.annotation.*\nimport jakarta.validation.Valid\n'
             'import jakarta.persistence.Entity\nimport org.springframework.transaction.annotation.Transactional\n'
-            '@Entity class OrderEntity(val id: Long)\n'
+            '@Entity class OrderEntity(@field:Id val id: Long)\n'
             '@Transactional class OrderService\n'
             '@RestController class Api { @PostMapping("/o") fun create(@param:Valid @RequestBody req: CreateReq) {} }\n',
         )
@@ -1188,11 +1189,191 @@ class JvmInvariantGateTests(unittest.TestCase):
         self._write(
             "service/src/main/kotlin/Eager.kt",
             "import jakarta.persistence.*\n@Entity class Eager {\n"
+            "    @Id val id: Long = 0\n"
             "    @field:OneToMany(fetch = FetchType.EAGER) val items: List<String> = emptyList()\n}\n",
         )
         res_eager = self._run()
         self.assertEqual(res_eager.returncode, 1, res_eager.stdout + res_eager.stderr)
         self.assertIn("jpa-eager-collection", res_eager.stdout)
+
+    def test_entity_missing_id_blocks_and_exempts_subclasses_and_embedded_id(self) -> None:
+        self._write(
+            "src/main/java/com/acme/BadOrder.java",
+            "import jakarta.persistence.*;\n@Entity public class BadOrder {\n    private String name;\n}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("BLOCKER [entity-missing-id]", res.stdout)
+
+        # Adding an @Id satisfies the rule
+        self._write(
+            "src/main/java/com/acme/BadOrder.java",
+            "import jakarta.persistence.*;\n@Entity public class BadOrder {\n    @Id Long id;\n    private String name;\n}\n",
+        )
+        res_ok = self._run()
+        self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+        self.assertNotIn("entity-missing-id", res_ok.stdout)
+
+        # @EmbeddedId also satisfies the identifier requirement
+        self._write(
+            "src/main/java/com/acme/CompositeOrder.java",
+            "import jakarta.persistence.*;\n@Entity public class CompositeOrder {\n    @EmbeddedId OrderId id;\n}\n",
+        )
+        # Kotlin and Java subclasses inherit their identifier from a base class
+        self._write(
+            "src/main/kotlin/com/acme/BaseEntity.kt",
+            "import jakarta.persistence.MappedSuperclass\n@MappedSuperclass\nopen class BaseEntity\n",
+        )
+        self._write(
+            "src/main/kotlin/com/acme/SubOrder.kt",
+            "import jakarta.persistence.Entity\n@Entity\nclass SubOrder(val name: String) : BaseEntity()\n",
+        )
+        self._write(
+            "src/main/java/com/acme/JavaSubOrder.java",
+            "import jakarta.persistence.Entity;\n@Entity public class JavaSubOrder extends BaseEntity {\n"
+            "    private String name;\n}\n",
+        )
+        res_exempt = self._run()
+        self.assertEqual(res_exempt.returncode, 0, res_exempt.stdout + res_exempt.stderr)
+        self.assertNotIn("entity-missing-id", res_exempt.stdout)
+
+    def test_jwt_missing_audience_validator_blocks_unless_audience_wired(self) -> None:
+        self._write(
+            "src/main/kotlin/com/acme/JwtConfig.kt",
+            "import org.springframework.security.oauth2.jwt.NimbusJwtDecoder\n"
+            "class JwtConfig {\n"
+            "    fun decoder(): NimbusJwtDecoder =\n"
+            '        NimbusJwtDecoder.withIssuerLocation("https://issuer").build()\n'
+            "}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("BLOCKER [jwt-missing-audience-validator]", res.stdout)
+
+        # Wiring a JwtClaimValidator("aud", ...) validator passes
+        self._write(
+            "src/main/kotlin/com/acme/JwtConfig.kt",
+            "import org.springframework.security.oauth2.jwt.*\n"
+            "class JwtConfig {\n"
+            "    fun decoder(): NimbusJwtDecoder {\n"
+            '        val decoder = NimbusJwtDecoder.withIssuerLocation("https://issuer").build()\n'
+            "        decoder.setJwtValidator(\n"
+            '            DelegatingOAuth2TokenValidator(JwtClaimValidator<String>("aud") { it.contains("api") })\n'
+            "        )\n"
+            "        return decoder\n"
+            "    }\n"
+            "}\n",
+        )
+        res_ok = self._run()
+        self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+        self.assertNotIn("jwt-missing-audience-validator", res_ok.stdout)
+
+        # Java withJwkSetUri + DelegatingOAuth2TokenValidator/JwtClaimValidator("aud") passes
+        self._write(
+            "src/main/java/com/acme/JwtJavaConfig.java",
+            "import org.springframework.security.oauth2.jwt.*;\n"
+            "public class JwtJavaConfig {\n"
+            "    NimbusJwtDecoder decoder() {\n"
+            '        NimbusJwtDecoder decoder = NimbusJwtDecoder.withJwkSetUri("https://jwks").build();\n'
+            "        decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(\n"
+            '            new JwtClaimValidator<>("aud", aud -> aud.contains("api"))));\n'
+            "        return decoder;\n"
+            "    }\n"
+            "}\n",
+        )
+        res_java_ok = self._run()
+        self.assertEqual(res_java_ok.returncode, 0, res_java_ok.stdout + res_java_ok.stderr)
+
+    def test_empty_catch_block_blocks_but_comment_and_handled_pass(self) -> None:
+        self._write(
+            "src/main/java/com/acme/KafkaListener.java",
+            "class KafkaListener {\n    void onMessage() {\n"
+            "        try { work(); } catch (RuntimeException e) {}\n    }\n    void work() {}\n}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("BLOCKER [empty-catch-block]", res.stdout)
+
+        # Whitespace-only body also fails
+        self._write(
+            "src/main/java/com/acme/KafkaListener.java",
+            "class KafkaListener {\n    void onMessage() {\n"
+            "        try { work(); } catch (RuntimeException e) {   }\n    }\n    void work() {}\n}\n",
+        )
+        res_ws = self._run()
+        self.assertEqual(res_ws.returncode, 1, res_ws.stdout + res_ws.stderr)
+        self.assertIn("empty-catch-block", res_ws.stdout)
+
+        # Comment-only body is explicitly allowed
+        self._write(
+            "src/main/java/com/acme/KafkaListener.java",
+            "class KafkaListener {\n    void onMessage() {\n"
+            "        try { work(); } catch (RuntimeException e) {\n"
+            "            // deliberately ignored: duplicate delivery is retried upstream\n"
+            "        }\n    }\n    void work() {}\n}\n",
+        )
+        res_comment = self._run()
+        self.assertEqual(res_comment.returncode, 0, res_comment.stdout + res_comment.stderr)
+
+        # Handled catch (log/rethrow) passes
+        self._write(
+            "src/main/java/com/acme/KafkaListener.java",
+            "class KafkaListener {\n    void onMessage() {\n"
+            "        try { work(); } catch (RuntimeException e) { throw new IllegalStateException(e); }\n"
+            "    }\n    void work() {}\n}\n",
+        )
+        res_handled = self._run()
+        self.assertEqual(res_handled.returncode, 0, res_handled.stdout + res_handled.stderr)
+
+    def test_raw_thread_and_unbounded_executor_warn_only(self) -> None:
+        self._write(
+            "src/main/kotlin/com/acme/Workers.kt",
+            "import java.util.concurrent.Executors\nclass Workers {\n"
+            '    fun a() { Thread({ work() }, "w").start() }\n'
+            "    fun b() { Executors.newCachedThreadPool() }\n"
+            "    fun c() { val pool = Executors.newFixedThreadPool(4); pool.shutdown() }\n"
+            "    fun work() {}\n}\n",
+        )
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("WARNING [raw-thread-or-unbounded-executor]"), 3, res.stdout)
+
+        # Qualified Thread.currentThread() and managed code do not warn
+        self._write(
+            "src/main/kotlin/com/acme/Workers.kt",
+            "class Workers {\n    fun work() {}\n}\n",
+        )
+        self._write(
+            "src/main/java/com/acme/Workers2.java",
+            "class Workers2 {\n    void clean() { java.lang.Thread.currentThread(); }\n}\n",
+        )
+        res_clean = self._run()
+        self.assertEqual(res_clean.returncode, 0, res_clean.stdout + res_clean.stderr)
+        self.assertNotIn("raw-thread-or-unbounded-executor", res_clean.stdout)
+
+
+    def test_staged_mode_reads_index_and_ignores_unstaged_wip(self) -> None:
+        kt = self.repo / "src/main/kotlin/com/acme/StagedService.kt"
+        kt.parent.mkdir(parents=True, exist_ok=True)
+        kt.write_text("class StagedService { fun ok() = 1 }\n", encoding="utf-8")
+        self._git("add", ".")
+        # Unstaged WIP adds a blocker that --staged must ignore.
+        kt.write_text(
+            "class StagedService {\n    @Transactional\n    private fun bad() {}\n}\n", encoding="utf-8"
+        )
+        res = subprocess.run(
+            [sys.executable, str(GATE), "--staged"], cwd=self.repo, capture_output=True, text=True
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertNotIn("transactional-on-private", res.stdout)
+
+        # Staging the bad content makes the staged run fail.
+        self._git("add", "src/main/kotlin/com/acme/StagedService.kt")
+        res_staged = subprocess.run(
+            [sys.executable, str(GATE), "--staged"], cwd=self.repo, capture_output=True, text=True
+        )
+        self.assertEqual(res_staged.returncode, 1, res_staged.stdout + res_staged.stderr)
+        self.assertIn("BLOCKER [transactional-on-private]", res_staged.stdout)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,9 @@
 static-gate.py: detekt + ktlint on changed Kotlin files, reporting only what the change introduced.
 
 Usage: static-gate.py --base REF [--fix]
+       static-gate.py --staged
+  --staged  Run detekt/ktlint over staged index blobs (`git show :<path>`) and diff against
+            HEAD, so unstaged working-tree edits never affect a pre-commit run (no --fix)
   --fix   `ktlint -F` first (implementation only; review stays read-only): new files always,
           modified files only when the repo configures ktlint, so legacy files are not reformatted
 
@@ -17,6 +20,8 @@ repo config; ktlint: .editorconfig/pom/gradle mentions ktlint). Otherwise it is 
 when no tool remains, `STATIC: SKIP (tool not installed / not configured)` and exit 0.
 Exit: 0 PASS or SKIP, 1 FAIL (blockers), 2 tool, config, or usage error (never a silent PASS).
 """
+
+from __future__ import annotations
 
 import argparse
 import collections
@@ -36,7 +41,20 @@ FINDING = re.compile(r"^(?P<path>.+?\.kts?):(?P<line>\d+):(?:\d+:)?\s*(?P<msg>.*
 
 
 def git(*args: str) -> str:
-    return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+    return subprocess.run(
+        ["git", *args], check=True, capture_output=True, text=True, encoding="utf-8", errors="replace"
+    ).stdout
+
+
+def copy_blob(spec: str, dest: str) -> bool:
+    """Write a git blob byte for byte (sources are not always UTF-8); False when it does not exist."""
+    r = subprocess.run(["git", "show", spec], capture_output=True)
+    if r.returncode != 0:
+        return False
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    with open(dest, "wb") as fh:
+        fh.write(r.stdout)
+    return True
 
 
 def changed_kotlin(base: str) -> tuple[dict[str, str], set[str]]:
@@ -53,6 +71,35 @@ def changed_kotlin(base: str) -> tuple[dict[str, str], set[str]]:
             i += 2
     untracked = {f for f in git("ls-files", "-z", "--others", "--exclude-standard", "--", "*.kt", "*.kts").split("\0") if f}
     return changed, untracked
+
+
+def changed_kotlin_staged() -> dict[str, str]:
+    """Staged ACMR Kotlin files mapping {current path: base path}, ignoring worktree WIP."""
+    fields = git(
+        "-c", "diff.renameLimit=10000", "diff", "--cached", "-z", "--name-status", "-M", "--diff-filter=ACMR",
+        "--", "*.kt", "*.kts",
+    ).split("\0")
+    changed: dict[str, str] = {}
+    i = 0
+    while i < len(fields) - 1:
+        status = fields[i]
+        if status.startswith(("R", "C")):
+            changed[fields[i + 2]] = fields[i + 1]
+            i += 3
+        else:
+            changed[fields[i + 1]] = fields[i + 1]
+            i += 2
+    return changed
+
+
+def staged_snapshot(files: list[str], root: str) -> str:
+    """Materialize staged index blobs under their repo-relative paths in a temp tree."""
+    tmp = os.path.realpath(tempfile.mkdtemp(prefix="static-gate-staged-"))
+    if os.path.isfile(os.path.join(root, ".editorconfig")):
+        shutil.copy(os.path.join(root, ".editorconfig"), tmp)
+    for f in files:
+        copy_blob(f":{f}", os.path.join(tmp, f))
+    return tmp
 
 
 def repo_files(root: str, names: set[str]):
@@ -132,24 +179,29 @@ def base_snapshot(base: str, files: dict[str, str], root: str) -> tuple[str, lis
         shutil.copy(os.path.join(root, ".editorconfig"), tmp)
     present = []
     for f, old in files.items():
-        r = subprocess.run(["git", "show", f"{base}:{old}"], capture_output=True, text=True)
-        if r.returncode == 0:
-            os.makedirs(os.path.dirname(os.path.join(tmp, f)) or tmp, exist_ok=True)
-            with open(os.path.join(tmp, f), "w", encoding="utf-8") as fh:
-                fh.write(r.stdout)
+        if copy_blob(f"{base}:{old}", os.path.join(tmp, f)):
             present.append(f)
     return tmp, present
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--base", required=True)
+    ap.add_argument("--base")
+    ap.add_argument("--staged", action="store_true", help="Compare staged index blobs against HEAD")
     ap.add_argument("--fix", action="store_true")
     args = ap.parse_args()
+    if bool(args.base) == args.staged:
+        ap.error("exactly one of --base or --staged is required")
+    if args.fix and args.staged:
+        ap.error("--fix cannot be combined with --staged")
     try:
         root = git("rev-parse", "--show-toplevel").strip()
         os.chdir(root)
-        changed, untracked = changed_kotlin(args.base)
+        if args.staged:
+            changed = changed_kotlin_staged()
+            untracked: set[str] = set()
+        else:
+            changed, untracked = changed_kotlin(args.base)
     except subprocess.CalledProcessError as e:
         print(f"ERROR: {e.stderr.strip()}", file=sys.stderr)
         return 2
@@ -184,7 +236,13 @@ def main() -> int:
 
     detekt = ["detekt", "--build-upon-default-config", *cfg_args]
     ktlint = ["ktlint", "--relative"]
-    base_dir, base_files = base_snapshot(args.base, changed, root)
+    base_ref = "HEAD" if args.staged else args.base
+    base_dir, base_files = base_snapshot(base_ref, changed, root)
+    run_root = root
+    staged_dir: str | None = None
+    if args.staged:
+        staged_dir = staged_snapshot(files, root)
+        run_root = staged_dir
     try:
         report = []
         for name, tool in (("detekt", detekt), ("ktlint", ktlint)):
@@ -192,7 +250,7 @@ def main() -> int:
                 continue
             before = without_lines(findings(tool, base_dir, base_files))
             lines_by_key = collections.defaultdict(list)
-            for (path, line, msg), n in findings(tool, root, files).items():
+            for (path, line, msg), n in findings(tool, run_root, files).items():
                 lines_by_key[(path, msg)] += [int(line)] * n
             for (path, msg), lines in sorted(lines_by_key.items()):
                 fresh = len(lines) - before[(path, msg)]
@@ -207,6 +265,8 @@ def main() -> int:
         return 2
     finally:
         shutil.rmtree(base_dir, ignore_errors=True)
+        if staged_dir is not None:
+            shutil.rmtree(staged_dir, ignore_errors=True)
 
     blockers = sum(n for sev, n, _ in report if sev == "BLOCKER")
     warnings = sum(n for sev, n, _ in report) - blockers

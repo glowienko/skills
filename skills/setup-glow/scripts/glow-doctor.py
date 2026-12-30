@@ -191,6 +191,107 @@ def detect_context7(home: Path) -> dict[str, bool]:
     return status
 
 
+def _workflows_reference_jvm_gates(repo: Path) -> bool:
+    wf_dir = repo / ".github" / "workflows"
+    if not wf_dir.is_dir():
+        return False
+    for wf in wf_dir.glob("*.y*ml"):
+        try:
+            if "actions/jvm-gates" in wf.read_text(encoding="utf-8", errors="ignore"):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def check_shift_left_readiness(repo: Path) -> list[tuple[str, str, str]]:
+    """Return (symbol, label, hint) compile-time shift-left checks for JVM repos (empty otherwise)."""
+    build_files = [repo / f for f in ("pom.xml", "build.gradle", "build.gradle.kts")]
+    if not any(f.is_file() for f in build_files):
+        return []
+    chunks: list[str] = []
+    for name in ("pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"):
+        path = repo / name
+        if path.is_file():
+            try:
+                chunks.append(path.read_text(encoding="utf-8", errors="ignore"))
+            except OSError:
+                pass
+    low = "\n".join(chunks).lower()
+    kotlin_present = (repo / "src" / "main" / "kotlin").is_dir() or "kotlin" in low
+    checks: list[tuple[str, str, str]] = []
+
+    if kotlin_present:
+        # Gradle ids, version-catalog aliases, and kotlin-maven-plugin <compilerPlugins> entries.
+        if re.search(r"plugin\.spring|kotlin[.-]spring|allopen|<plugin>\s*spring\s*</plugin>", low):
+            checks.append(("✓", "Kotlin plugin.spring", "configured"))
+        else:
+            checks.append(
+                ("!", "Kotlin plugin.spring", 'missing — add kotlin("plugin.spring") to the build')
+            )
+        if re.search(r"plugin\.jpa|kotlin[.-]jpa|noarg|<plugin>\s*jpa\s*</plugin>", low):
+            checks.append(("✓", "Kotlin plugin.jpa", "configured"))
+        else:
+            checks.append(("!", "Kotlin plugin.jpa", 'missing — add kotlin("plugin.jpa") to the build'))
+
+    if "spring-boot-configuration-processor" in low:
+        checks.append(("✓", "spring-boot-configuration-processor", "configured"))
+    else:
+        checks.append(
+            (
+                "!",
+                "spring-boot-configuration-processor",
+                "missing — add the dependency (annotationProcessor/kapt/ksp) for typed @ConfigurationProperties metadata",
+            )
+        )
+
+    arch_tests = []
+    test_root = repo / "src" / "test"
+    if test_root.is_dir():
+        for path in test_root.rglob("*ArchitectureTest*"):
+            if path.is_file() and path.suffix in {".kt", ".java"}:
+                arch_tests.append(path)
+    if arch_tests:
+        checks.append(("✓", "ArchitectureTest", "present"))
+    else:
+        checks.append(
+            ("!", "ArchitectureTest", "missing — run /glow:scaffold-architecture-tests")
+        )
+
+    if kotlin_present:
+        has_static = any(tool in low for tool in ("detekt", "ktlint")) or any(
+            (repo / f).is_file() for f in ("detekt.yml", ".detekt.yml")
+        )
+        if has_static:
+            checks.append(("✓", "Static analysis", "detekt/ktlint configured"))
+        else:
+            checks.append(
+                ("!", "Static analysis", "missing — add detekt and ktlint to the Kotlin build")
+            )
+    else:
+        has_static = any(
+            tool in low for tool in ("errorprone", "error_prone", "nullaway", "spotless", "checkstyle")
+        )
+        if has_static:
+            checks.append(("✓", "Static analysis", "errorprone/nullaway/spotless/checkstyle configured"))
+        else:
+            checks.append(
+                (
+                    "!",
+                    "Static analysis",
+                    "missing — add errorprone/nullaway/spotless/checkstyle to the Java build",
+                )
+            )
+
+    if _workflows_reference_jvm_gates(repo):
+        checks.append(("✓", "CI jvm-gates action", "configured"))
+    else:
+        checks.append(
+            ("!", "CI jvm-gates action", "missing — add glowienko/skills/actions/jvm-gates to .github/workflows")
+        )
+    return checks
+
+
 def check_repo_readiness(repo: Path) -> list[tuple[str, str, str]]:
     """Return list of (symbol, label, hint) readiness checks for `repo`."""
     checks: list[tuple[str, str, str]] = []
@@ -366,6 +467,12 @@ def main(argv: list[str]) -> int:
     readiness = check_repo_readiness(resolved_repo)
     for sym, label, detail in readiness:
         print(f"[{sym}] {label} — {detail}")
+
+    shift_left = check_shift_left_readiness(resolved_repo)
+    if shift_left:
+        print("shift-left readiness:")
+        for sym, label, detail in shift_left:
+            print(f"[{sym}] {label} — {detail}")
 
     if not (resolved_repo / "AGENTS.md").is_file():
         print("Next: /glow:agent-docs init")

@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Repo-local pre-push: SemVer bump check vs origin/master|main and the offline eval suite.
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+if [ "${GLOW_SKIP_VERSION_CHECK:-0}" != "1" ]; then
+  base_ref=""
+  for candidate in origin/master origin/main; do
+    if git rev-parse --verify "${candidate}^{commit}" >/dev/null 2>&1; then
+      base_ref="$candidate"
+      break
+    fi
+  done
+  if [ -n "$base_ref" ]; then
+    BASE_REF="$base_ref" python3 - <<'PY'
+import json
+import os
+import re
+import subprocess
+import sys
+
+BASE = os.environ["BASE_REF"]
+# Same SemVer 2.0.0 rule as .github/workflows/version-bump.yml.
+SEMVER = re.compile(r"\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
+
+
+def version_at(rev):
+    raw = subprocess.run(["git", "show", f"{rev}:plugin.json"], capture_output=True, text=True)
+    if raw.returncode != 0:
+        return None
+    data = json.loads(raw.stdout)
+    value = data.get("version") if isinstance(data, dict) else None
+    if not isinstance(value, str) or not SEMVER.match(value):
+        print(f"pre-push: plugin.json at {rev} has invalid SemVer {value!r}", file=sys.stderr)
+        sys.exit(1)
+    return tuple(int(part) for part in value.split(".")), value
+
+
+base_info = version_at(BASE)
+if base_info is None:
+    print(f"pre-push: no plugin.json at {BASE}; skipping version bump check", file=sys.stderr)
+    sys.exit(0)
+head_info = version_at("HEAD")
+if head_info is None:
+    print("pre-push: no plugin.json at HEAD; skipping version bump check", file=sys.stderr)
+    sys.exit(0)
+base_tuple, base_version = base_info
+head_tuple, head_version = head_info
+if head_tuple <= base_tuple:
+    print(
+        f"pre-push: plugin version was not bumped ({base_version} -> {head_version}); "
+        "run ./scripts/bump-version.sh patch|minor|major",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+print(f"ok - plugin version bumped {base_version} -> {head_version}")
+PY
+  fi
+fi
+
+python3 evals/run-evals.py --provider mock --suite all --trials 1 --workers 4 >/dev/null
