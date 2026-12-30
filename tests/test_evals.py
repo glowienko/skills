@@ -6,7 +6,9 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -497,6 +499,87 @@ class CliEndToEndTests(unittest.TestCase):
             self.assertEqual(mocked_run.call_count, 2)
         self.assertIsNone(resp.error)
         self.assertIn("fix-sonar", resp.text)
+
+    def test_hermes_sessions_are_recorded_and_deleted_after_the_run(self):
+        harness = run_evals.sandbox_harness
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(list(cmd))
+            if cmd[:3] == ["hermes", "sessions", "delete"]:
+                return subprocess.CompletedProcess(cmd, 1 if cmd[3] == "local-stuck" else 0, "", "")
+            if len(calls) == 1:
+                raise subprocess.TimeoutExpired(cmd, 1, stderr=b"Session: local-killed\n")
+            return subprocess.CompletedProcess(cmd, 0, '{"type": "result", "exit_code": 0, "text": "ok"}', "Session: local-done\n")
+
+        def fake_eval(_args):
+            provider = run_evals.HermesCliProvider(max_retries=0)
+            for trial in (1, 2):
+                provider.run("s", "u", case={"id": "x", "kind": "routing"}, trial=trial)
+            harness.record_hermes_session("Session: local-stuck\n")
+            raise KeyboardInterrupt
+
+        with mock.patch("subprocess.run", side_effect=fake_run), mock.patch.object(run_evals, "_run", fake_eval):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(KeyboardInterrupt):
+                run_evals.main([])
+        deleted = {c[3] for c in calls if c[:3] == ["hermes", "sessions", "delete"]}
+        self.assertEqual(deleted, {"local-killed", "local-done", "local-stuck"})
+        self.assertIn("Deleted 2 eval session(s)", err.getvalue())
+        self.assertIn("could not delete Hermes session(s): local-stuck", err.getvalue())
+
+    def test_keep_sessions_flag_skips_the_cleanup(self):
+        with mock.patch.object(run_evals, "_run", return_value=0), mock.patch.object(
+            run_evals.sandbox_harness, "delete_hermes_sessions"
+        ) as cleanup:
+            self.assertEqual(run_evals.main(["--keep-sessions"]), 0)
+        cleanup.assert_not_called()
+
+    def test_hermes_session_parser_reads_the_real_gateway_stderr(self):
+        harness = run_evals.sandbox_harness
+        session_id = "local-4606e32fbf2809c1e78bee279021a6b1a0527a7815b22a9eb06bff2ff61791a3"
+        harness._hermes_session_ids.clear()
+        try:
+            # The trailing lowercase `session_id: <id>` line is diagnostic only, not a second session.
+            harness.record_hermes_session(f"session_id: {session_id}\n")
+            self.assertEqual(harness._hermes_session_ids, set())
+            harness.record_hermes_session(
+                (f"Session: {session_id}\n\nsession_id: {session_id}\n").encode()
+            )
+            self.assertEqual(harness._hermes_session_ids, {session_id})
+        finally:
+            harness._hermes_session_ids.clear()
+
+    def test_hermes_result_event_session_id_is_recorded_without_the_stderr_banner(self):
+        harness = run_evals.sandbox_harness
+        stdout = json.dumps(
+            {"type": "result", "session_id": "local-fromstdout", "exit_code": 0, "text": "ok"}
+        )
+        harness._hermes_session_ids.clear()
+        try:
+            with mock.patch(
+                "subprocess.run", side_effect=lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, stdout, "")
+            ):
+                resp, _ = run_evals.HermesCliProvider(max_retries=0)._invoke_once(["hermes"], "q")
+            self.assertIsNone(resp.error)
+            self.assertEqual(harness._hermes_session_ids, {"local-fromstdout"})
+        finally:
+            harness._hermes_session_ids.clear()
+
+    def test_sigterm_still_deletes_the_runs_sessions(self):
+        def fake_eval(_args):
+            os.kill(os.getpid(), signal.SIGTERM)
+            raise AssertionError("SIGTERM handler did not fire")
+
+        before = signal.getsignal(signal.SIGTERM)
+        with mock.patch.object(run_evals, "_run", fake_eval), mock.patch.object(
+            run_evals.sandbox_harness, "delete_hermes_sessions", return_value=(0, [])
+        ) as cleanup:
+            with self.assertRaises(SystemExit) as ctx:
+                run_evals.main([])
+        self.assertEqual(ctx.exception.code, 128 + signal.SIGTERM)
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+        cleanup.assert_called_once()
 
     def test_tier_filter_and_compare_scorecards_detect_regression(self):
         tmp = Path(tempfile.mkdtemp(prefix="test-evals-cmp-"))

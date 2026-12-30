@@ -29,6 +29,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import socket
 import statistics
 import subprocess
@@ -1250,7 +1251,8 @@ class HermesCliProvider:
                 ),
                 False,
             )
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            sandbox_harness.record_hermes_session(exc.stderr)
             return (
                 ProviderResponse(
                     text="",
@@ -1262,6 +1264,7 @@ class HermesCliProvider:
             )
 
         wall = round(time.monotonic() - t0, 4)
+        sandbox_harness.record_hermes_session(proc.stderr)
         result_event: dict[str, Any] | None = None
         stream_chunks: list[str] = []
         reported_model = self.model
@@ -1287,6 +1290,7 @@ class HermesCliProvider:
                 stream_chunks.append(ev["text"])
             elif ev_type == "result":
                 result_event = ev
+                sandbox_harness.record_hermes_session_id(ev.get("session_id"))
 
         if result_event is None:
             err_msg = (proc.stderr or proc.stdout or f"hermes exited {proc.returncode} without result JSON").strip()
@@ -3308,6 +3312,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Include redacted response excerpts per trial in JSON output",
     )
     ap.add_argument(
+        "--keep-sessions",
+        action="store_true",
+        help="Keep the Hermes sessions this run creates (default: delete them from the Hermes DB at the end)",
+    )
+    ap.add_argument(
         "--report-only",
         action="store_true",
         help="Exit 0 even when eval cases fail (still exits 2 on schema/provider errors)",
@@ -3420,10 +3429,39 @@ def _compute_datasets_sha256(root: Path) -> str:
     return h.hexdigest()[:16]
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = build_arg_parser()
-    args = ap.parse_args(argv)
+def _exit_on_sigterm() -> Any:
+    """Turn SIGTERM into SystemExit so main()'s finally still deletes the run's sessions.
 
+    Without this a `kill` or a CI cancel skips the finally block and leaks the sessions, exactly like
+    SIGKILL. Returns the previous handler, or None when not on the main thread (signal() refuses there).
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return None
+
+    def _handler(signum: int, _frame: Any) -> None:
+        raise SystemExit(128 + signum)
+
+    return signal.signal(signal.SIGTERM, _handler)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_arg_parser().parse_args(argv)
+    prev_sigterm = _exit_on_sigterm()
+    try:
+        return _run(args)
+    finally:
+        # Restore first: a second SIGTERM must kill the cleanup rather than interrupt it half-done.
+        if prev_sigterm is not None:
+            signal.signal(signal.SIGTERM, prev_sigterm)
+        if not args.keep_sessions:
+            deleted, failed = sandbox_harness.delete_hermes_sessions()
+            if deleted:
+                print(f"Deleted {deleted} eval session(s) from the Hermes DB", file=sys.stderr)
+            if failed:
+                print(f"WARNING: could not delete Hermes session(s): {' '.join(failed)}", file=sys.stderr)
+
+
+def _run(args: argparse.Namespace) -> int:
     if args.max_token_regression_pct is not None and args.max_token_regression_pct < 0:
         print("ERROR: --max-token-regression-pct must be >= 0", file=sys.stderr)
         return 2
