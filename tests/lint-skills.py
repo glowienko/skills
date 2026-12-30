@@ -28,6 +28,8 @@ Checks:
  11. Neutral-source tool-name check: forbids host-specific tool identifiers (`grep_search`,
      `find_by_name`, `list_dir`, `run_command`, `StartLine*`/`EndLine*`) in `agents-src/*.md`,
      `skills/*/SKILL.md`, and `skills/*/references/*.md`
+ 12. Agent budget parity: every `agents-src/*.md` declares a `- **Hard budget:**` line and all
+     share the same exploration-turn / read-call / line numbers
 
 Exit codes:
   0  PASS
@@ -61,6 +63,8 @@ NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # Host-specific tool identifiers from one harness do not exist in the others; neutral sources
 # (agents-src/*.md, skill docs) name the capability ("search", "read") instead.
 HOST_TOOL_TOKEN_RE = re.compile(r"\b(?:grep_search|find_by_name|list_dir|run_command|StartLine\w*|EndLine\w*)\b")
+HARD_BUDGET_RE = re.compile(r"^- \*\*Hard budget:\*\*(?P<rest>.+)$", re.MULTILINE)
+BUDGET_NUMBER_RE = re.compile(r"(\d[\d,]*)\s*(?:exploration turns|read calls|lines)")
 RESERVED_NAME_WORDS = ("claude", "anthropic")
 AGENT_PLUGINS_V1_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 AGENT_PLUGINS_V1_KEYS = frozenset(
@@ -249,6 +253,34 @@ def check_portable_tool_names(root: Path) -> list[str]:
                     f"{rel}:{lineno}: host-specific tool name `{match.group(0)}` in a neutral source; "
                     "name the capability (search, read) instead"
                 )
+    return errors
+
+
+def check_agent_budget_parity(root: Path) -> list[str]:
+    errors: list[str] = []
+    budgets: dict[str, tuple[int, ...]] = {}
+    for path in sorted((root / "agents-src").glob("*.md")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root).as_posix()
+        match = HARD_BUDGET_RE.search(path.read_text(encoding="utf-8"))
+        if not match:
+            errors.append(
+                f"{rel}: missing `- **Hard budget:**` line (agents declare the shared exploration/read budget)"
+            )
+            continue
+        nums = tuple(int(n.replace(",", "")) for n in BUDGET_NUMBER_RE.findall(match.group("rest")))
+        if len(nums) < 3:
+            errors.append(
+                f"{rel}: `Hard budget` must state exploration turns, read calls, and lines"
+            )
+            continue
+        budgets[path.name] = nums
+    if len(set(budgets.values())) > 1:
+        for name, nums in sorted(budgets.items()):
+            errors.append(
+                f"agents-src budget mismatch: {name} -> {list(nums)} (keep agents on one shared budget)"
+            )
     return errors
 
 
@@ -675,6 +707,7 @@ def lint_repo(root: Path, max_lines: int) -> list[str]:
     errors.extend(check_hooks(root))
     errors.extend(check_hermes_guard_patterns(root))
     errors.extend(check_portable_tool_names(root))
+    errors.extend(check_agent_budget_parity(root))
     errors.extend(check_py39_annotations(root))
 
     return errors

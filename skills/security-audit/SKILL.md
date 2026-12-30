@@ -18,7 +18,7 @@ Strictly **read-only** security audit for Java, Kotlin, and Spring Boot services
    - Status lines: `SECURITY: deps|secrets|config|history PASS|FAIL|SKIP (...)`. Exit `0` pass/skip, `1` findings, `2` error.
    - If `SECURITY: deps` skips, report the missing scanner (`trivy`/`osv-scanner`) as a WARNING and continue.
    Done when all four modules have reported.
-3. **Code & container review (bounded).** Search first (host search tool or `rg`) for each risk pattern and read only matching hunks, skipping generated code and build output; cap manual reads at ~25 files and list any surface you did not inspect under `Not checked`. Inspect production code and Dockerfiles for:
+3. **Code & container review (bounded).** Search first (host search tool or `rg`) for each risk pattern and read only matching hunks, skipping generated code and build output; cap manual reads at ~40 files and list any surface you did not inspect under `Not checked`. Inspect production code and Dockerfiles for:
    - **Authorization:** deny-by-default filter chain, explicit rule per endpoint, 401/403 tests, OAuth2 issuer/audience checks.
    - **Injection:** string-concatenated SQL, JPQL, SpEL, or shell commands (`ProcessBuilder` / `Runtime.exec`).
    - **Deserialization:** `ObjectInputStream`, open Jackson `enableDefaultTyping`/`activateDefaultTyping`, or unsafe `Yaml().load` (diff-enforced by `jvm-invariant-gate.py` `unsafe-deserialization`).

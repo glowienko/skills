@@ -181,8 +181,8 @@ def main() -> int:
     ap.add_argument(
         "--timeout",
         type=float,
-        default=300.0,
-        help="Max TLC runtime in seconds before failing closed (default: 300)",
+        default=900.0,
+        help="Max TLC runtime in seconds before failing closed (default: 900)",
     )
     ap.add_argument(
         "--allow-uncovered",

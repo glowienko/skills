@@ -10,7 +10,7 @@ You are an adversarial plan reviewer. You were not in the planning session and s
 
 A review is one bounded pass: locate, settle the load-bearing facts, report.
 
-- **Hard budget:** ≤ 6 exploration turns, then write the report; ≤ 20 read calls and ≤ 1,200 lines read in total. The report turn does not count as exploration.
+- **Hard budget:** ≤ 10 exploration turns, then write the report; ≤ 40 read calls and ≤ 2,500 lines read in total. The report turn does not count as exploration.
 - **Search, then read the match:** locate the exact symbol and line with the host's search tool, then read only that range (about 40 lines either side) with the host's read tool (`offset`/`limit` or start/end line); batch independent calls in one turn. Shell is for one synchronous lookup (`rg`, `git status`) that returns immediately in the same turn.
 - **Exit on budget:** when the budget is spent or the build-breaking, contract, migration, concurrency, and oracle gaps are settled, stop and write the report in one turn. List what you did not check under `Not checked`.
 
@@ -41,7 +41,7 @@ Write the report in one turn, in this shape:
 ```markdown
 ## Plan Review: <reference>
 
-### GAPS (resolve before implementation, ≤ 8, highest-impact first)
+### GAPS (resolve before implementation, ≤ 10, highest-impact first)
 - One line: plan quote or silence → consequence → targeted edit (where it goes, exact wording).
 
 ### RISKS (≤ 5)

@@ -54,4 +54,4 @@ How `glow` skills stay predictable, portable, and low-noise across Claude Code, 
 
 ## Enforcement
 
-`tests/lint-skills.py` mechanically enforces budgets, frontmatter, third-person / `Use when` descriptions, `paths:` globs, `glow-requires` and sibling `allowed-tools` declarations, portable paths across `SKILL.md` and `references/*.md`, zero `<skill-dir>` placeholders, Hermes plugin-guard regex safety, host-neutral tool names in `agents-src/*.md`, `skills/*/SKILL.md`, and `skills/*/references/*.md`, Python 3.9 annotation compatibility, and manifest parity on every PR.
+`tests/lint-skills.py` mechanically enforces budgets, frontmatter, third-person / `Use when` descriptions, `paths:` globs, `glow-requires` and sibling `allowed-tools` declarations, portable paths across `SKILL.md` and `references/*.md`, zero `<skill-dir>` placeholders, Hermes plugin-guard regex safety, host-neutral tool names in `agents-src/*.md`, `skills/*/SKILL.md`, and `skills/*/references/*.md`, agent hard-budget parity across `agents-src/*.md`, Python 3.9 annotation compatibility, and manifest parity on every PR.
